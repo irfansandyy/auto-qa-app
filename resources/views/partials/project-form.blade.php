@@ -69,15 +69,15 @@
                 <label class="policy-option">
                     <input type="radio" wire:model="repairPolicy" value="verified_pr">
                     <span>
-                        <strong>{{ __('ui.verified_draft_pr') }}</strong>
-                        <span>{{ __('ui.verified_draft_pr_description') }}</span>
+                        <strong>{{ __('qa-workflow.project_can_fix') }}</strong>
+                        <span>{{ __('qa-workflow.project_can_fix_help') }}</span>
                     </span>
                 </label>
                 <label class="policy-option">
                     <input type="radio" wire:model="repairPolicy" value="suggest_only">
                     <span>
-                        <strong>{{ __('ui.suggest_only') }}</strong>
-                        <span>{{ __('ui.suggest_only_description') }}</span>
+                        <strong>{{ __('qa-workflow.checks_only') }}</strong>
+                        <span>{{ __('qa-workflow.checks_only_help') }}</span>
                     </span>
                 </label>
                 @error('repairPolicy')

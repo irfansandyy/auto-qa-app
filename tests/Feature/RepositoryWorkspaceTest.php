@@ -310,13 +310,18 @@ class RepositoryWorkspaceTest extends TestCase
     public function test_agent_proposal_shows_a_native_diff_against_the_run_baseline(): void
     {
         $project = $this->projectWithGrant();
-        $run = QaRun::factory()->for($project)->create(['base_sha' => self::BASE, 'patch_files' => ['app/Form.php' => "Updated line\n"]]);
+        $run = QaRun::factory()->for($project)->create([
+            'base_sha' => self::BASE, 'patch_files' => ['app/Form.php' => "Updated line\n"],
+            'report' => ['diagnosis' => 'Keep the form visible after validation.'],
+        ]);
         $this->mock(GitHubAppClient::class)->shouldReceive('readWorkspaceFile')->once()->with(self::REPOSITORY, self::BASE, 'app/Form.php')->andReturn([
             'path' => 'app/Form.php', 'sha' => self::BLOB, 'content' => "Old line\n", 'editable' => true,
         ]);
 
         Livewire::actingAs($project->user)->test(RepositoryWorkspace::class, ['section' => 'changes', 'projectId' => $project->id, 'runId' => $run->id])
             ->assertSee('app/Form.php')
+            ->assertSee('Keep the form visible after validation.')
+            ->assertSee('Open run summary')
             ->call('openRepositoryChange', 'app/Form.php')
             ->assertSet('repositoryChanges.0.additions', 1)
             ->assertSet('repositoryChanges.0.deletions', 1)

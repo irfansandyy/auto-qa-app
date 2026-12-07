@@ -20,6 +20,19 @@
         <p class="repo-list-note">{{ __('repository-workspace.diff_truncated') }}</p>
     @endif
 
+    @if ($repositorySelectedRepair)
+        <section class="repo-change-summary" aria-labelledby="repository-repair-heading">
+            <div>
+                <h2 id="repository-repair-heading">{{ __('run-results.repair') }}</h2>
+                @if (is_string($diagnosis = $repositorySelectedRepair->report['diagnosis'] ?? null))
+                    <p>{{ $diagnosis }}</p>
+                @endif
+            </div>
+            <span class="badge badge-neutral">{{ __('run-results.patch_state.'.($repositoryChangePullNumber ? 'published' : (($repositorySelectedRepair->verification['passed'] ?? null) === true ? 'verified' : 'proposed'))) }}</span>
+            <a class="text-link" href="{{ route('dashboard', ['panel' => 'workspace', 'project' => $project->id, 'run' => $repositoryChangeRunId]) }}">{{ __('run-results.view_run') }}</a>
+        </section>
+    @endif
+
     @if ($repositoryChanges)
         <div class="repo-change-list">
             <p class="repo-change-count">{{ trans_choice('repository-workspace.files_changed', count($repositoryChanges)) }}</p>

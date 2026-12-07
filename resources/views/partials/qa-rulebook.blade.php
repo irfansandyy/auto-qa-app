@@ -5,6 +5,37 @@
     </div>
 </div>
 
+@if ($project)
+    <form class="card preferences-card rule-focus-card" wire:submit="saveRuleSelection" aria-labelledby="rule-focus-title">
+        <fieldset class="run-focus" aria-describedby="run-focus-help @error('runSectors') run-focus-error @enderror">
+            <legend id="rule-focus-title">{{ __('dashboard-panels.runs.focus') }}</legend>
+            <p id="run-focus-help" class="field-hint">{{ __('qa-workflow.focus_help', ['project' => $project->name]) }}</p>
+            <div class="run-focus-groups">
+                @foreach ($runFocusGroups as $group => $sectors)
+                    @if ($sectors !== [])
+                        <div role="group" aria-labelledby="run-focus-{{ $group }}">
+                            <p class="run-focus-group-label" id="run-focus-{{ $group }}">{{ __('dashboard-panels.runs.groups.'.$group) }}</p>
+                            <div class="run-focus-options">
+                                @foreach ($sectors as $sector)
+                                    <label class="run-focus-option" wire:key="run-focus-sector-{{ $sector }}">
+                                        <input type="checkbox" wire:model.live="runSectors" value="{{ $sector }}">
+                                        <span>{{ __('qa-rule-catalog.'.$sector) }}</span>
+                                    </label>
+                                @endforeach
+                            </div>
+                        </div>
+                    @endif
+                @endforeach
+            </div>
+            @error('runSectors') <p id="run-focus-error" class="field-error" role="alert">{{ $message }}</p> @enderror
+            @error('runSectors.*') <p class="field-error" role="alert">{{ $message }}</p> @enderror
+        </fieldset>
+        <div class="form-actions">
+            <button class="button button-primary" type="submit" wire:loading.attr="disabled" wire:target="saveRuleSelection">{{ __('qa-workflow.save_focus') }}</button>
+        </div>
+    </form>
+@endif
+
 <section class="card qa-rulebook" aria-label="{{ __('dashboard-panels.nav.rules') }}">
     <div class="qa-rule-filters">
         <label class="field" for="qa-rule-search">

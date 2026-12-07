@@ -96,6 +96,46 @@ class DashboardTest extends TestCase
         $this->assertDatabaseCount('projects', 0);
     }
 
+    public function test_run_can_request_verified_repair_only_when_its_project_permits_it(): void
+    {
+        $owner = User::factory()->create();
+        $project = Project::factory()->for($owner)->local()->publishing()->create();
+        $reportOnly = Project::factory()->for($owner)->local()->create(['repository_url' => null, 'repair_policy' => 'report_only']);
+        Queue::fake([ExecuteQaRun::class]);
+
+        $component = Livewire::actingAs($owner)->test(Dashboard::class)
+            ->assertSet('runMode', QaRun::CHECKS_ONLY)
+            ->set('runMode', QaRun::CHECK_AND_FIX)->call('startRun')->assertHasErrors('run');
+        $this->assertSame(0, $reportOnly->runs()->count());
+
+        $component->call('switchProject', $project->id)->assertSet('runMode', QaRun::CHECKS_ONLY)
+            ->set('runMode', QaRun::CHECK_AND_FIX)->set('publicationMode', 'review_first')
+            ->call('startRun')->assertHasNoErrors();
+
+        $run = $project->runs()->sole();
+        $this->assertSame(QaRun::CHECK_AND_FIX, $run->run_mode);
+        $this->assertSame('review_first', $run->publication_mode);
+        Queue::assertPushed(ExecuteQaRun::class, fn (ExecuteQaRun $job): bool => $job->runId === $run->id);
+    }
+
+    public function test_reviewed_repair_publication_is_only_queued_once_for_the_selected_project(): void
+    {
+        $owner = User::factory()->create();
+        $project = Project::factory()->for($owner)->publishing()->create();
+        $repair = QaRun::factory()->for($project)->create(['status' => 'ready_to_publish', 'run_mode' => QaRun::CHECK_AND_FIX]);
+        $private = QaRun::factory()->create(['status' => 'ready_to_publish', 'run_mode' => QaRun::CHECK_AND_FIX]);
+        Queue::fake([ExecuteQaRun::class]);
+
+        Livewire::actingAs($owner)->test(Dashboard::class)->call('reviewedRepair', $private->id, true)->assertNotFound();
+        Livewire::actingAs($owner)->test(Dashboard::class)->call('reviewedRepair', $repair->id, true)->assertHasNoErrors()
+            ->call('reviewedRepair', $repair->id, true)->assertHasErrors('publication');
+
+        $this->assertSame('ready_to_publish', $private->fresh()->status);
+        $this->assertSame('publication_queued', $repair->fresh()->status);
+        $this->assertSame('auto_merge', $repair->fresh()->publication_mode);
+        Queue::assertPushed(ExecuteQaRun::class, 1);
+    }
+
     public function test_website_only_project_saves_and_queues_an_automatic_run_without_a_model_or_source_binding(): void
     {
         $operator = User::factory()->create();
@@ -323,11 +363,11 @@ class DashboardTest extends TestCase
         Queue::fake([ExecuteQaRun::class]);
 
         Livewire::actingAs($operator)->test(Dashboard::class)
-            ->assertSee('Connect a model in Settings to enable code repair proposals.')
+            ->assertDontSee('Connect a model in Settings to enable code repair proposals.')
             ->set('runGuidance', '  Focus on the mobile pricing page.  ')
             ->call('startRun')->assertHasNoErrors();
 
-        $this->assertDatabaseHas('qa_runs', ['status' => 'queued', 'advanced' => true, 'guidance' => 'Focus on the mobile pricing page.']);
+        $this->assertDatabaseHas('qa_runs', ['status' => 'queued', 'advanced' => true, 'run_mode' => QaRun::CHECKS_ONLY, 'guidance' => 'Focus on the mobile pricing page.']);
         Queue::assertPushed(ExecuteQaRun::class, 1);
     }
 

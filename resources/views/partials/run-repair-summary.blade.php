@@ -1,0 +1,86 @@
+@php
+    $diagnosis = $run->report['diagnosis'] ?? null;
+    $publicationNotice = $run->report['publication_notice'] ?? null;
+    $repairPaths = is_array($run->patch_files) ? array_filter(array_keys($run->patch_files), 'is_string') : [];
+    $verification = is_array($run->verification) ? $run->verification : [];
+@endphp
+
+@if (filled($repairPaths) || is_string($diagnosis) || is_string($publicationNotice) || filled($verification))
+    <section class="finding-section repair-summary" aria-labelledby="repair-summary-heading">
+        <h3 id="repair-summary-heading">{{ __('run-results.repair') }}</h3>
+        @if (is_string($diagnosis))
+            <p>{{ $diagnosis }}</p>
+        @endif
+
+        @if ($repairPaths)
+            <p class="repair-file-caption">
+                {{ trans_choice('run-results.changed_files', count($repairPaths)) }}
+                <span class="badge badge-neutral">{{ __('run-results.patch_state.'.($runPullNumber ? 'published' : (($verification['passed'] ?? null) === true ? 'verified' : 'proposed'))) }}</span>
+            </p>
+            <ul class="repair-file-list">
+                @foreach ($repairPaths as $path)
+                    <li><code>{{ $path }}</code></li>
+                @endforeach
+            </ul>
+            <a class="button button-secondary run-changes-link" href="{{ route('dashboard', ['project' => $project->id, 'panel' => 'changes', 'run' => $run->id]) }}">
+                <x-icon name="code" /> {{ __('run-results.review_changes') }}
+            </a>
+        @endif
+
+        @if (is_string($publicationNotice))
+            <p class="field-hint">{{ $publicationNotice }}</p>
+        @endif
+
+        @if ($run->status === 'ready_to_publish')
+            @error('publication') <p class="notice notice-error" role="alert">{{ $message }}</p> @enderror
+            <div class="action-row repair-publish-actions">
+                <button type="button" class="button button-primary" wire:click="reviewedRepair({{ $run->id }}, false)" wire:confirm="{{ __('run-results.confirm_draft') }}" wire:loading.attr="disabled" wire:target="reviewedRepair">
+                    {{ __('run-results.create_draft') }}
+                </button>
+                <button type="button" class="button button-secondary" wire:click="reviewedRepair({{ $run->id }}, true)" wire:confirm="{{ __('run-results.confirm_auto_merge') }}" wire:loading.attr="disabled" wire:target="reviewedRepair">
+                    {{ __('run-results.create_auto_merge') }}
+                </button>
+            </div>
+        @endif
+    </section>
+@endif
+
+@if ($verification)
+    <details class="result-details">
+        <summary>{{ __('ui.verification_results') }}</summary>
+        <p class="field-hint">{{ __('run-results.verification.'.(($verification['passed'] ?? null) === true ? 'passed' : 'incomplete')) }}</p>
+        <dl class="repair-verification-list">
+            @foreach (__('run-results.gates') as $gate => $label)
+                @php
+                    $check = $verification['checks'][$gate] ?? null;
+                    $gateStatus = ($verification[$gate] ?? null) === true ? 'passed' : (is_array($check) ? 'failed' : 'not_recorded');
+                @endphp
+                <div>
+                    <dt>{{ $label }}</dt>
+                    <dd>
+                        <span class="badge {{ $gateStatus === 'passed' ? 'badge-success' : ($gateStatus === 'failed' ? 'badge-warning' : 'badge-neutral') }}">{{ __('run-results.gate_status.'.$gateStatus) }}</span>
+                        @if (is_int($check['tests'] ?? null))
+                            <span class="field-hint">{{ trans_choice('run-results.tests', $check['tests']) }}</span>
+                        @endif
+                    </dd>
+                </div>
+            @endforeach
+        </dl>
+    </details>
+@endif
+
+@if ($runPullNumber)
+    @php
+        $publicationState = $run->report['publication_state'] ?? 'draft';
+        $pullIsOpen = in_array($publicationState, ['opened', 'auto_merge_enabled'], true);
+    @endphp
+    <div class="pr-result">
+        <div>
+            <strong>{{ __($pullIsOpen ? 'run-results.publication.'.$publicationState : 'ui.draft_pr_ready') }}</strong>
+            <p>{{ __($publicationState === 'auto_merge_enabled' ? 'run-results.publication.auto_merge_hint' : 'ui.review_repair_hint') }}</p>
+        </div>
+        <a class="button button-primary" href="{{ route('dashboard', ['project' => $project->id, 'panel' => 'pull-requests', 'pull' => $runPullNumber]) }}">
+            <x-icon name="github" /> {{ __($pullIsOpen ? 'run-results.review_pr' : 'ui.review_draft_pr') }}
+        </a>
+    </div>
+@endif

@@ -784,10 +784,15 @@ class RepositoryWorkspace extends Component
             ? $project->runs()->where(fn ($query) => $query->whereNotNull('patch_files')->orWhereNotNull('pr_url'))
                 ->latest('id')->limit(30)->get(['id', 'status', 'created_at', 'pr_url'])
             : collect();
+        $selectedRepair = $this->section === 'changes' && $hasReadGrant && $this->repositoryChangeRunId
+            && ($this->repositoryChanges !== [] || $this->repositoryChangePullNumber !== null)
+            ? $project->runs()->find($this->repositoryChangeRunId, ['id', 'report', 'verification'])
+            : null;
 
         return view('livewire.repository-workspace', [
             'project' => $project,
             'repositoryRepairRuns' => $runs,
+            'repositorySelectedRepair' => $selectedRepair,
             'repositoryPollActive' => $this->section === 'changes' && $hasReadGrant && $this->repositoryFollowsLatestRun
                 && $project->runs()->whereNotIn('status', Dashboard::TERMINAL_STATUSES)->exists(),
             'repositoryCanEdit' => $hasWriteGrant && $this->canEditFile(),

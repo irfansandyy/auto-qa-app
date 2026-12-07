@@ -58,10 +58,30 @@ class QaSectorsTest extends TestCase
 
         $component->call('selectProject', $project->id)
             ->assertSet('panel', 'workspace')
+            ->assertDontSeeHtml('type="checkbox" wire:model.live="runSectors"')
+            ->call('setPanel', 'rules')
+            ->assertSeeHtml('type="checkbox" wire:model.live="runSectors"')
             ->assertSee(__('qa-rule-catalog.database'))
             ->assertSet('runSectors', QaRuleCatalog::SECTORS);
         $this->assertSame(self::SECTORS, $project->qaSectors());
         $this->assertSame(self::SECTORS, $run->qaSectors());
+    }
+
+    public function test_saved_rule_focus_is_project_specific_and_survives_a_new_dashboard_session(): void
+    {
+        $operator = User::factory()->create();
+        $other = Project::factory()->for($operator)->create();
+        $project = Project::factory()->for($operator)->create();
+
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->call('setPanel', 'rules')->set('runSectors', ['backend', 'performance'])
+            ->call('saveRuleSelection')->assertHasNoErrors();
+
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->assertSet('runSectors', ['performance', 'backend'])
+            ->call('switchProject', $other->id)->assertSet('runSectors', QaRuleCatalog::SECTORS);
+        $this->assertSame(['performance', 'backend'], $project->fresh()->qa_sectors);
+        $this->assertNull($other->fresh()->qa_sectors);
     }
 
     public function test_each_run_snapshots_its_own_focus_and_reference_rules(): void

@@ -124,6 +124,7 @@ return [
         'reviewing_source' => 'Meninjau kode sumber yang disetujui dan advisori dependensi.',
         'diagnosing' => 'Meninjau temuan dan mencari perbaikan.',
         'repairing' => 'Menguji usulan perbaikan.',
+        'publishing' => 'Memublikasikan perbaikan terverifikasi.',
         'finished' => 'Pengujian ini telah berakhir.',
     ],
     'automatic_coverage' => 'Pengujian ini memeriksa pemuatan halaman awal dan beberapa tautan yang terlihat di situs yang sama. Formulir dan halaman yang memerlukan masuk akun dilewati.',
@@ -211,6 +212,9 @@ return [
         'verification_failed' => 'Verifikasi gagal',
         'suggestion_ready' => 'Usulan siap',
         'ready_for_review' => 'Siap ditinjau',
+        'ready_to_publish' => 'Siap dipublikasikan',
+        'publication_queued' => 'Publikasi dalam antrean',
+        'publishing' => 'Sedang memublikasikan',
         'report_ready' => 'Laporan siap',
     ],
     'kind' => [

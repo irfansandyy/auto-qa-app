@@ -50,7 +50,7 @@ return [
             'checks' => 'Pemeriksaan',
             'reference' => 'Topik referensi',
         ],
-        'guidance_help' => 'Buat draf berdasarkan fokus yang dipilih atau tambahkan prioritas sendiri.',
+        'guidance_help' => 'Tambahkan prioritas, atau biarkan kosong agar Auto QA memprioritaskan masalah proyek yang belum selesai.',
         'sha_fallback' => 'Jika situs melaporkan commit yang dipasang, Auto QA menggunakannya. Jika tidak, commit terbaru dari branch terkait dapat digunakan untuk meninjau kode sumber.',
         'branch_head' => 'Commit terbaru pada branch',
         'source_revision' => 'Revisi kode sumber',
@@ -81,6 +81,7 @@ return [
         'page' => 'Halaman :page dari :total',
         'mode' => [
             'guidance' => 'Panduan peninjauan',
+            'automated' => 'Pemeriksaan otomatis',
         ],
         'scope' => [
             'browser' => 'Peninjauan browser',

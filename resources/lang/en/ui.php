@@ -124,6 +124,7 @@ return [
         'reviewing_source' => 'Reviewing approved source files and checking dependency advisories.',
         'diagnosing' => 'Reviewing the finding and looking for a repair.',
         'repairing' => 'Testing the proposed repair.',
+        'publishing' => 'Publishing the verified repair.',
         'finished' => 'This run has ended.',
     ],
     'automatic_coverage' => 'This check covers page loads and a sample of visible links on the same site. It skips forms and signed-in pages.',
@@ -211,6 +212,9 @@ return [
         'verification_failed' => 'Verification failed',
         'suggestion_ready' => 'Suggestion ready',
         'ready_for_review' => 'Ready for review',
+        'ready_to_publish' => 'Ready to publish',
+        'publication_queued' => 'Publication queued',
+        'publishing' => 'Publishing',
         'report_ready' => 'Report ready',
     ],
     'kind' => [

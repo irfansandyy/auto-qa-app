@@ -32,6 +32,17 @@ class QaAgent
     public function run(int $id): void
     {
         $run = QaRun::with('project')->findOrFail($id);
+        if ($run->status === 'publication_queued') {
+            $this->publishReviewedRepair($run);
+
+            return;
+        }
+        if ($run->status === 'publishing') {
+            $this->finish($run, $run->pr_url ? 'ready_for_review' : 'ready_to_publish', [...$run->report,
+                'publication_notice' => __('qa-workflow.publish_interrupted')]);
+
+            return;
+        }
         if ($run->status !== 'queued') {
             return;
         }
@@ -152,7 +163,7 @@ class QaAgent
                 return;
             }
             $this->updateActive($run, ['report' => ['failure' => $failure, 'actions' => $this->redactActions($actions), 'artifacts' => $artifacts]]);
-            if (blank($project->repository_url)) {
+            if (blank($project->repository_url) || $run->run_mode === QaRun::CHECKS_ONLY) {
                 $summary = $failure['network_errors']
                     ? 'The website returned HTTP '.$failure['network_errors'][0]['status'].' during the recorded journey.'
                     : 'Expected behavior was not observed in a recorded browser assertion.';
@@ -301,11 +312,11 @@ class QaAgent
 
     private function reviewRepository(QaRun $run, ?array $reference, array $sectors): array
     {
-        if (array_intersect($sectors, QaSectors::REPOSITORY) === []) {
-            return ['source_status' => 'disabled', 'advisory_status' => 'disabled', 'database_status' => 'disabled'];
+        if (! QaSectors::needsRepository($sectors)) {
+            return ['source_status' => 'disabled', 'advisory_status' => 'disabled', 'database_status' => 'disabled', 'readability_status' => 'disabled'];
         }
         if (blank($run->project->repository_url)) {
-            return ['source_status' => 'not_connected', 'advisory_status' => 'not_connected', 'database_status' => 'not_connected'];
+            return ['source_status' => 'not_connected', 'advisory_status' => 'not_connected', 'database_status' => 'not_connected', 'readability_status' => 'not_connected'];
         }
 
         $this->assertActive($run);
@@ -313,14 +324,14 @@ class QaAgent
         if (! isset($reference['sha'])) {
             $status = ($reference['origin'] ?? null) === 'unauthorized' ? 'unauthorized' : 'unavailable';
 
-            return ['source_status' => $status, 'advisory_status' => $status, 'database_status' => $status];
+            return ['source_status' => $status, 'advisory_status' => $status, 'database_status' => $status, 'readability_status' => $status];
         }
         try {
             $review = app(RepositoryReview::class)->review($run->project, $reference['sha'], $run->guidance, $sectors);
         } catch (RuntimeException|AuthorizationException) {
             $this->assertActive($run);
 
-            return ['source_status' => 'unavailable', 'advisory_status' => 'unavailable', 'database_status' => 'unavailable'];
+            return ['source_status' => 'unavailable', 'advisory_status' => 'unavailable', 'database_status' => 'unavailable', 'readability_status' => 'unavailable'];
         }
         $this->assertActive($run);
         $run->findings()->createMany($review['findings']);
@@ -332,7 +343,7 @@ class QaAgent
     }
 
     /**
-     * @return array{actions: list<array<string, string>>, snapshot: array, failure: ?array, checked_pages: list<string>, passed: bool, control: list<array{tool: string, url: string}>, frontend: array, hardening: array, performance: array}
+     * @return array{actions: list<array<string, string>>, snapshot: array, failure: ?array, checked_pages: list<string>, passed: bool, control: list<array{tool: string, url: string}>, frontend: array, hardening: array, performance: array, memory_revisits: int}
      */
     private function checkAutomaticJourney(QaRun $run, string $session, array $state): array
     {
@@ -343,6 +354,7 @@ class QaAgent
         $visited = [$run->project->website_url];
         $linkLimit = min(self::MAX_AUTOMATIC_LINKS, intdiv(max(0, (int) config('autoqa.max_steps', 25) - 1), 2));
         $followedLinks = 0;
+        $memoryRevisits = 0;
         $failure = null;
         $frontend = ['status' => 'not_checked', 'pages_reviewed' => 0];
         $hardening = ['status' => 'not_checked'];
@@ -354,6 +366,7 @@ class QaAgent
         if ($run->advanced && array_intersect($run->qaSectors(), ['ui', 'ux', 'performance', 'backend']) === []) {
             $linkLimit = 0;
         }
+        $knownRegressions = $linkLimit > 0 ? app(ProjectQaMemory::class)->regressionPages($run) : [];
 
         while (true) {
             $snapshot = $state['snapshot'];
@@ -404,7 +417,7 @@ class QaAgent
             if ($followedLinks >= $linkLimit) {
                 break;
             }
-            $link = $this->nextAutomaticLink($snapshot, $origin, $visited, $run->guidance);
+            $link = $this->nextAutomaticLink($snapshot, $origin, $visited, $run->guidance, $knownRegressions);
             if ($link === null) {
                 break;
             }
@@ -414,6 +427,9 @@ class QaAgent
             $this->assertActive($run);
             $state = $this->browser->act($session, $navigation);
             $this->assertActive($run);
+            if (isset($knownRegressions[$link['url']]) && ($state['snapshot']['url'] ?? null) === $link['url']) {
+                $memoryRevisits++;
+            }
             $actions[] = $navigation;
             $this->step($run, 'action', $link['label'] !== '' ? 'Opened link: '.$link['label'] : 'Opened a link from the page.', [
                 'message' => $link['label'] !== '' ? 'link' : 'unlabelled_link',
@@ -440,7 +456,7 @@ class QaAgent
 
         return ['actions' => $actions, 'snapshot' => $snapshot, 'failure' => $failure, 'checked_pages' => $checkedPages,
             'passed' => $failure === null && ($state['assertion']['passed'] ?? null) === true, 'control' => $control,
-            'frontend' => $frontend, 'hardening' => $hardening, 'performance' => $performance];
+            'frontend' => $frontend, 'hardening' => $hardening, 'performance' => $performance, 'memory_revisits' => $memoryRevisits];
     }
 
     private function inspectPage(QaRun $run, string $session, string $url, array $sectors): array
@@ -477,8 +493,11 @@ class QaAgent
         return $sourceSha ?? $observedSha;
     }
 
-    /** @return array{url: string, label: string}|null */
-    private function nextAutomaticLink(array $snapshot, string $origin, array $visited, ?string $guidance): ?array
+    /**
+     * @param  array<string, true>  $knownRegressions
+     * @return array{url: string, label: string}|null
+     */
+    private function nextAutomaticLink(array $snapshot, string $origin, array $visited, ?string $guidance, array $knownRegressions): ?array
     {
         $terms = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($guidance ?? ''), flags: PREG_SPLIT_NO_EMPTY) ?: [];
         $terms = array_slice(array_unique(array_filter($terms, fn (string $term): bool => mb_strlen($term) >= 4)), 0, 20);
@@ -499,12 +518,15 @@ class QaAgent
 
             $label = mb_substr(trim((string) (($element['label'] ?? '') ?: ($element['text'] ?? ''))), 0, 100);
             $text = mb_strtolower($label.' '.rawurldecode($parts['path'] ?? ''));
+            if (isset($knownRegressions[$url])) {
+                return ['url' => $url, 'label' => $label];
+            }
             $score = count(array_filter($terms, fn (string $term): bool => str_contains($text, $term)));
             if ($score > $bestScore) {
                 $bestLink = ['url' => $url, 'label' => $label];
                 $bestScore = $score;
             }
-            if ($terms === []) {
+            if ($terms === [] && $knownRegressions === []) {
                 break;
             }
         }
@@ -547,6 +569,7 @@ class QaAgent
         $checkedPages = $journey['checked_pages'];
         $report = ['actions' => $journey['actions'], 'checked_pages' => $checkedPages, 'passed_assertions' => count($checkedPages),
             'artifacts' => $artifacts, 'coverage' => $audit === null ? self::AUTOMATIC_COVERAGE : self::ADVANCED_COVERAGE,
+            ...($journey['memory_revisits'] > 0 ? ['project_memory' => ['revisited_pages' => $journey['memory_revisits']]] : []),
             ...($audit !== null ? ['audit' => $audit, 'rule_guide' => $run->report['rule_guide'] ?? []] : []), ...$sourceReport];
         if ($failure === null) {
             if ($audit !== null) {
@@ -570,7 +593,7 @@ class QaAgent
         $observedMissingLink = in_array($status, [404, 410], true) && $checkedPages !== [];
         $suggestSourceRepair = $observedMissingLink || ($status >= 500 && ! in_array($status, [502, 503, 504], true));
         $suggestSourceRepair = $suggestSourceRepair && (! $run->advanced || in_array($observedMissingLink ? 'ux' : 'backend', $run->qaSectors(), true));
-        if (blank($run->project->repository_url) || ! $suggestSourceRepair) {
+        if (blank($run->project->repository_url) || $run->run_mode === QaRun::CHECKS_ONLY || ! $suggestSourceRepair) {
             $this->finish($run, 'report_ready', [...$report, 'message' => 'http_status', 'summary' => 'The website returned HTTP '.$status.' during the browser check. The report contains the recorded steps and available evidence.']);
 
             return;
@@ -652,8 +675,15 @@ class QaAgent
         $repository = $origin === 'github_latest' ? null : $this->github->inspectRepository($project->repository_url);
         $tree = $this->github->repositoryTree($project->repository_url, $sha);
         $candidates = array_values(array_filter($tree, fn ($file) => ($file['size'] ?? PHP_INT_MAX) <= 6000));
-        $selection = $this->model->decide('Choose up to four existing source files relevant to the failed journey from this repository tree. Return {files:[path,...]}. Do not invent file names.',
-            ['goal' => $run->goal, 'failure' => $run->report['failure'], 'tree' => array_slice($candidates, 0, 150)], null, QaDecisionSchemas::sourceSelection());
+        $memory = app(ProjectQaMemory::class)->diagnosisContext($run, array_column($candidates, 'path'));
+        $relatedFiles = $memory['related_source_files'] ?? [];
+        if ($relatedFiles !== []) {
+            $candidatesByPath = array_column($candidates, null, 'path');
+            $candidates = array_values(array_intersect_key($candidatesByPath, array_flip($relatedFiles)) + $candidatesByPath);
+        }
+        $selection = $this->model->decide('Choose up to four existing source files relevant to the failed journey from this repository tree. Return {files:[path,...]}. Do not invent file names. Project memory is a prioritization hint and must be confirmed against current evidence.',
+            ['goal' => $run->goal, 'failure' => $run->report['failure'], 'tree' => array_slice($candidates, 0, 150),
+                ...($memory === [] ? [] : ['project_memory' => $memory])], null, QaDecisionSchemas::sourceSelection());
         if (! is_array($selection['files'] ?? null)) {
             throw new RuntimeException('The model did not select valid source files.');
         }
@@ -663,7 +693,7 @@ class QaAgent
         }
         $source = $this->github->readFiles($project->repository_url, $sha, $paths);
         if (! $source || array_filter($source, fn ($text) => strlen($text) > 6000)) {
-            throw new RuntimeException('The selected source exceeds this CPU MVP repair context. The finding remains available for manual review.');
+            throw new RuntimeException('The selected source is too large for automated repair. The finding is available for review.');
         }
         $context = $source;
         $patchInstruction = 'Diagnose the observed failure using the expected behavior and source. Return {diagnosis:string,patch_files:{path:complete_new_file_text},regression_test:string}. patch_files must include the complete contents of the changed application file or files AND the complete contents of one new tests/Feature/*Test.php regression test. regression_test is the relative path to that new test, never its source text. Change at most four small app/resources/views/routes files and add only that new test. Write a PHPUnit class extending Tests\\TestCase with test_ methods, following the target source and existing validation. Keep default Laravel exception handling so the baseline failure is an assertion about expected behavior, not an uncaught setup or runtime error. Keep expected behavior and existing tests unchanged. If uncertain return {diagnosis:string,patch_files:{},regression_test:""}.';
@@ -676,9 +706,13 @@ class QaAgent
         if ($run->advanced) {
             $patchInstruction .= ' The QA rule references are review guidance. Base the diagnosis on the observed behavior and source.';
         }
+        if ($memory !== []) {
+            $patchInstruction .= ' Project memory contains earlier ordinary page failures, not fresh evidence. Verify all assumptions using this run and repair only the currently observed problem.';
+        }
         $patch = $this->model->decide($patchInstruction,
             ['expected_behavior' => $run->expected_behavior, 'failure' => $run->report['failure'], 'source' => $context,
                 ...($run->automatic ? ['observed_browser_actions' => $this->modelHistory($actions)] : ['qa_identity' => $identity]),
+                ...($memory === [] ? [] : ['project_memory' => $memory]),
                 ...($run->advanced ? ['qa_rule_reference' => array_slice($run->report['rule_guide'] ?? [], 0, 6)] : []),
                 ...($run->advanced && filled($run->guidance) ? ['operator_focus' => $run->guidance] : [])],
             (int) config('autoqa.model_repair_timeout', 600), QaDecisionSchemas::repair());
@@ -749,39 +783,128 @@ class QaAgent
         }
         $verification = $this->sandbox->verify($run, $files, $test, $actions);
         $this->updateActive($run, ['verification' => $verification]);
-        $gates = ['baseline_suite', 'baseline_regression_assertion', 'patched_regression', 'patched_suite', 'original_replay', 'control_replay'];
-        $complete = ($verification['passed'] ?? false) === true
-            && ($verification['source_sha'] ?? null) === $sha
-            && ($verification['patch_sha256'] ?? null) === hash('sha256', json_encode($files))
-            && collect($gates)->every(fn ($gate) => ($verification[$gate] ?? null) === true);
-        if (! $complete) {
+        if (! $this->verifiedPatch($run, $sha)) {
             $this->finish($run, 'verification_failed', array_merge($run->report, ['summary' => 'The proposed repair did not pass the required verification. No PR was published.']));
 
             return;
         }
+        $baseBranch = $reference['branch'] ?? ($project->base_branch ?: $repository['default_branch']);
+        if ($run->publication_mode === 'review_first') {
+            $this->finish($run, 'ready_to_publish', [...$run->report, 'base_branch' => $baseBranch,
+                'summary' => __('qa-workflow.review_verified_repair')]);
+
+            return;
+        }
+        if ($run->run_mode === QaRun::CHECK_AND_FIX) {
+            $this->updateActive($run, ['status' => 'publishing', 'report' => [...$run->report, 'base_branch' => $baseBranch]]);
+        }
+        try {
+            $this->publishVerifiedRepair($run, $sha, $baseBranch);
+        } catch (RuntimeException|InvalidArgumentException|AuthorizationException $exception) {
+            if ($run->run_mode !== QaRun::CHECK_AND_FIX || $run->fresh()->status === 'cancelled') {
+                throw $exception;
+            }
+            $this->finish($run, $run->pr_url ? 'ready_for_review' : 'ready_to_publish', [...$run->report, 'base_branch' => $baseBranch,
+                'summary' => __('qa-workflow.review_verified_repair'), 'publication_notice' => __('qa-workflow.publish_retry')]);
+        }
+    }
+
+    private function verifiedPatch(QaRun $run, string $sha): bool
+    {
+        $verification = $run->verification ?? [];
+        $required = ['baseline_suite', 'baseline_regression_assertion', 'patched_regression', 'patched_suite', 'original_replay', 'control_replay'];
+
+        return ($verification['passed'] ?? false) === true
+            && ($verification['source_sha'] ?? null) === $sha
+            && ($verification['patch_sha256'] ?? null) === hash('sha256', json_encode($run->patch_files))
+            && collect($required)->every(fn (string $gate): bool => ($verification[$gate] ?? null) === true);
+    }
+
+    private function publishReviewedRepair(QaRun $run): void
+    {
+        $started = QaRun::query()->whereKey($run->id)->where('status', 'publication_queued')->update(['status' => 'publishing']);
+        if ($started === 0) {
+            return;
+        }
+        $run->refresh();
+        $project = $run->project;
+        $sha = $run->base_sha;
+        $branch = $run->report['base_branch'] ?? null;
+        try {
+            if ($run->run_mode !== QaRun::CHECK_AND_FIX || $project->repair_policy !== 'verified_pr'
+                || blank($project->repository_url) || $project->repository_url !== ($run->report['patch_repository'] ?? null)
+                || filled($project->base_branch) && $branch !== $project->base_branch
+                || filled($project->deployed_sha) && $sha !== $project->deployed_sha
+                || ! is_string($branch) || ! is_string($sha) || ! $this->verifiedPatch($run, $sha)) {
+                throw new RuntimeException(__('qa-workflow.review_publish_unavailable'));
+            }
+            $this->publishVerifiedRepair($run, $sha, $branch);
+        } catch (RuntimeException|InvalidArgumentException|AuthorizationException) {
+            if ($run->fresh()->status !== 'cancelled') {
+                $this->finish($run, $run->pr_url ? 'ready_for_review' : 'ready_to_publish', [...$run->report,
+                    'publication_notice' => __('qa-workflow.publish_retry')]);
+            }
+        }
+    }
+
+    private function publishVerifiedRepair(QaRun $run, string $sha, string $baseBranch): void
+    {
+        $project = $run->project;
         $this->assertActive($run);
         try {
             app(RepositoryAccess::class)->assertCanWrite($project->user->fresh(), $project->repository_url);
-            $baseBranch = $reference['branch'] ?? ($project->base_branch ?: $repository['default_branch']);
             $this->github->assertPublicationAllowed($project->repository_url, $baseBranch, $sha);
         } catch (RuntimeException|InvalidArgumentException|AuthorizationException $exception) {
-            $this->finish($run, 'blocked', array_merge($run->report, ['summary' => $exception->getMessage()]));
+            if ($run->status === 'publishing') {
+                $this->finish($run, 'ready_to_publish', [...$run->report, 'base_branch' => $baseBranch,
+                    'summary' => __('qa-workflow.review_verified_repair'), 'publication_notice' => $exception->getMessage()]);
+            } else {
+                $this->finish($run, 'blocked', [...$run->report, 'summary' => $exception->getMessage()]);
+            }
 
             return;
         }
         $this->assertActive($run);
+        $files = $run->patch_files;
         $branch = 'agent/fix-'.$run->id.'-'.substr(hash('sha256', json_encode($files)), 0, 8);
-        $commit = $this->github->commitRepair($project->repository_url, $sha, $branch, $files, 'Repair QA finding #'.$run->id);
-        DB::transaction(function () use ($run, $branch, $commit, $baseBranch): void {
+        $commitSha = $run->report['commit_sha'] ?? null;
+        if ($commitSha === null) {
+            $retry = ($run->report['publication_attempted'] ?? false) === true;
+            if ($run->run_mode === QaRun::CHECK_AND_FIX && ! $retry) {
+                $this->updateActive($run, ['report' => [...$run->report, 'publication_attempted' => true]]);
+            }
+            $arguments = [$project->repository_url, $sha, $branch, $files, 'Repair QA finding #'.$run->id];
+            $commitSha = $this->github->commitRepair(...($retry ? [...$arguments, true] : $arguments))['sha'];
+        } elseif ($this->github->branchHead($project->repository_url, $branch) !== $commitSha) {
+            throw new RuntimeException('The repair branch changed on GitHub. Review the branch before publishing.');
+        }
+        DB::transaction(function () use ($run, $branch, $commitSha, $baseBranch): void {
             $current = QaRun::query()->whereKey($run->id)->lockForUpdate()->firstOrFail();
-            $current->update(['report' => array_merge($current->report ?? [], ['branch' => $branch, 'commit_sha' => $commit['sha'], 'base_branch' => $baseBranch])]);
+            $current->update(['report' => array_merge($current->report ?? [], ['branch' => $branch, 'commit_sha' => $commitSha, 'base_branch' => $baseBranch])]);
         });
         $run->refresh();
         $this->assertActive($run);
-        $body = 'Observed problem: '.$run->findings()->first()->actual."\n\nExpected: ".$run->expected_behavior."\n\nDiagnosis: ".($run->report['diagnosis'] ?? '')."\n\nVerification: regression failed on base, passed with patch; existing tests, original browser replay and normal control journey passed.\n\nBase commit: ".$sha."\nRepair commit: ".$commit['sha']."\n\nCoverage is limited to the recorded tests and journeys. Human review is required.";
+        $finding = $run->report['failure']['document_status'] ?? null;
+        $observed = is_int($finding) ? 'The browser recorded HTTP '.$finding.' during the replayed journey.' : $run->findings()->first()?->actual;
+        $review = $run->publication_mode === 'auto_merge' ? 'GitHub repository rules govern merge requirements.' : 'Human review is required.';
+        $body = 'Observed problem: '.$observed."\n\nExpected: ".$run->expected_behavior."\n\nDiagnosis: ".($run->report['diagnosis'] ?? '')."\n\nVerification: regression failed on base, passed with patch; existing tests, original browser replay and normal control journey passed.\n\nBase commit: ".$sha."\nRepair commit: ".$commitSha."\n\nCoverage is limited to the recorded tests and journeys. ".$review;
         $pr = $this->github->createDraftPullRequest($project->repository_url, $branch, $baseBranch, 'Repair QA finding #'.$run->id, $body);
         $this->updateActive($run, ['pr_url' => $pr['html_url']]);
-        $this->finish($run, 'ready_for_review', array_merge($run->report, ['summary' => 'The verified repair is available as a draft pull request.', 'commit_sha' => $commit['sha'], 'branch' => $branch]));
+        $report = [...$run->report, 'summary' => 'The verified repair is available as a draft pull request.', 'publication_state' => 'draft'];
+        unset($report['publication_notice']);
+        if ($run->publication_mode === 'auto_merge') {
+            try {
+                $this->assertActive($run);
+                $this->github->enableRepairAutoMerge($project->repository_url, $pr['number'], $commitSha, $baseBranch, $sha);
+                $report['summary'] = __('qa-workflow.auto_merge_enabled');
+                $report['publication_state'] = 'auto_merge_enabled';
+            } catch (RuntimeException|InvalidArgumentException) {
+                $report['summary'] = __('qa-workflow.pr_opened');
+                $report['publication_state'] = 'opened';
+                $report['publication_notice'] = __('qa-workflow.auto_merge_unavailable');
+            }
+        }
+        $this->finish($run, 'ready_for_review', $report);
     }
 
     public function validateAction(array $action, array $snapshot): array

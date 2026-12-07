@@ -651,6 +651,47 @@ class GitHubAppClient
         $this->assertReviewedHead(['head_sha' => $updated['headRefOid'] ?? null], $reviewedHeadSha);
     }
 
+    public function enableRepairAutoMerge(string $repositoryUrl, int $number, string $headSha, string $baseBranch, string $baseSha): void
+    {
+        $this->assertPullNumber($number);
+        $this->assertSha($headSha);
+        $this->assertSha($baseSha);
+        $this->assertRef($baseBranch);
+        [$repo, $access] = $this->workspaceAccess($repositoryUrl);
+        $this->assertPermission($access, 'contents');
+        $this->assertPermission($access, 'pull_requests');
+        $metadata = $this->writableWorkspaceRepository($repo, $access['token']);
+        if (($metadata['allow_auto_merge'] ?? false) !== true) {
+            throw new RuntimeException('Auto-merge is disabled for this repository.');
+        }
+        $method = match (true) {
+            ($metadata['allow_merge_commit'] ?? false) === true => 'MERGE',
+            ($metadata['allow_squash_merge'] ?? false) === true => 'SQUASH',
+            ($metadata['allow_rebase_merge'] ?? false) === true => 'REBASE',
+            default => throw new RuntimeException('GitHub has no merge method enabled for this repository.'),
+        };
+        $pull = $this->workspacePullAt($repo, $number, $access);
+        $this->assertReviewedHead($pull, $headSha);
+        if ($pull['state'] !== 'open' || $pull['merged'] || $pull['base_ref'] !== $baseBranch
+            || strcasecmp($pull['base_sha'] ?? '', $baseSha) !== 0
+            || preg_match('/^[A-Za-z0-9_+=:\/-]{1,128}$/D', $pull['node_id']) !== 1) {
+            throw new RuntimeException('The pull request no longer matches the verified source.');
+        }
+        if ($pull['draft']) {
+            $this->markPullRequestReady($repositoryUrl, $number, $headSha);
+        }
+
+        $response = $this->request('POST', '/graphql', $access['token'], [
+            'query' => 'mutation EnableRepairAutoMerge($input: EnablePullRequestAutoMergeInput!) { enablePullRequestAutoMerge(input: $input) { pullRequest { id headRefOid autoMergeRequest { enabledAt } } } }',
+            'variables' => ['input' => ['pullRequestId' => $pull['node_id'], 'expectedHeadOid' => $headSha, 'mergeMethod' => $method]],
+        ])->json();
+        $updated = $response['data']['enablePullRequestAutoMerge']['pullRequest'] ?? [];
+        if (! empty($response['errors']) || ($updated['id'] ?? null) !== $pull['node_id'] || blank($updated['autoMergeRequest']['enabledAt'] ?? null)) {
+            throw new RuntimeException('GitHub did not enable auto-merge for this pull request.');
+        }
+        $this->assertReviewedHead(['head_sha' => $updated['headRefOid'] ?? null], $headSha);
+    }
+
     /** @return array{sha: string, merged: bool} */
     public function mergePullRequest(string $repositoryUrl, int $number, string $reviewedHeadSha, ?string $reviewedBaseRef = null, ?string $reviewedBaseSha = null): array
     {
@@ -881,7 +922,7 @@ class GitHubAppClient
     }
 
     /** @return array{branch: string, sha: string} */
-    public function commitRepair(string $repositoryUrl, string $baseSha, string $branchName, array $files, string $message): array
+    public function commitRepair(string $repositoryUrl, string $baseSha, string $branchName, array $files, string $message, bool $resume = false): array
     {
         $this->assertSha($baseSha);
         $this->assertRepairBranch($branchName);
@@ -896,8 +937,18 @@ class GitHubAppClient
         $this->assertPermission($access, 'pull_requests');
         $repo = $this->repoPath($repository);
         $existing = $this->request('GET', $repo.'/git/ref/heads/'.rawurlencode($branchName), $access['token'], [], [200, 404]);
-        if ($existing->status() !== 404) {
+        if ($existing->status() !== 404 && ! $resume) {
             throw new RuntimeException('This repair branch already exists. Use a new agent/fix-* branch; existing branches are never overwritten.');
+        }
+        $existingCommit = null;
+        if ($existing->status() === 200) {
+            $existingCommit = $existing->json('object.sha');
+            $this->assertSha($existingCommit);
+            $commit = $this->request('GET', "$repo/git/commits/$existingCommit", $access['token'])->json();
+            $parents = $commit['parents'] ?? null;
+            if (($commit['message'] ?? null) !== $message || ! is_array($parents) || count($parents) !== 1 || ($parents[0]['sha'] ?? null) !== $baseSha) {
+                throw new RuntimeException('The existing repair branch does not contain the verified repair.');
+            }
         }
 
         $base = $this->request('GET', "$repo/git/commits/$baseSha", $access['token'])->json();
@@ -914,6 +965,13 @@ class GitHubAppClient
 
         $tree = $this->request('POST', "$repo/git/trees", $access['token'], ['base_tree' => $baseTree, 'tree' => $entries])->json('sha');
         $this->assertSha($tree);
+        if ($existingCommit !== null) {
+            if (($commit['tree']['sha'] ?? null) !== $tree) {
+                throw new RuntimeException('The existing repair branch does not contain the verified repair.');
+            }
+
+            return ['branch' => $branchName, 'sha' => $existingCommit];
+        }
         $commit = $this->request('POST', "$repo/git/commits", $access['token'], [
             'message' => $message, 'tree' => $tree, 'parents' => [$baseSha],
         ])->json('sha');

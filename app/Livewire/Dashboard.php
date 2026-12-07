@@ -29,7 +29,7 @@ class Dashboard extends Component
 {
     public const TERMINAL_STATUSES = [
         'completed', 'failed', 'cancelled', 'blocked', 'needs_configuration',
-        'verification_failed', 'suggestion_ready', 'ready_for_review', 'report_ready',
+        'verification_failed', 'suggestion_ready', 'ready_for_review', 'ready_to_publish', 'report_ready',
     ];
 
     private const RULES_PER_PAGE = 18;
@@ -71,6 +71,10 @@ class Dashboard extends Component
 
     public array $runSectors = QaRuleCatalog::SECTORS;
 
+    public string $runMode = QaRun::CHECKS_ONLY;
+
+    public string $publicationMode = 'draft';
+
     public string $runGuidance = '';
 
     public string $findingSector = 'all';
@@ -102,6 +106,9 @@ class Dashboard extends Component
             $this->setPanel($panel);
             $this->repositoryRunId = $panel === 'changes' ? (request()->integer('run') ?: null) : null;
             $this->repositoryPullNumber = $panel === 'pull-requests' ? (request()->integer('pull') ?: null) : null;
+            if ($panel === 'workspace' && $this->selectedProjectId && request()->integer('run') > 0) {
+                $this->selectRun(request()->integer('run'));
+            }
         }
     }
 
@@ -248,7 +255,8 @@ class Dashboard extends Component
         $this->runGuidance = '';
         $this->notice = null;
         $this->panel = 'workspace';
-        $this->reset(['runSectors', 'findingSector', 'findingSeverity']);
+        $this->runSectors = $project->qa_sectors === null ? QaRuleCatalog::SECTORS : $project->qaSectors();
+        $this->reset(['runMode', 'publicationMode', 'findingSector', 'findingSeverity']);
         $this->resetValidation();
     }
 
@@ -311,6 +319,8 @@ class Dashboard extends Component
     {
         $validated = $this->validate([
             'runGuidance' => ['nullable', 'string', 'max:1000'],
+            'runMode' => ['required', Rule::in([QaRun::CHECKS_ONLY, QaRun::CHECK_AND_FIX])],
+            'publicationMode' => ['required', Rule::in(QaRun::PUBLICATION_MODES)],
             'runSectors' => ['present', 'array', 'list', 'max:'.count(QaRuleCatalog::SECTORS)],
             'runSectors.*' => ['string', 'distinct', Rule::in(QaRuleCatalog::SECTORS)],
         ], [], [
@@ -321,17 +331,19 @@ class Dashboard extends Component
         $guidance = trim((string) ($validated['runGuidance'] ?? ''));
         $sectors = QaSectors::selected($validated['runSectors']);
         $project = $this->selectedProject();
+        $mode = $validated['runMode'];
+        $publicationMode = $mode === QaRun::CHECK_AND_FIX ? $validated['publicationMode'] : null;
 
-        if ($issue = $this->runConfigurationIssue($project, $sectors)) {
+        if ($issue = $this->runConfigurationIssue($project, $sectors, $mode)) {
             $this->addError('run', $issue);
 
             return;
         }
 
         $guide = $catalog->recommend($sectors, $guidance, 8);
-        $run = DB::transaction(function () use ($project, $guidance, $sectors, $guide): QaRun {
+        $run = DB::transaction(function () use ($project, $guidance, $sectors, $guide, $mode, $publicationMode): QaRun {
             $project = $this->projects()->whereKey($project->id)->lockForUpdate()->firstOrFail();
-            if ($issue = $this->runConfigurationIssue($project, $sectors)) {
+            if ($issue = $this->runConfigurationIssue($project, $sectors, $mode)) {
                 throw ValidationException::withMessages(['run' => $issue]);
             }
             if ($project->runs()->whereNotIn('status', self::TERMINAL_STATUSES)->exists()) {
@@ -347,6 +359,8 @@ class Dashboard extends Component
                 'expected_behavior' => QaRun::AUTOMATIC_EXPECTED_BEHAVIOR,
                 'base_sha' => $project->deployed_sha,
                 'qa_sectors' => $sectors,
+                'run_mode' => $mode,
+                'publication_mode' => $publicationMode,
                 'report' => ['rule_guide' => $guide],
             ]);
         });
@@ -358,6 +372,33 @@ class Dashboard extends Component
         ExecuteQaRun::dispatch($run->id);
         $this->notice = __('messages.run_queued');
         $this->resetValidation('run');
+    }
+
+    public function saveRuleSelection(): void
+    {
+        $project = $this->selectedProject();
+        $validated = $this->validate([
+            'runSectors' => ['required', 'array', 'list', 'min:1', 'max:'.count(QaRuleCatalog::SECTORS)],
+            'runSectors.*' => ['string', 'distinct', Rule::in(QaRuleCatalog::SECTORS)],
+        ], ['runSectors.required' => __('qa-sectors.select_one')], ['runSectors' => __('qa-sectors.title')]);
+        $project->update(['qa_sectors' => QaSectors::selected($validated['runSectors'])]);
+        $this->notice = __('qa-workflow.focus_saved');
+    }
+
+    public function reviewedRepair(int $id, bool $autoMerge): void
+    {
+        DB::transaction(function () use ($id, $autoMerge): void {
+            $project = $this->projects()->whereKey($this->selectedProjectId)->lockForUpdate()->firstOrFail();
+            $run = $project->runs()->whereKey($id)->lockForUpdate()->firstOrFail();
+            if ($run->status !== 'ready_to_publish' || $run->run_mode !== QaRun::CHECK_AND_FIX
+                || ! $this->canFixProject($project) || $project->runs()->whereKeyNot($run->id)->whereNotIn('status', self::TERMINAL_STATUSES)->exists()) {
+                throw ValidationException::withMessages(['publication' => __('qa-workflow.review_publish_unavailable')]);
+            }
+
+            $run->update(['status' => 'publication_queued', 'publication_mode' => $autoMerge ? 'auto_merge' : 'draft', 'finished_at' => null]);
+        });
+        ExecuteQaRun::dispatch($id);
+        $this->notice = __('qa-workflow.publication_queued');
     }
 
     public function generateRunGuidance(QaRuleCatalog $catalog): void
@@ -462,6 +503,9 @@ class Dashboard extends Component
         $run = $this->selectedProject()->runs()->findOrFail($id);
         DB::transaction(function () use ($run) {
             $run = QaRun::query()->whereKey($run->id)->lockForUpdate()->firstOrFail();
+            if ($run->status === 'publishing') {
+                throw ValidationException::withMessages(['run' => __('qa-workflow.publication_in_progress')]);
+            }
             if (! in_array($run->status, self::TERMINAL_STATUSES, true)) {
                 $run->update(['status' => 'cancelled', 'finished_at' => now()]);
             }
@@ -479,11 +523,18 @@ class Dashboard extends Component
         return $this->projects()->findOrFail($this->selectedProjectId);
     }
 
-    private function runConfigurationIssue(Project $project, array $sectors): ?string
+    private function canFixProject(Project $project): bool
+    {
+        return filled($project->repository_url) && $project->repair_policy === 'verified_pr';
+    }
+
+    private function runConfigurationIssue(Project $project, array $sectors, string $mode): ?string
     {
         return match (true) {
             $sectors === [] => __('qa-sectors.select_one'),
-            ! QaSectors::needsBrowser($sectors) && in_array('database', $sectors, true) && ! $project->repository_url => __('qa-sectors.database_needs_repository'),
+            $mode === QaRun::CHECK_AND_FIX && ! $this->canFixProject($project) => __('qa-workflow.repair_requires_project'),
+            $mode === QaRun::CHECK_AND_FIX && array_intersect($sectors, ['ux', 'backend']) === [] => __('qa-workflow.repair_requires_focus'),
+            ! QaSectors::needsBrowser($sectors) && QaSectors::needsRepository($sectors) && ! $project->repository_url => __('qa-workflow.focus_requires_repository'),
             QaSectors::needsBrowser($sectors) && ! app(BrowserWorker::class)->ready() => __('ui.configure_browser_hint'),
             default => null,
         };
@@ -517,7 +568,7 @@ class Dashboard extends Component
             : null;
 
         $githubCallbackUrl = $this->panel === 'settings' ? GitHubAccount::callbackUrl() : null;
-        $runConfigurationIssue = $project ? $this->runConfigurationIssue($project, QaSectors::selected($this->runSectors)) : null;
+        $runConfigurationIssue = $project ? $this->runConfigurationIssue($project, QaSectors::selected($this->runSectors), $this->runMode) : null;
 
         $catalogs = [];
         if ($this->panel === 'rules') {
@@ -550,6 +601,7 @@ class Dashboard extends Component
             'modelReady' => app(ModelClient::class)->forUser(auth()->user())->ready(),
             'browserReady' => app(BrowserWorker::class)->ready(),
             'canStartRun' => $runConfigurationIssue === null,
+            'canFixProject' => $project && $this->canFixProject($project),
             'runConfigurationIssue' => $runConfigurationIssue,
             'availableQaSectors' => QaSectors::ALL,
             'runFocusGroups' => ['checks' => QaSectors::ALL, 'reference' => array_values(array_diff(QaRuleCatalog::SECTORS, QaSectors::ALL))],

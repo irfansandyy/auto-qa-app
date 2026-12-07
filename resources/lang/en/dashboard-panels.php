@@ -50,7 +50,7 @@ return [
             'checks' => 'Checks',
             'reference' => 'Reference topics',
         ],
-        'guidance_help' => 'Generate a draft from the selected focus areas or add your own priorities.',
+        'guidance_help' => 'Add a priority, or leave this blank to let Auto QA prioritize unresolved issues from this project.',
         'sha_fallback' => 'If the site reports its deployed commit, Auto QA uses it. Otherwise, the latest linked branch commit can provide source for review.',
         'branch_head' => 'Latest branch commit',
         'source_revision' => 'Source revision',
@@ -81,6 +81,7 @@ return [
         'page' => 'Page :page of :total',
         'mode' => [
             'guidance' => 'Review guidance',
+            'automated' => 'Automated check',
         ],
         'scope' => [
             'browser' => 'Browser review',

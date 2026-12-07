@@ -16,6 +16,7 @@ return [
         'performance' => 'Performa',
         'backend' => 'Logika backend',
         'database' => 'Basis data',
+        'readability' => 'Keterbacaan kode',
     ],
     'descriptions' => [
         'security' => 'Header respons, konfigurasi kode sumber, dan advisori dependensi yang dipublikasikan.',
@@ -24,6 +25,7 @@ return [
         'performance' => 'Waktu navigasi, jumlah sumber daya, dan ukuran transfer yang terukur.',
         'backend' => 'Kesalahan HTTP serta pemeriksaan sampel kode PHP dan penanganan eksepsi.',
         'database' => 'Pemeriksaan statis migrasi, batasan, dan kueri basis data yang berpotensi berulang.',
+        'readability' => 'Pemeriksaan statis untuk fungsi PHP yang panjang, daftar parameter yang panjang, dan blok bertingkat.',
     ],
     'status' => [
         'reviewed' => 'Diperiksa',
@@ -49,6 +51,7 @@ return [
         'source_logic' => 'Kode PHP dan penanganan eksepsi',
         'migration_review' => 'Pemeriksaan statis migrasi',
         'query_source' => 'Pola kueri basis data dalam kode PHP',
+        'php_readability' => 'Keterbacaan fungsi PHP',
     ],
     'coverage' => 'Cakupan sektor',
     'count' => ':count temuan',

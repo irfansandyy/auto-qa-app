@@ -287,7 +287,7 @@
                         </div>
                         @include('partials.run-setup')
                         <div class="project-overview-footer">
-                            <span class="policy-label">{{ $project->repository_url ? __('ui.repair_policy_label').' '.($project->repair_policy === 'verified_pr' ? __('ui.verified_draft_pr') : __('ui.suggest_only')) : __('ui.website_only_label') }}</span>
+                            <span class="policy-label">{{ $project->repository_url ? __($canFixProject ? 'qa-workflow.project_can_fix' : 'qa-workflow.checks_only') : __('ui.website_only_label') }}</span>
                             <div class="action-row">
                                 <button class="button button-secondary" type="button" wire:click="checkConnection" wire:loading.attr="disabled" wire:target="checkConnection">
                                     <span wire:loading.remove wire:target="checkConnection">{{ __('ui.check_connection') }}</span>
@@ -295,7 +295,7 @@
                                 </button>
                                 <button class="button button-primary" type="button" wire:click="startRun" wire:loading.attr="disabled" wire:target="startRun" @disabled(! $canStartRun)>
                                     <x-icon name="play" />
-                                    <span wire:loading.remove wire:target="startRun">{{ __($project->repository_url && $project->repair_policy === 'verified_pr' ? 'ui.start_test_and_repair' : 'ui.start_qa_run') }}</span>
+                                    <span wire:loading.remove wire:target="startRun">{{ __($runMode === 'check_and_fix' ? 'qa-workflow.start_fix' : 'qa-workflow.start_checks') }}</span>
                                     <span wire:loading wire:target="startRun">{{ __('ui.queueing') }}</span>
                                 </button>
                             </div>
@@ -336,11 +336,13 @@
                             {{ $runConfigurationIssue }}
                             @if ($runConfigurationIssue === __('ui.configure_browser_hint'))
                                 <button class="inline-link" type="button" wire:click="setPanel('settings')">{{ __('ui.open_settings') }}</button>
-                            @elseif ($runConfigurationIssue === __('qa-sectors.database_needs_repository'))
+                            @elseif ($runConfigurationIssue === __('qa-workflow.focus_requires_repository'))
                                 <button class="inline-link" type="button" wire:click="editProject({{ $project->id }})">{{ __('dashboard-panels.project.settings') }}</button>
+                            @elseif ($runConfigurationIssue === __('qa-workflow.repair_requires_focus'))
+                                <button class="inline-link" type="button" wire:click="setPanel('rules')">{{ __('qa-workflow.edit_focus') }}</button>
                             @endif
                         </div>
-                    @elseif ($project->repository_url && ! $modelReady)
+                    @elseif ($runMode === 'check_and_fix' && ! $modelReady)
                         <p class="source-note">{{ __('ui.repair_model_hint') }}</p>
                     @endif
                     @if ($project->repository_url && ! $project->deployed_sha)
@@ -398,6 +400,7 @@
                                         'testing' => ($steps->last()?->data['message'] ?? null) === 'repository_scan' ? 'reviewing_source' : ($latestBrowserStep ? 'testing' : 'opening'),
                                         'diagnosing' => 'diagnosing',
                                         'repairing' => 'repairing',
+                                        'publication_queued', 'publishing' => 'publishing',
                                         default => 'finished',
                                     };
                                 @endphp
@@ -415,7 +418,10 @@
                                     @if ($run->advanced)
                                         <span>{{ __($run->guidance ? 'ui.guided_run' : 'ui.automatic_run') }}</span>
                                     @endif
-                                    @if (! $runFinished)
+                                    @if (in_array($run->run_mode, ['checks_only', 'check_and_fix'], true))
+                                        <span>{{ __('qa-workflow.'.$run->run_mode) }}</span>
+                                    @endif
+                                    @if (! $runFinished && $run->status !== 'publishing')
                                         <button class="text-link danger-link" type="button" wire:click="cancelRun({{ $run->id }})" wire:loading.attr="disabled" wire:target="cancelRun">{{ __('ui.cancel_run') }}</button>
                                     @endif
                                 </div>
@@ -440,8 +446,13 @@
                                         @if (is_string($run->report['coverage'] ?? null))
                                             <p class="field-hint">{{ $run->advanced ? (isset($run->report['audit']['sectors']) ? __('qa-sectors.run_scope') : __('ui.advanced_coverage')) : ($run->automatic ? __('ui.automatic_coverage') : $run->report['coverage']) }}</p>
                                         @endif
+                                        @if (is_int($revisited = $run->report['project_memory']['revisited_pages'] ?? null) && $revisited > 0)
+                                            <p class="field-hint">{{ trans_choice('run-results.revisited_pages', $revisited) }}</p>
+                                        @endif
                                     </section>
                                 @endif
+
+                                @include('partials.run-repair-summary')
 
                                 @if (is_array($run->report['audit']['sectors'] ?? null))
                                     @include('partials.qa-sector-report', ['audit' => $run->report['audit']])
@@ -524,7 +535,6 @@
                                     @forelse ($steps as $step)
                                         @php
                                             $stepPreview = $previewFor($step);
-                                            $details = \Illuminate\Support\Arr::except($step->data ?? [], ['preview_artifact', 'message', 'label']);
                                         @endphp
                                         <li wire:key="run-step-{{ $step->id }}">
                                             <span class="step-index" aria-hidden="true">{{ $step->sequence }}</span>
@@ -545,12 +555,6 @@
                                                         <noscript><a class="text-link" href="{{ route('runs.evidence', [$run, $stepPreview]) }}">{{ __('ui.view_screenshot') }}</a></noscript>
                                                     </details>
                                                 @endif
-                                                @if ($details)
-                                                    <details class="evidence-details" wire:ignore.self>
-                                                        <summary>{{ __('ui.recorded_details') }}</summary>
-                                                        <pre>{{ json_encode($details, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) }}</pre>
-                                                    </details>
-                                                @endif
                                             </div>
                                         </li>
                                     @empty
@@ -567,25 +571,6 @@
                                             @include('partials.qa-finding', ['finding' => $finding])
                                         @endforeach
                                     </div>
-                                @endif
-
-                                @if ($run->patch_files)
-                                    <a class="button button-secondary run-changes-link" href="{{ route('dashboard', ['project' => $project->id, 'panel' => 'changes', 'run' => $run->id]) }}">
-                                        <x-icon name="code" />
-                                        {{ __('ui.proposed_changes') }}
-                                    </a>
-                                @endif
-                                @if ($run->verification)
-                                    <details class="result-details">
-                                        <summary>{{ __('ui.verification_results') }}</summary>
-                                        <pre>{{ json_encode($run->verification, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) }}</pre>
-                                    </details>
-                                @endif
-                                @if ($run->report)
-                                    <details class="result-details">
-                                        <summary>{{ __('ui.run_report') }}</summary>
-                                        <pre>{{ json_encode($run->report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) }}</pre>
-                                    </details>
                                 @endif
 
                                 @include('partials.repair-visual-comparison')
@@ -609,18 +594,6 @@
                                     </section>
                                 @endif
 
-                                @if ($runPullNumber)
-                                    <div class="pr-result">
-                                        <div>
-                                            <strong>{{ __('ui.draft_pr_ready') }}</strong>
-                                            <p>{{ __('ui.review_repair_hint') }}</p>
-                                        </div>
-                                        <a class="button button-primary" href="{{ route('dashboard', ['project' => $project->id, 'panel' => 'pull-requests', 'pull' => $runPullNumber]) }}">
-                                            <x-icon name="github" />
-                                            {{ __('ui.review_draft_pr') }}
-                                        </a>
-                                    </div>
-                                @endif
                             @endif
                         </section>
 

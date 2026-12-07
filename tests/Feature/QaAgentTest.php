@@ -109,6 +109,41 @@ class QaAgentTest extends TestCase
         $this->assertSame('A link led to a missing page', $run->findings()->sole()->title);
     }
 
+    public function test_unguided_run_rechecks_a_previously_failed_link_only_when_the_current_page_exposes_it(): void
+    {
+        config()->set('autoqa.max_steps', 3);
+        $home = 'http://127.0.0.1:8080';
+        $preferred = $home.'/known-issue';
+        $project = Project::factory()->local()->create(['repository_url' => null, 'website_url' => $home]);
+        foreach ([$preferred, $home.'/no-longer-linked'] as $previousPage) {
+            QaRun::factory()->for($project)->create(['automatic' => true, 'status' => 'report_ready', 'finished_at' => now(),
+                'report' => ['failure' => ['method' => 'GET', 'document_status' => 404, 'url' => $previousPage]]]);
+        }
+        $run = QaRun::factory()->for($project)->create(['automatic' => true]);
+        $homeSnapshot = $this->automaticPage($home, 200, [
+            ['tag' => 'a', 'text' => 'First link', 'read_only_url' => $home.'/first'],
+            ['tag' => 'a', 'text' => 'Known issue', 'read_only_url' => $preferred],
+        ]);
+        $preferredSnapshot = $this->automaticPage($preferred, 200);
+        [$browser, $model, $github, $sandbox] = $this->automaticDependencies($run, $homeSnapshot);
+        $model->shouldNotReceive('decide');
+        $this->expectNoSourceRepair($github, $sandbox);
+        $browser->shouldReceive('act')->once()->ordered()->with('browser-session', ['tool' => 'assert_page'])
+            ->andReturn(['snapshot' => $homeSnapshot, 'assertion' => ['type' => 'page', 'passed' => true]]);
+        $browser->shouldReceive('act')->once()->ordered()->with('browser-session', ['tool' => 'navigate', 'url' => $preferred])
+            ->andReturn(['snapshot' => $preferredSnapshot]);
+        $browser->shouldReceive('act')->once()->ordered()->with('browser-session', ['tool' => 'assert_page'])
+            ->andReturn(['snapshot' => $preferredSnapshot, 'assertion' => ['type' => 'page', 'passed' => true]]);
+
+        app(QaAgent::class)->run($run->id);
+
+        $run->refresh();
+        $this->assertSame('completed', $run->status, $run->error ?? '');
+        $this->assertSame([$home, $preferred], $run->report['checked_pages']);
+        $this->assertSame(['revisited_pages' => 1], $run->report['project_memory']);
+        $this->assertSame(0, $run->findings()->count());
+    }
+
     public function test_automatic_check_marks_an_inconclusive_document_as_blocked_without_a_repair(): void
     {
         $project = Project::factory()->local()->publishing()->create(['website_url' => 'http://127.0.0.1:8080']);
@@ -132,12 +167,18 @@ class QaAgentTest extends TestCase
     public function test_automatic_repair_reuses_the_observed_page_and_healthy_control_without_model_directed_browser_actions(): void
     {
         $project = Project::factory()->local()->publishing()->create(['website_url' => 'http://127.0.0.1:8080']);
-        $run = QaRun::factory()->for($project)->create(['automatic' => true]);
         $home = 'http://127.0.0.1:8080';
         $errorPage = $home.'/register';
+        $previous = QaRun::factory()->for($project)->create(['automatic' => true, 'status' => 'verification_failed', 'finished_at' => now(),
+            'report' => ['failure' => ['method' => 'GET', 'document_status' => 500, 'url' => $errorPage], 'patch_repository' => $project->repository_url],
+        ]);
+        $previous->steps()->create(['sequence' => 1, 'kind' => 'diagnosis', 'summary' => 'Private previous diagnosis', 'data' => ['files' => [self::SOURCE_PATH]]]);
+        $run = QaRun::factory()->for($project)->create(['automatic' => true]);
         $snapshot = $this->automaticPage($home, 200, [['tag' => 'a', 'text' => 'Registration', 'read_only_url' => $errorPage]]);
         [$browser, $model, $github, $sandbox] = $this->automaticDependencies($run, $snapshot);
-        $files = $this->expectAutomaticRepairProposal($run, $model, $github, $errorPage);
+        $files = $this->expectAutomaticRepairProposal($run, $model, $github, $errorPage, expectedMemory: [
+            'prior_observations' => 1, 'prior_response_codes' => [500], 'related_source_files' => [self::SOURCE_PATH],
+        ]);
         $browser->shouldReceive('act')->once()->ordered()->with('browser-session', ['tool' => 'assert_page'])
             ->andReturn(['snapshot' => $snapshot, 'assertion' => ['type' => 'page', 'passed' => true]]);
         $navigation = ['tool' => 'navigate', 'url' => $errorPage];
@@ -862,6 +903,66 @@ class QaAgentTest extends TestCase
         $this->assertSame($files, $run->patch_files);
     }
 
+    public function test_checks_only_records_an_http_failure_without_generating_source_changes(): void
+    {
+        $project = Project::factory()->local()->publishing()->create();
+        $run = QaRun::factory()->for($project)->create(['automatic' => true, 'run_mode' => QaRun::CHECKS_ONLY]);
+        [$browser, $model, $github, $sandbox] = $this->automaticDependencies($run, $this->automaticPage($project->website_url, 500));
+        $browser->shouldNotReceive('act');
+        $model->shouldNotReceive('decide');
+        $this->expectNoSourceRepair($github, $sandbox);
+
+        app(QaAgent::class)->run($run->id);
+
+        $this->assertSame('report_ready', $run->fresh()->status);
+        $this->assertSame(1, $run->findings()->count());
+        $this->assertNull($run->fresh()->patch_files);
+    }
+
+    public function test_review_first_waits_for_permission_to_publish_and_requests_auto_merge_for_the_verified_head(): void
+    {
+        $project = Project::factory()->local()->publishing()->create();
+        $run = QaRun::factory()->for($project)->create(['run_mode' => QaRun::CHECK_AND_FIX, 'publication_mode' => 'review_first']);
+        [$github, $files] = $this->prepareRepair($run);
+        $commit = str_repeat('c', 40);
+        $branch = 'agent/fix-'.$run->id.'-'.substr(hash('sha256', json_encode($files)), 0, 8);
+
+        app(QaAgent::class)->run($run->id);
+
+        $run->refresh();
+        $this->assertSame('ready_to_publish', $run->status);
+        $this->assertTrue($run->verification['passed']);
+        $this->assertNull($run->pr_url);
+
+        $run->update(['status' => 'publication_queued', 'publication_mode' => 'auto_merge']);
+        $github->shouldReceive('assertPublicationAllowed')->once()->with($project->repository_url, 'main', self::BASE_SHA)->ordered();
+        $github->shouldReceive('commitRepair')->once()->with($project->repository_url, self::BASE_SHA, $branch, $files, 'Repair QA finding #'.$run->id)
+            ->andReturn(['branch' => $branch, 'sha' => $commit])->ordered();
+        $github->shouldReceive('createDraftPullRequest')->once()->andReturn(['number' => 7, 'html_url' => $project->repository_url.'/pull/7'])->ordered();
+        $github->shouldReceive('enableRepairAutoMerge')->once()->with($project->repository_url, 7, $commit, 'main', self::BASE_SHA)->ordered();
+
+        app(QaAgent::class)->run($run->id);
+
+        $run->refresh();
+        $this->assertSame('ready_for_review', $run->status);
+        $this->assertSame('auto_merge_enabled', $run->report['publication_state']);
+        $this->assertSame($project->repository_url.'/pull/7', $run->pr_url);
+    }
+
+    public function test_redelivered_publication_returns_an_interrupted_repair_to_review(): void
+    {
+        $run = QaRun::factory()->create(['status' => 'publishing', 'run_mode' => QaRun::CHECK_AND_FIX,
+            'report' => ['base_branch' => 'main', 'publication_attempted' => true],
+        ]);
+        $this->expectNoPublication($this->mock(GitHubAppClient::class));
+
+        app(QaAgent::class)->run($run->id);
+
+        $this->assertSame('ready_to_publish', $run->fresh()->status);
+        $this->assertSame('main', $run->fresh()->report['base_branch']);
+        $this->assertNotNull($run->fresh()->finished_at);
+    }
+
     #[DataProvider('publicationRefusals')]
     public function test_preserves_the_verified_proposal_without_publishing_when_preflight_refuses_it(string $reason): void
     {
@@ -1080,7 +1181,7 @@ class QaAgentTest extends TestCase
     }
 
     /** @return array<string, string> */
-    private function expectAutomaticRepairProposal(QaRun $run, MockInterface $model, MockInterface $github, string $failedPage, bool $usesLatest = false): array
+    private function expectAutomaticRepairProposal(QaRun $run, MockInterface $model, MockInterface $github, string $failedPage, bool $usesLatest = false, ?array $expectedMemory = null): array
     {
         $project = $run->project;
         config(['repository-access.grants' => [$project->user_id => ['example/laravel-demo']],
@@ -1088,10 +1189,15 @@ class QaAgentTest extends TestCase
         $files = [self::SOURCE_PATH => '<?php // Repair observed page output', self::TEST_PATH => '<?php // Exercise the failing GET page'];
         $model->shouldReceive('forUser')->once()->withArgs(fn ($user): bool => $user->is($project->user))->andReturnSelf();
         $model->shouldReceive('ready')->once()->andReturnTrue();
-        $model->shouldReceive('decide')->once()->ordered()->andReturn(['files' => [self::SOURCE_PATH]]);
-        $model->shouldReceive('decide')->once()->ordered()->andReturnUsing(function (string $instruction, array $context) use ($files, $failedPage, $run): array {
+        $model->shouldReceive('decide')->once()->ordered()->andReturnUsing(function (string $instruction, array $context) use ($expectedMemory): array {
+            $this->assertSame($expectedMemory, $context['project_memory'] ?? null);
+
+            return ['files' => [self::SOURCE_PATH]];
+        });
+        $model->shouldReceive('decide')->once()->ordered()->andReturnUsing(function (string $instruction, array $context) use ($files, $failedPage, $run, $expectedMemory): array {
             $this->assertSame('GET', $context['failure']['method']);
             $this->assertSame($failedPage, $context['failure']['url']);
+            $this->assertSame($expectedMemory, $context['project_memory'] ?? null);
             $this->assertArrayNotHasKey('qa_identity', $context);
             $this->assertArrayHasKey('observed_browser_actions', $context);
             if ($run->advanced) {

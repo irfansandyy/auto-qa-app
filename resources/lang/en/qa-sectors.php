@@ -16,6 +16,7 @@ return [
         'performance' => 'Performance',
         'backend' => 'Backend logic',
         'database' => 'Database',
+        'readability' => 'Code readability',
     ],
     'descriptions' => [
         'security' => 'Response headers, source configuration, and published dependency advisories.',
@@ -24,6 +25,7 @@ return [
         'performance' => 'Navigation timing, browser resource count, and measured transfer sizes.',
         'backend' => 'HTTP failures and a sample of PHP code and exception handling.',
         'database' => 'Static checks for migrations, constraints, and potentially repeated database queries.',
+        'readability' => 'Static checks for long PHP functions, long parameter lists, and deeply nested blocks.',
     ],
     'status' => [
         'reviewed' => 'Checked',
@@ -49,6 +51,7 @@ return [
         'source_logic' => 'PHP source and exception handling',
         'migration_review' => 'Static migration review',
         'query_source' => 'Database query patterns in PHP source',
+        'php_readability' => 'PHP function readability',
     ],
     'coverage' => 'Sector coverage',
     'count' => ':count finding|:count findings',

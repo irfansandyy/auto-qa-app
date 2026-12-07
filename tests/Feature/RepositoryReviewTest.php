@@ -3,8 +3,10 @@
 namespace Tests\Feature;
 
 use App\Models\Project;
+use App\Services\DependencyAdvisories;
 use App\Services\GitHub\GitHubAppClient;
 use App\Services\RepositoryReview;
+use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -17,6 +19,8 @@ class RepositoryReviewTest extends TestCase
     private const REPOSITORY = 'https://github.com/example/review';
 
     private const SHA = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+    private const KEV_FEED = 'https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json';
 
     protected function setUp(): void
     {
@@ -110,6 +114,10 @@ class RepositoryReviewTest extends TestCase
             ]], JSON_THROW_ON_ERROR),
         ]);
         Http::fake([
+            self::KEV_FEED => Http::response(['count' => 2, 'vulnerabilities' => [
+                ['cveID' => 'CVE-2026-22222', 'shortDescription' => 'Internal test placeholder ignored by the enrichment'],
+                ['cveID' => 'CVE-2026-33333'],
+            ]]),
             $packagist => Http::response(['advisories' => ['vendor/test-library' => [
                 ['advisoryId' => 'PKSA-abcd-1234-5678', 'affectedVersions' => '<1.4.0', 'severity' => 'high', 'cve' => 'CVE-2026-11111'],
                 ['advisoryId' => 'PKSA-defg-1234-5678', 'affectedVersions' => '<1.0.0', 'cve' => 'CVE-2026-33333'],
@@ -131,14 +139,65 @@ class RepositoryReviewTest extends TestCase
         $this->assertSame('reviewed', $result['coverage']['advisory_status']);
         $this->assertSame(3, $result['coverage']['packages_reviewed']);
         $this->assertSame(3, $result['coverage']['packages_skipped']);
+        $this->assertSame('reviewed', $result['coverage']['kev_status']);
+        $this->assertSame(1, $result['coverage']['kev_matches']);
         $this->assertSame(['CVE-2026-11111 affects vendor/test-library', 'CVE-2026-22222 affects public-library'], array_column($result['findings'], 'title'));
         $this->assertSame(['1.4.0'], $result['findings'][0]['evidence']['fixed_versions']);
+        $this->assertArrayNotHasKey('kev_cves', $result['findings'][0]['evidence']);
         $this->assertSame(['2.2.0'], $result['findings'][1]['evidence']['fixed_versions']);
+        $this->assertSame(['CVE-2026-22222'], $result['findings'][1]['evidence']['kev_cves']);
+        $this->assertStringNotContainsString('Internal test placeholder', json_encode($result, JSON_THROW_ON_ERROR));
         Http::assertSent(fn (Request $request): bool => $request->url() === $osvQuery && $request['queries'] === [
             ['version' => '2.1.0', 'package' => ['ecosystem' => 'npm', 'name' => 'public-library']],
         ]);
-        Http::assertSentCount(3);
+        Http::assertSent(fn (Request $request): bool => $request->url() === self::KEV_FEED && $request->method() === 'GET'
+            && $request->body() === '' && ! $request->hasHeader('Authorization'));
+        Http::assertSentCount(4);
         Http::assertNotSent(fn (Request $request): bool => str_contains($request->url().$request->body(), 'private-'));
+    }
+
+    public function test_kev_cache_reuses_validated_ids_and_refreshes_after_expiry(): void
+    {
+        $this->freezeTime();
+        Http::fake([
+            'https://packagist.org/api/security-advisories/?updatedSince=1' => fn (): PromiseInterface => $this->matchedComposerAdvisories(),
+            self::KEV_FEED => Http::sequence()
+                ->push(['count' => 1, 'vulnerabilities' => [['cveID' => 'CVE-2026-11111']]])
+                ->push(['count' => 1, 'vulnerabilities' => [['cveID' => 'CVE-2026-33333']]]),
+        ]);
+        $lock = '{"packages": [{"name": "vendor/test-library", "version": "1.2.0"}]}';
+        $service = app(DependencyAdvisories::class);
+
+        $first = $service->review(['composer.lock' => $lock]);
+        $this->travel(5)->hours();
+        $cached = $service->review(['composer.lock' => $lock]);
+        $this->travel(2)->hours();
+        $updated = $service->review(['composer.lock' => $lock]);
+
+        $this->assertSame(1, $first['kev_matches']);
+        $this->assertSame($first, $cached);
+        $this->assertSame('reviewed', $updated['kev_status']);
+        $this->assertSame(0, $updated['kev_matches']);
+        Http::assertSentCount(5);
+    }
+
+    public function test_unavailable_kev_feed_retains_dependency_findings_and_marks_enrichment_unavailable(): void
+    {
+        Http::fake([
+            'https://packagist.org/api/security-advisories/?updatedSince=1' => $this->matchedComposerAdvisories(),
+            self::KEV_FEED => Http::response(['count' => 2, 'vulnerabilities' => [['cveID' => 'CVE-2026-11111']]]),
+        ]);
+
+        $review = app(DependencyAdvisories::class)->review([
+            'composer.lock' => '{"packages": [{"name": "vendor/test-library", "version": "1.2.0"}]}',
+        ]);
+
+        $this->assertSame('reviewed', $review['advisory_status']);
+        $this->assertSame('unavailable', $review['kev_status']);
+        $this->assertSame(0, $review['kev_matches']);
+        $this->assertSame(['CVE-2026-11111'], $review['findings'][0]['evidence']['cves']);
+        $this->assertArrayNotHasKey('kev_cves', $review['findings'][0]['evidence']);
+        Http::assertSentCount(2);
     }
 
     public function test_reports_an_unavailable_advisory_lookup_without_a_clean_result(): void
@@ -226,11 +285,58 @@ class RepositoryReviewTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_readability_reviews_php_without_execution_and_reports_partial_coverage_for_unparseable_source(): void
+    {
+        $project = $this->approvedProject();
+        $readable = 'src/Clean.php';
+        $complex = 'src/Orders.php';
+        $badSyntax = 'src/Unavailable.php';
+        $github = $this->mock(GitHubAppClient::class);
+        $github->shouldReceive('repositoryTree')->once()->with(self::REPOSITORY, self::SHA)
+            ->andReturn([['path' => $readable], ['path' => $complex], ['path' => $badSyntax], ['path' => 'package.json']]);
+        $github->shouldReceive('readFiles')->once()->with(self::REPOSITORY, self::SHA, [$readable, $complex, $badSyntax])->andReturn([
+            $readable => <<<'PHP'
+                <?php
+                function &small(#[Example(['a', 'b', 'c', 'd', 'e', 'f'])] $current, $value = ['x', 'y', 'z']) {
+                    $callback = static function ($one, $two, $three, $four, $five, $six, $seven) {};
+                    $result = "{$value[0]} {$current->status}";
+                    return $result;
+                }
+                PHP,
+            $complex => '<?php function check($one, $two, $three, $four, $five, $six, $seven) {'
+                .str_repeat("\n".'$sample = 1;', 72)
+                .'if (true) { if (true) { if (true) { if (true) { if (true) { throw new RuntimeException("Read only"); } } } } } }',
+            $badSyntax => '<?php function broken(',
+        ]);
+        $github->shouldNotReceive('readReviewLockfiles', 'archiveSnapshot');
+
+        $result = app(RepositoryReview::class)->review($project, self::SHA, sectors: ['readability']);
+
+        $this->assertSame('partial', $result['coverage']['readability_status']);
+        $this->assertSame(2, $result['coverage']['readability_files_reviewed']);
+        $this->assertSame('disabled', $result['coverage']['advisory_status']);
+        $findings = collect($result['findings'])->keyBy('evidence.rule');
+        $this->assertSame([
+            'readability.php-parameter-count', 'readability.php-function-length', 'readability.php-block-nesting', 'php_syntax',
+        ], $findings->keys()->all());
+        $this->assertSame($complex, $findings['readability.php-parameter-count']['evidence']['path']);
+        $this->assertSame($badSyntax, $findings['php_syntax']['evidence']['path']);
+        $this->assertSame('readability', $findings['php_syntax']['evidence']['sector']);
+        Http::assertNothingSent();
+    }
+
     private function approvedProject(): Project
     {
         $project = Project::factory()->create(['repository_url' => self::REPOSITORY]);
         config()->set('repository-access.grants', [$project->user_id => ['example/review']]);
 
         return $project;
+    }
+
+    private function matchedComposerAdvisories(): PromiseInterface
+    {
+        return Http::response(['advisories' => ['vendor/test-library' => [
+            ['advisoryId' => 'PKSA-abcd-1234-5678', 'affectedVersions' => '<1.4.0', 'cve' => 'CVE-2026-11111'],
+        ]]]);
     }
 }

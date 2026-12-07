@@ -281,6 +281,19 @@ class GitHubAppClientTest extends TestCase
         }
     }
 
+    public function test_retry_reuses_a_previously_created_repair_branch_only_if_its_complete_tree_matches(): void
+    {
+        $this->fakeApi([
+            'GET /repos/student/demo/git/ref/heads/agent/fix-demo' => ['object' => ['sha' => self::COMMIT]],
+            'GET /repos/student/demo/git/commits/'.self::COMMIT => ['message' => 'Fix', 'parents' => [['sha' => self::BASE]], 'tree' => ['sha' => self::NEW_TREE]],
+        ]);
+
+        $repair = (new GitHubAppClient)->commitRepair(self::REPOSITORY, self::BASE, 'agent/fix-demo', ['app/Foo.php' => 'fixed'], 'Fix', resume: true);
+
+        $this->assertSame(['branch' => 'agent/fix-demo', 'sha' => self::COMMIT], $repair);
+        Http::assertNotSent(fn (Request $request): bool => $request->method() === 'POST' && preg_match('~/git/(?:commits|refs)$~', $request->url()) === 1);
+    }
+
     public function test_repair_cannot_traverse_a_repository_symlink(): void
     {
         $this->fakeApi(['GET /repos/student/demo/git/trees/'.self::TREE => ['tree' => [['path' => 'app', 'type' => 'blob', 'mode' => '120000', 'sha' => self::BLOB]]]]);
@@ -575,6 +588,40 @@ class GitHubAppClientTest extends TestCase
 
         Http::assertSent(fn (Request $request) => $request->url() === 'https://api.github.com/graphql'
             && $request['variables'] === ['id' => 'PR_example'] && $request->hasHeader('Authorization', 'Bearer installation-token'));
+    }
+
+    public function test_repair_auto_merge_passes_the_verified_head_to_github_without_calling_the_merge_endpoint(): void
+    {
+        $response = ['data' => ['enablePullRequestAutoMerge' => ['pullRequest' => [
+            'id' => 'PR_example', 'headRefOid' => self::BASE, 'autoMergeRequest' => ['enabledAt' => '2026-12-07T04:00:00Z'],
+        ]]]];
+        $this->fakeApi([
+            'GET /repos/student/demo' => ['allow_auto_merge' => true, 'allow_squash_merge' => true],
+            'GET /repos/student/demo/pulls/42' => $this->workspacePullFixture(),
+            'POST /graphql' => Http::response($response),
+        ]);
+
+        (new GitHubAppClient)->enableRepairAutoMerge(self::REPOSITORY, 42, self::BASE, 'main', self::TREE);
+
+        Http::assertSent(fn (Request $request): bool => $request->url() === 'https://api.github.com/graphql'
+            && $request['variables']['input'] === ['pullRequestId' => 'PR_example', 'expectedHeadOid' => self::BASE, 'mergeMethod' => 'SQUASH']);
+        Http::assertNotSent(fn (Request $request): bool => $request->method() === 'PUT');
+    }
+
+    public function test_repair_auto_merge_refuses_a_changed_base_before_mutating_the_pull_request(): void
+    {
+        $this->fakeApi([
+            'GET /repos/student/demo' => ['allow_auto_merge' => true, 'allow_merge_commit' => true],
+            'GET /repos/student/demo/pulls/42' => $this->workspacePullFixture(),
+        ]);
+
+        try {
+            (new GitHubAppClient)->enableRepairAutoMerge(self::REPOSITORY, 42, self::BASE, 'main', self::COMMIT);
+            $this->fail('Expected a changed base commit to stop auto-merge.');
+        } catch (RuntimeException $exception) {
+            $this->assertStringContainsString('verified source', $exception->getMessage());
+            Http::assertNotSent(fn (Request $request): bool => str_ends_with($request->url(), '/graphql'));
+        }
     }
 
     public function test_workspace_refuses_a_changed_pull_request_before_sending_any_mutation(): void

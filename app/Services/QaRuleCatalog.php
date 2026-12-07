@@ -8,13 +8,15 @@ use Illuminate\Support\Facades\DB;
 final class QaRuleCatalog
 {
     public const SECTORS = [
-        'security', 'ui', 'ux', 'performance', 'backend', 'database', 'reliability',
+        'security', 'ui', 'ux', 'performance', 'backend', 'database', 'readability', 'reliability',
         'maintainability', 'api', 'compatibility', 'testing', 'observability', 'privacy', 'delivery',
+        'accessibility', 'architecture', 'concurrency', 'localization', 'configuration', 'dependencies',
+        'data_integrity', 'operability', 'documentation',
     ];
 
     private const SEVERITY_WEIGHT = ['high' => 3, 'medium' => 2, 'low' => 1];
 
-    private const FOCUS_FILLER = ['check', 'review', 'test', 'please', 'when', 'with', 'from', 'that', 'this', 'periksa', 'tolong', 'yang', 'dan', 'untuk', 'dengan', 'pada', 'uji'];
+    private const FOCUS_FILLER = ['check', 'review', 'test', 'please', 'the', 'when', 'with', 'from', 'that', 'this', 'periksa', 'tolong', 'yang', 'dan', 'untuk', 'dengan', 'pada', 'uji'];
 
     /** @return array<string, array{label: string, count: int}> */
     public function categories(): array
@@ -69,21 +71,9 @@ final class QaRuleCatalog
         }
 
         $terms = array_diff($this->terms($focus), self::FOCUS_FILLER);
-        $groups = $this->query($sectors, null)->orderBy('id')->get()->groupBy('sector')
-            ->map(static function ($rules) use ($terms): array {
-                return $rules->map(static function (object $rule) use ($terms): array {
-                    $title = mb_strtolower($rule->title.' '.$rule->id);
-                    $description = mb_strtolower($rule->check.' '.$rule->remediation);
-                    $relevance = 0;
-                    foreach ($terms as $term) {
-                        $relevance += str_contains($title, $term) ? 3 : (int) str_contains($description, $term);
-                    }
+        $groups = $terms === [] ? $this->defaultGroups($sectors, $limit) : $this->guidedGroups($sectors, $terms);
 
-                    return ['rule' => (array) $rule, 'relevance' => $relevance, 'weight' => self::SEVERITY_WEIGHT[$rule->severity]];
-                })->sortBy([['relevance', 'desc'], ['weight', 'desc'], ['rule.id', 'asc']])->values()->all();
-            });
-
-        $best = collect($sectors)->filter(static fn (string $sector): bool => $groups->has($sector))
+        $best = collect($sectors)->filter(static fn (string $sector): bool => isset($groups[$sector]))
             ->sortByDesc(static fn (string $sector): int => $groups[$sector][0]['relevance'])->values()->all();
         $recommendations = [];
         for ($round = 0; $round < $limit; $round++) {
@@ -98,6 +88,45 @@ final class QaRuleCatalog
         }
 
         return $recommendations;
+    }
+
+    /**
+     * @param  list<string>  $sectors
+     * @return array<string, list<array{rule: array, relevance: int}>>
+     */
+    private function defaultGroups(array $sectors, int $limit): array
+    {
+        $ranked = $this->query($sectors, null)->select('*')->selectRaw(
+            "row_number() over (partition by sector order by case mode when 'automated' then 0 else 1 end,
+             case severity when 'high' then 0 when 'medium' then 1 else 2 end, id) as rule_order",
+        );
+        $rules = DB::query()->fromSub($ranked, 'ranked_rules')->where('rule_order', '<=', $limit)->orderBy('rule_order')
+            ->get(['id', 'sector', 'title', 'check', 'remediation', 'scope', 'severity', 'mode']);
+
+        return $rules->groupBy('sector')->map(static fn ($sectorRules): array => $sectorRules
+            ->map(static fn (object $rule): array => ['rule' => (array) $rule, 'relevance' => 0])->all())->all();
+    }
+
+    /**
+     * @param  list<string>  $sectors
+     * @param  list<string>  $terms
+     * @return array<string, list<array{rule: array, relevance: int, weight: int}>>
+     */
+    private function guidedGroups(array $sectors, array $terms): array
+    {
+        return $this->query($sectors, null)->orderBy('id')->get()->groupBy('sector')
+            ->map(static function ($rules) use ($terms): array {
+                return $rules->map(static function (object $rule) use ($terms): array {
+                    $title = mb_strtolower($rule->title.' '.$rule->id);
+                    $description = mb_strtolower($rule->check.' '.$rule->remediation);
+                    $relevance = 0;
+                    foreach ($terms as $term) {
+                        $relevance += str_contains($title, $term) ? 3 : (int) str_contains($description, $term);
+                    }
+
+                    return ['rule' => (array) $rule, 'relevance' => $relevance, 'weight' => self::SEVERITY_WEIGHT[$rule->severity]];
+                })->sortBy([['relevance', 'desc'], ['weight', 'desc'], ['rule.id', 'asc']])->values()->all();
+            })->all();
     }
 
     /** @param list<string>|null $sectors */

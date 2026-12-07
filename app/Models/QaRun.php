@@ -18,6 +18,12 @@ class QaRun extends Model
 
     public const ADVANCED_GOAL = 'Review the website at desktop and mobile widths, its public response configuration, and the approved repository where available.';
 
+    public const CHECKS_ONLY = 'checks_only';
+
+    public const CHECK_AND_FIX = 'check_and_fix';
+
+    public const PUBLICATION_MODES = ['draft', 'review_first', 'auto_merge'];
+
     protected $guarded = ['id'];
 
     protected function casts(): array

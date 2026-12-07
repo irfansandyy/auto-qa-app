@@ -37,6 +37,17 @@
                             </div>
                         @endforeach
                     </dl>
+                    @if ($sector === 'security' && is_string($kevStatus = $audit['repository']['kev_status'] ?? null))
+                        <dl>
+                            <div>
+                                <dt>{{ __('run-results.kev.title') }}</dt>
+                                <dd>{{ __('run-results.kev.status')[$kevStatus] ?? __('run-results.kev.status.not_checked') }}</dd>
+                            </div>
+                        </dl>
+                        @if (is_int($kevMatches = $audit['repository']['kev_matches'] ?? null) && $kevMatches > 0)
+                            <p class="field-hint">{{ trans_choice('run-results.kev.matches', $kevMatches) }}</p>
+                        @endif
+                    @endif
                     @if ($sector === 'ui' && ($audit['frontend']['pages_reviewed'] ?? 0) > 0)
                         <p class="field-hint">{{ trans_choice('ui.audit.pages', $audit['frontend']['pages_reviewed']) }}</p>
                     @elseif ($sector === 'security' && ($audit['repository']['packages_reviewed'] ?? 0) > 0)

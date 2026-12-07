@@ -20,6 +20,7 @@ class RepositoryReview
         private GitHubAppClient $github,
         private RepositoryAccess $repositoryAccess,
         private DependencyAdvisories $advisories,
+        private PhpReadabilityReview $readabilityReview,
     ) {}
 
     /** @return array{findings: list<array>, coverage: array} */
@@ -28,6 +29,7 @@ class RepositoryReview
         $backend = in_array('backend', $sectors, true);
         $security = in_array('security', $sectors, true);
         $database = in_array('database', $sectors, true);
+        $readability = in_array('readability', $sectors, true);
         $coverage = [
             'source_sha' => null,
             'source_matches_deployment' => false,
@@ -37,14 +39,18 @@ class RepositoryReview
             'advisory_status' => $security ? 'not_checked' : 'disabled',
             'packages_reviewed' => 0,
             'packages_skipped' => 0,
+            'kev_status' => $security ? 'not_checked' : 'disabled',
+            'kev_matches' => 0,
             'database_status' => $database ? 'not_connected' : 'disabled',
             'migrations_reviewed' => 0,
             'query_status' => $database ? 'not_connected' : 'disabled',
             'query_files_reviewed' => 0,
+            'readability_status' => $readability ? 'not_connected' : 'disabled',
+            'readability_files_reviewed' => 0,
         ];
         $findings = [];
         $repository = $project->repository_url;
-        if ((! $backend && ! $security && ! $database) || ! is_string($repository) || $repository === '') {
+        if (! QaSectors::needsRepository($sectors) || ! is_string($repository) || $repository === '') {
             return ['findings' => $findings, 'coverage' => $coverage];
         }
 
@@ -60,6 +66,9 @@ class RepositoryReview
             if ($database) {
                 $coverage['database_status'] = 'unauthorized';
                 $coverage['query_status'] = 'unauthorized';
+            }
+            if ($readability) {
+                $coverage['readability_status'] = 'unauthorized';
             }
 
             return ['findings' => $findings, 'coverage' => $coverage];
@@ -82,6 +91,9 @@ class RepositoryReview
                 $coverage['database_status'] = 'unavailable';
                 $coverage['query_status'] = 'unavailable';
             }
+            if ($readability) {
+                $coverage['readability_status'] = 'unavailable';
+            }
 
             return ['findings' => $findings, 'coverage' => $coverage];
         }
@@ -95,10 +107,12 @@ class RepositoryReview
             $ordered = $this->prioritize($candidates, $guidance);
             $queryPaths = $database ? array_values(array_filter($ordered, static fn (string $path): bool => str_starts_with($path, 'app/'))) : [];
             $paths = $backend ? $ordered : array_values(array_unique([...$securityPaths, ...$queryPaths]));
+            $readabilityPaths = $readability ? $this->prioritize($candidates, $guidance, includePhpLibraries: true) : [];
+            $eligiblePaths = $readability ? $readabilityPaths : $paths;
             $migrations = $database ? array_values(array_filter($candidates, static fn (string $path): bool => preg_match('~\Adatabase/migrations/[a-zA-Z0-9_.-]+\.php\z~D', $path) === 1)) : [];
             rsort($migrations, SORT_STRING);
-            $selectedMigrations = array_slice($migrations, 0, $paths === [] ? self::FILE_LIMIT : 4);
-            $selected = [...$selectedMigrations, ...array_slice($paths, 0, self::FILE_LIMIT - count($selectedMigrations))];
+            $selectedMigrations = array_slice($migrations, 0, $eligiblePaths === [] ? self::FILE_LIMIT : 4);
+            $selected = [...$selectedMigrations, ...array_slice($eligiblePaths, 0, self::FILE_LIMIT - count($selectedMigrations))];
             $files = $selected === [] ? [] : $this->github->readFiles($repository, $sha, $selected);
             foreach ($selected as $path) {
                 if (! isset($files[$path])) {
@@ -107,12 +121,22 @@ class RepositoryReview
                 if (in_array($path, $selectedMigrations, true)) {
                     $coverage['migrations_reviewed']++;
                     array_push($findings, ...$this->sourceFindings($path, $files[$path], ['database']));
-                } else {
+
+                    continue;
+                }
+
+                $fileSectors = ['readability'];
+                if (in_array($path, $paths, true)) {
+                    $fileSectors = $sectors;
                     $coverage['files_reviewed']++;
                     if ($database && str_starts_with($path, 'app/')) {
                         $coverage['query_files_reviewed']++;
                     }
-                    array_push($findings, ...$this->sourceFindings($path, $files[$path], $sectors));
+                }
+                $parsed = false;
+                array_push($findings, ...$this->sourceFindings($path, $files[$path], $fileSectors, $parsed));
+                if ($readability && $parsed) {
+                    $coverage['readability_files_reviewed']++;
                 }
             }
             if ($database) {
@@ -125,6 +149,9 @@ class RepositoryReview
             if ($security) {
                 $coverage['configuration_status'] = $this->staticCoverage(count(array_intersect($securityPaths, array_keys($files))), count($securityPaths), count($findings));
             }
+            if ($readability) {
+                $coverage['readability_status'] = $this->staticCoverage($coverage['readability_files_reviewed'], count($readabilityPaths), count($findings));
+            }
         } catch (InvalidArgumentException|RuntimeException) {
             if ($database) {
                 $coverage['database_status'] = 'unavailable';
@@ -135,6 +162,9 @@ class RepositoryReview
             }
             if ($security) {
                 $coverage['configuration_status'] = 'unavailable';
+            }
+            if ($readability) {
+                $coverage['readability_status'] = 'unavailable';
             }
         }
 
@@ -170,9 +200,12 @@ class RepositoryReview
     /** @param list<string> $paths
      * @return list<string>
      */
-    private function prioritize(array $paths, ?string $guidance): array
+    private function prioritize(array $paths, ?string $guidance, bool $includePhpLibraries = false): array
     {
-        $paths = array_values(array_filter($paths, static fn (string $path): bool => preg_match('~\A(?:app|config|routes)/[a-zA-Z0-9_./-]+\.php\z~D', $path) === 1));
+        $pattern = $includePhpLibraries
+            ? '~\A(?:(?:app|config|routes|src|lib|tests)/[a-zA-Z0-9_./-]+|[a-zA-Z0-9_.-]+)\.php\z~D'
+            : '~\A(?:app|config|routes)/[a-zA-Z0-9_./-]+\.php\z~D';
+        $paths = array_values(array_filter($paths, static fn (string $path): bool => preg_match($pattern, $path) === 1));
         $words = array_unique(array_filter(preg_split('/[^a-zA-Z0-9]+/', strtolower(substr($guidance ?? '', 0, 1200))),
             static fn (string $word): bool => strlen($word) >= 4));
         $priority = [];
@@ -199,20 +232,29 @@ class RepositoryReview
     }
 
     /** @return list<array> */
-    private function sourceFindings(string $path, string $source, array $sectors): array
+    private function sourceFindings(string $path, string $source, array $sectors, bool &$parsed = false): array
     {
         $backend = in_array('backend', $sectors, true);
         $security = in_array('security', $sectors, true);
         $database = in_array('database', $sectors, true);
+        $readability = in_array('readability', $sectors, true);
         $migration = $database && str_starts_with($path, 'database/migrations/');
         try {
             $tokens = array_values(array_filter(PhpToken::tokenize($source, TOKEN_PARSE), static fn (PhpToken $token): bool => ! $token->isIgnorable()));
         } catch (ParseError $error) {
-            return $backend || $database ? [$this->finding($path, max(1, $error->getLine()), $migration || ! $backend ? 'database' : 'backend', 'php_syntax', 'PHP source failed to parse', 'high',
+            $sector = match (true) {
+                $migration => 'database',
+                $backend => 'backend',
+                $readability => 'readability',
+                default => 'database',
+            };
+
+            return $backend || $database || $readability ? [$this->finding($path, max(1, $error->getLine()), $sector, 'php_syntax', 'PHP source failed to parse', 'high',
                 'Application source parses without syntax errors.',
                 'The PHP parser could not read this source file.',
                 'Correct the PHP syntax at the reported line and rerun the project tests.')] : [];
         }
+        $parsed = true;
         if ($migration) {
             return $this->migrationFindings($path, $tokens);
         }
@@ -254,6 +296,15 @@ class RepositoryReview
                     'Exceptions have an explicit recovery path or are reported.',
                     'An empty catch block can hide a backend failure.',
                     'Add explicit recovery, rethrow the exception, or log a sanitized error when ignoring it is intentional.');
+            }
+        }
+
+        if ($readability) {
+            foreach ($this->readabilityReview->findings($tokens) as $finding) {
+                $findings[] = $this->finding(
+                    $path, $finding['line'], 'readability', $finding['rule'], $finding['title'], 'low',
+                    $finding['expected'], $finding['actual'], $finding['remediation'],
+                );
             }
         }
 

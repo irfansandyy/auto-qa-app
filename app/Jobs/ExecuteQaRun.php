@@ -7,6 +7,7 @@ use App\Services\QaAgent;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
+use Illuminate\Support\Facades\DB;
 
 class ExecuteQaRun implements ShouldQueue
 {
@@ -32,7 +33,14 @@ class ExecuteQaRun implements ShouldQueue
 
     public function failed(?\Throwable $exception): void
     {
-        QaRun::whereKey($this->runId)->whereIn('status', ['queued', 'testing', 'diagnosing', 'repairing'])
-            ->update(['status' => 'failed', 'error' => 'The background worker stopped or exceeded its time limit. Start a new run after checking the worker.', 'finished_at' => now()]);
+        DB::transaction(function (): void {
+            $run = QaRun::query()->whereKey($this->runId)->lockForUpdate()->first();
+            if (in_array($run?->status, ['publication_queued', 'publishing'], true)) {
+                $run->update(['status' => $run->pr_url ? 'ready_for_review' : 'ready_to_publish', 'finished_at' => now(),
+                    'report' => [...$run->report, 'publication_notice' => __('qa-workflow.publish_interrupted')]]);
+            } elseif (in_array($run?->status, ['queued', 'testing', 'diagnosing', 'repairing'], true)) {
+                $run->update(['status' => 'failed', 'error' => 'The background worker stopped or exceeded its time limit. Start a new run after checking the worker.', 'finished_at' => now()]);
+            }
+        });
     }
 }

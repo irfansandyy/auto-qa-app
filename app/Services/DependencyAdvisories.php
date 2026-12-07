@@ -3,10 +3,12 @@
 namespace App\Services;
 
 use Composer\Semver\Semver;
+use Exception;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
 use JsonException;
@@ -17,6 +19,12 @@ class DependencyAdvisories
     private const PACKAGIST = 'https://packagist.org/api/security-advisories/';
 
     private const OSV = 'https://api.osv.dev/v1/';
+
+    private const KEV = 'https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json';
+
+    private const KEV_CACHE_KEY = 'dependency-advisories:cisa-kev:v1';
+
+    private const CVE_PATTERN = '/\ACVE-[0-9]{4}-[0-9]{4,10}\z/D';
 
     private const MAX_PACKAGES = 300;
 
@@ -79,12 +87,93 @@ class DependencyAdvisories
             default => 'reviewed',
         };
 
+        $findings = array_slice($findings, 0, self::MAX_FINDINGS);
+        $kev = $this->annotateKnownExploited($findings);
+
         return [
-            'findings' => array_slice($findings, 0, self::MAX_FINDINGS),
+            'findings' => $findings,
             'advisory_status' => $status,
             'packages_reviewed' => $reviewed,
             'packages_skipped' => $skipped,
+            ...$kev,
         ];
+    }
+
+    /**
+     * @param  list<array>  $findings
+     * @return array{kev_status: 'not_needed'|'unavailable'|'reviewed', kev_matches: int}
+     */
+    private function annotateKnownExploited(array &$findings): array
+    {
+        $cves = array_merge(...array_column(array_column($findings, 'evidence'), 'cves'));
+        if ($cves === []) {
+            return ['kev_status' => 'not_needed', 'kev_matches' => 0];
+        }
+
+        $index = $this->knownExploitedIndex();
+        if ($index === []) {
+            return ['kev_status' => 'unavailable', 'kev_matches' => 0];
+        }
+
+        $matched = array_values(array_unique(array_filter($cves, static fn (string $id): bool => isset($index[$id]))));
+        foreach ($findings as $position => $finding) {
+            $ids = array_values(array_intersect($finding['evidence']['cves'], $matched));
+            if ($ids !== []) {
+                $findings[$position]['evidence']['kev_cves'] = $ids;
+            }
+        }
+
+        return ['kev_status' => 'reviewed', 'kev_matches' => count($matched)];
+    }
+
+    /** @return array<string, true> */
+    private function knownExploitedIndex(): array
+    {
+        try {
+            $cached = Cache::get(self::KEV_CACHE_KEY);
+        } catch (Exception) {
+            $cached = null;
+        }
+        if (is_array($cached)) {
+            return $cached;
+        }
+
+        try {
+            $index = $this->readKnownExploitedIndex();
+        } catch (ConnectionException|JsonException|RuntimeException) {
+            $index = [];
+        }
+        try {
+            Cache::put(self::KEV_CACHE_KEY, $index, $index === [] ? 300 : 21600);
+        } catch (Exception) {
+            // The advisory review remains available if shared caching is unavailable.
+        }
+
+        return $index;
+    }
+
+    /** @return array<string, true> */
+    private function readKnownExploitedIndex(): array
+    {
+        $response = $this->request(6)->withOptions(['stream' => true, 'read_timeout' => 5])->get(self::KEV);
+        $catalog = $this->json($response, 5_000_000);
+        $entries = $catalog['vulnerabilities'] ?? null;
+        $expected = $catalog['count'] ?? null;
+        if (! is_array($entries) || ! array_is_list($entries) || ! is_int($expected)
+            || $expected < 1 || $expected > 5000 || count($entries) !== $expected) {
+            throw new RuntimeException('The CISA catalog did not contain a complete list.');
+        }
+
+        $index = [];
+        foreach ($entries as $entry) {
+            $id = $entry['cveID'] ?? null;
+            if (! is_string($id) || preg_match(self::CVE_PATTERN, $id) !== 1 || isset($index[$id])) {
+                throw new RuntimeException('The CISA catalog contained an invalid identifier.');
+            }
+            $index[$id] = true;
+        }
+
+        return $index;
     }
 
     /** @return array{versions: list<array{name: string, version: string}>, skipped: int} */
@@ -339,7 +428,7 @@ class DependencyAdvisories
     private function finding(string $ecosystem, array $package, string $id, array $aliases, string $url, string $severity, array $fixed): array
     {
         $cves = array_values(array_unique(array_filter($aliases,
-            static fn (mixed $alias): bool => is_string($alias) && preg_match('/\ACVE-[0-9]{4}-[0-9]{4,10}\z/D', $alias) === 1)));
+            static fn (mixed $alias): bool => is_string($alias) && preg_match(self::CVE_PATTERN, $alias) === 1)));
 
         return [
             'title' => ($cves[0] ?? $id).' affects '.$package['name'],
