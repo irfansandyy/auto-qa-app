@@ -1,7 +1,29 @@
 <?php
 
 return [
+    'scope' => [
+        'evidence' => 'Bukti pengujian',
+        'pages' => ':count halaman diperiksa sebagai sampel',
+        'sectors' => ':count sektor dengan pemeriksaan tercatat',
+        'findings' => ':count temuan tercatat',
+        'partial' => 'Cakupan mengikuti pemeriksaan dan sampel halaman pada pengujian ini.',
+        'public_only_guidance' => 'Pengujian ini memeriksa :count halaman publik dan berakhir sebelum proses masuk.',
+    ],
+    'scenarios' => [
+        'heading' => 'Skenario terpandu',
+        'empty' => 'Sesi browser terpandu berakhir sebelum hasil skenario dapat dicatat.',
+        'status' => ['passed' => 'Lulus', 'failed' => 'Gagal', 'not_tested' => 'Belum diuji'],
+        'steps' => ':used dari :limit langkah terpandu digunakan.',
+        'rules_considered' => ':count aturan referensi digunakan sebagai panduan.',
+        'budget_reached' => 'Pengujian mencapai batasnya. Skenario yang belum selesai ditandai Belum diuji.',
+        'public_screenshots' => 'Tangkapan layar menampilkan sampel halaman publik. Langkah terpandu dicatat sebagai teks.',
+        'text_evidence' => 'Langkah terpandu dicatat sebagai teks.',
+    ],
     'repair' => 'Ringkasan perbaikan',
+    'repair_outcome' => [
+        'unverified_revision' => 'Pengujian ini belum menghasilkan perubahan kode. Publikasi perbaikan terverifikasi memerlukan SHA commit yang diterapkan atau header respons X-AutoQA-Commit.',
+        'no_changes' => 'Pengujian ini belum menghasilkan perubahan kode. Lihat hasil skenario dan aktivitas pengujian untuk mengetahui alasannya.',
+    ],
     'changed_files' => ':count berkas diubah',
     'patch_state' => [
         'proposed' => 'Usulan',

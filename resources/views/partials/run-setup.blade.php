@@ -1,4 +1,5 @@
-<div class="run-setup">
+<form id="qa-run-setup" class="run-setup" autocomplete="off" x-data
+    x-on:submit.prevent="const email = $refs.testEmail.value; const password = $refs.testPassword.value; $refs.testEmail.value = ''; $refs.testPassword.value = ''; $wire.startRun(email, password)">
     <fieldset class="policy-field run-mode" @unless($canFixProject) aria-describedby="run-fix-availability" @endunless>
         <legend>{{ __('qa-workflow.run_mode') }}</legend>
         <div class="run-mode-options">
@@ -35,6 +36,17 @@
         <button class="text-link" type="button" wire:click="setPanel('rules')">{{ __('qa-workflow.edit_focus') }}</button>
     </div>
 
+    <div class="field run-publication">
+        <label for="review-depth">{{ __('qa-workflow.review_depth') }}</label>
+        <select id="review-depth" wire:model.live="reviewDepth" aria-describedby="review-depth-help">
+            @foreach (\App\Models\QaRun::REVIEW_DEPTHS as $depth)
+                <option value="{{ $depth }}">{{ __('qa-workflow.review_depths.'.$depth) }}</option>
+            @endforeach
+        </select>
+        <p id="review-depth-help" class="field-hint">{{ __('qa-workflow.review_depth_help.'.$reviewDepth) }}</p>
+        @error('reviewDepth') <p class="field-error" role="alert">{{ $message }}</p> @enderror
+    </div>
+
     <div class="field run-guidance" x-data x-on:qa-guidance-filled.window="$nextTick(() => $el.querySelector('textarea').focus())">
         <div class="guidance-heading">
             <label for="run-guidance">{{ __('ui.run_guidance') }} <span class="optional">{{ __('ui.optional') }}</span></label>
@@ -47,4 +59,30 @@
         <p id="run-guidance-hint" class="field-hint">{{ __('dashboard-panels.runs.guidance_help') }}</p>
         @error('runGuidance') <p id="run-guidance-error" class="field-error" role="alert">{{ $message }}</p> @enderror
     </div>
-</div>
+
+    <details class="advanced-fields qa-test-account" wire:ignore.self
+        @if ($errors->has('testEmail') || $errors->has('testPassword') || $errors->has('allowTestWrites')) open @endif>
+        <summary aria-describedby="qa-test-account-help">
+            <span>{{ __('qa-workflow.test_account') }} <span class="optional">{{ __('ui.optional') }}</span></span>
+            <x-icon name="expand-more" class="dropdown-indicator" />
+        </summary>
+        <div class="form-stack">
+            <p class="field-hint" id="qa-test-account-help">{{ __('qa-workflow.test_account_help') }}</p>
+            <div class="field">
+                <label for="qa-test-email">{{ __('qa-workflow.test_email') }}</label>
+                <input id="qa-test-email" x-ref="testEmail" type="email" maxlength="254" @error('testEmail') aria-invalid="true" aria-describedby="qa-test-email-error" @enderror>
+                @error('testEmail') <p class="field-error" id="qa-test-email-error" role="alert" x-init="$el.closest('details').open = true">{{ $message }}</p> @enderror
+            </div>
+            <div class="field">
+                <label for="qa-test-password">{{ __('qa-workflow.test_password') }}</label>
+                <input id="qa-test-password" x-ref="testPassword" type="password" autocomplete="new-password" maxlength="512" @error('testPassword') aria-invalid="true" aria-describedby="qa-test-password-error" @enderror>
+                @error('testPassword') <p class="field-error" id="qa-test-password-error" role="alert" x-init="$el.closest('details').open = true">{{ $message }}</p> @enderror
+            </div>
+            <label class="policy-option">
+                <input type="checkbox" wire:model="allowTestWrites" aria-describedby="qa-test-writes-help">
+                <span><strong>{{ __('qa-workflow.test_writes') }}</strong><span id="qa-test-writes-help">{{ __('qa-workflow.test_writes_help') }}</span></span>
+            </label>
+            @error('allowTestWrites') <p class="field-error" role="alert" x-init="$el.closest('details').open = true">{{ $message }}</p> @enderror
+        </div>
+    </details>
+</form>

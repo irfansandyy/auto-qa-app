@@ -97,4 +97,70 @@ class RunResultsTest extends TestCase
             ->assertSee(route('dashboard', ['project' => $project->id, 'panel' => 'pull-requests', 'pull' => 12]))
             ->assertDontSee('Draft pull request ready');
     }
+
+    public function test_guided_report_keeps_observations_and_unfinished_scenarios_visible(): void
+    {
+        $this->withoutVite();
+        $user = User::factory()->create();
+        $project = Project::factory()->for($user)->create();
+        QaRun::factory()->for($project)->create([
+            'automatic' => true,
+            'advanced' => true,
+            'status' => 'report_ready',
+            'run_mode' => 'check_and_fix',
+            'guidance' => 'Check the task dashboard.',
+            'report' => [
+                'message' => 'advanced_complete',
+                'summary' => 'The signed-in dashboard showed the wrong date order.',
+                'guided_scenarios' => [
+                    ['title' => 'Sign in', 'status' => 'passed', 'observed' => 'The dashboard opened.'],
+                    ['title' => 'Sort by date', 'status' => 'failed', 'expected' => 'Earlier due dates appear first.', 'observed' => 'January 2027 appeared before December 2026.', 'debug' => 'private-scenario-payload'],
+                    ['title' => 'Update progress', 'status' => 'not_tested', 'observed' => 'The step limit was reached.'],
+                ],
+                'guided_budget' => ['steps' => 40, 'limit' => 40, 'rules_considered' => 6, 'exhausted' => true],
+                'repair_outcome' => ['code' => 'unverified_revision', 'detail' => 'The configured commit does not match the observed deployment.'],
+            ],
+        ]);
+
+        $this->actingAs($user)->get(route('dashboard'))->assertOk()
+            ->assertSee('The signed-in dashboard showed the wrong date order.')
+            ->assertSee('Guided scenarios')
+            ->assertSee('The dashboard opened.')
+            ->assertSee('Earlier due dates appear first.')
+            ->assertSee('January 2027 appeared before December 2026.')
+            ->assertSee('Not tested')
+            ->assertSee('40 of 40 guided steps used.')
+            ->assertSee('6 reference rules consulted.')
+            ->assertSee('The configured commit does not match the observed deployment.')
+            ->assertDontSee('private-scenario-payload');
+    }
+
+    public function test_legacy_public_sampling_report_discloses_coverage_and_masks_pasted_test_credentials(): void
+    {
+        $this->withoutVite();
+        $user = User::factory()->create();
+        $project = Project::factory()->for($user)->create();
+        QaRun::factory()->for($project)->create([
+            'automatic' => true,
+            'advanced' => true,
+            'status' => 'report_ready',
+            'run_mode' => 'check_and_fix',
+            'guidance' => '- Email temporary@example.test - Password private-placeholder! QA scenarios - Compare task search results.',
+            'report' => [
+                'message' => 'advanced_complete',
+                'summary' => 'The review has finished. See the findings and the coverage for each check.',
+                'checked_pages' => ['https://demo.example.test/register', 'https://demo.example.test/login'],
+                'source_reference' => ['origin' => 'github_latest'],
+            ],
+        ]);
+
+        $this->actingAs($user)->get(route('dashboard'))->assertOk()
+            ->assertSee('This run sampled 2 public pages and ended before sign-in.')
+            ->assertSee('0 findings recorded')
+            ->assertSee('Publishing a verified repair requires the deployed commit SHA or the X-AutoQA-Commit response header.')
+            ->assertSee('Compare task search results.')
+            ->assertDontSee('temporary@example.test')
+            ->assertDontSee('private-placeholder!')
+            ->assertDontSee('The review has finished. See the findings and the coverage for each check.');
+    }
 }

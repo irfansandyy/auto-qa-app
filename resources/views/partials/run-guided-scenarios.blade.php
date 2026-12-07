@@ -1,0 +1,53 @@
+@php
+    $scenarioLabels = __('run-results.scenarios.status');
+    $scenarios = collect($run->report['guided_scenarios'] ?? [])->filter(fn ($scenario) => is_array($scenario)
+        && is_string($scenario['status'] ?? null) && isset($scenarioLabels[$scenario['status']])
+        && is_string($scenario['title'] ?? null) && filled($scenario['title']));
+    $guidedBudget = $run->report['guided_budget'] ?? [];
+    $usedSteps = $guidedBudget['steps'] ?? null;
+    $stepLimit = $guidedBudget['limit'] ?? null;
+    $rulesConsidered = $guidedBudget['rules_considered'] ?? null;
+@endphp
+
+@if (is_array($run->report['guided_scenarios'] ?? null) || filled($guidedBudget))
+    <section class="finding-section" aria-labelledby="guided-scenarios-heading">
+        <h3 id="guided-scenarios-heading">{{ __('run-results.scenarios.heading') }}</h3>
+        @if ($scenarios->isEmpty())
+            <p>{{ __('run-results.scenarios.empty') }}</p>
+        @else
+            <ul class="guided-scenario-list">
+                @foreach ($scenarios as $scenario)
+                    <li class="finding">
+                        <div class="finding-heading">
+                            <h4>{{ $scenario['title'] }}</h4>
+                            <span class="badge {{ match ($scenario['status']) {'passed' => 'badge-success', 'failed' => 'badge-warning', default => 'badge-neutral'} }}">
+                                {{ $scenarioLabels[$scenario['status']] }}
+                            </span>
+                        </div>
+                        @if (filled($scenario['expected'] ?? null) || filled($scenario['observed'] ?? null))
+                            <dl>
+                                @if (is_string($scenario['expected'] ?? null) && filled($scenario['expected']))
+                                    <dt>{{ __('ui.expected') }}</dt>
+                                    <dd>{{ $scenario['expected'] }}</dd>
+                                @endif
+                                @if (is_string($scenario['observed'] ?? null) && filled($scenario['observed']))
+                                    <dt>{{ __('ui.observed') }}</dt>
+                                    <dd>{{ $scenario['observed'] }}</dd>
+                                @endif
+                            </dl>
+                        @endif
+                    </li>
+                @endforeach
+            </ul>
+        @endif
+        @if (is_int($usedSteps) && is_int($stepLimit) && $stepLimit > 0)
+            <p class="field-hint">{{ __('run-results.scenarios.steps', ['used' => $usedSteps, 'limit' => $stepLimit]) }}</p>
+        @endif
+        @if (is_int($rulesConsidered) && $rulesConsidered > 0)
+            <p class="field-hint">{{ trans_choice('run-results.scenarios.rules_considered', $rulesConsidered) }}</p>
+        @endif
+        @if (($guidedBudget['exhausted'] ?? false) === true)
+            <p>{{ __('run-results.scenarios.budget_reached') }}</p>
+        @endif
+    </section>
+@endif

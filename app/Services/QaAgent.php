@@ -191,6 +191,9 @@ class QaAgent
                 } catch (\Throwable) {
                 }
             }
+            if ($run->getRawOriginal('target_credentials') !== null) {
+                QaRun::whereKey($run->id)->update(['target_credentials' => null]);
+            }
             $this->qaPassword = null;
         }
     }
@@ -200,9 +203,31 @@ class QaAgent
         $sectors = $run->qaSectors();
         $needsBrowser = QaSectors::needsBrowser($sectors);
         [$journey, $artifacts] = $needsBrowser ? $this->runBrowserReview($run) : [null, []];
-        $reference = $this->resolveSourceReference($run, $journey['snapshot']['source_sha'] ?? null);
+        $sourceSha = $journey['snapshot']['source_sha'] ?? null;
+        $guided = null;
+        if ($needsBrowser && $run->review_depth !== null && array_intersect($sectors, GuidedRunInput::BROWSER_SECTORS) !== []
+            && (filled(GuidedRunInput::guidance($run->guidance)) || $run->target_credentials !== null || $run->review_depth === 'extended')) {
+            $guided = app(GuidedBrowserReview::class)->review($run, fn () => $this->assertActive($run),
+                fn (string $summary) => $this->step($run, 'action', $summary));
+            $this->updateActive($run, ['target_credentials' => null]);
+            if (($guided['source_conflict'] ?? false) || (! empty($guided['source_sha']) && $sourceSha && $sourceSha !== $guided['source_sha'])) {
+                $sourceSha = 'changed-during-review';
+            } else {
+                $sourceSha ??= $guided['source_sha'];
+            }
+            foreach (array_filter($guided['scenarios'], fn (array $scenario): bool => $scenario['status'] === 'failed') as $scenario) {
+                $run->findings()->create(['title' => $scenario['title'], 'severity' => 'medium', 'status' => 'observed',
+                    'expected' => $scenario['expected'], 'actual' => $scenario['observed'], 'evidence' => [
+                        'sector' => $scenario['sector'], 'category' => 'guided_behavior', 'rule' => 'guided_browser_assertion',
+                    ]]);
+            }
+        }
+        $reference = $this->resolveSourceReference($run, $sourceSha);
         $repository = $this->reviewRepository($run, $reference, $sectors);
         $sourceReport = $reference === null ? [] : ['source_reference' => $reference];
+        if ($guided !== null) {
+            $sourceReport += ['guided_scenarios' => $guided['scenarios'], 'guided_budget' => $guided['budget']];
+        }
         if (isset($reference['sha'])) {
             $this->updateActive($run, ['base_sha' => $reference['sha']]);
         }
@@ -219,6 +244,12 @@ class QaAgent
             'repository' => $repository,
         ];
         $audit['sectors'] = QaSectors::coverage($sectors, $audit, $run->findings()->get(['evidence']));
+
+        if ($guided !== null) {
+            $this->completeGuidedReview($run, $guided, $journey, $artifacts, $audit, $sourceReport);
+
+            return;
+        }
 
         if ($journey === null) {
             $completed = ! $needsBrowser && $this->completeSectorCoverage($audit) && ! $run->findings()->exists();
@@ -242,6 +273,38 @@ class QaAgent
         }
 
         $this->completeAutomaticJourney($run, $journey, $artifacts, $audit, $sourceReport);
+    }
+
+    private function completeGuidedReview(QaRun $run, array $guided, ?array $journey, array $artifacts, array $audit, array $sourceReport): void
+    {
+        $failed = array_values(array_filter($guided['scenarios'], fn (array $result): bool => $result['status'] === 'failed'));
+        $passed = count(array_filter($guided['scenarios'], fn (array $result): bool => $result['status'] === 'passed'));
+        $incomplete = count($guided['scenarios']) - $passed - count($failed);
+        $summary = sprintf('Guided scenarios recorded %d passing, %d failing and %d unverified results.', $passed, count($failed), $incomplete);
+        $report = [...$sourceReport, 'summary' => $summary, 'audit' => $audit, 'artifacts' => $artifacts,
+            'actions' => $journey['actions'] ?? [], 'checked_pages' => $journey['checked_pages'] ?? [], 'coverage' => self::ADVANCED_COVERAGE];
+        if ($run->run_mode !== QaRun::CHECK_AND_FIX || blank($run->project->repository_url) || $failed === []) {
+            $outcome = $run->run_mode === QaRun::CHECK_AND_FIX ? [
+                'repair_outcome' => ['code' => 'no_reproduced_behavior', 'detail' => 'No guided browser assertion reproduced an ordinary defect that could be sent for repair. Review the unverified scenarios and coverage.'],
+            ] : [];
+            $hasFindings = $failed !== [] || $incomplete > 0 || $run->findings()->exists() || ! $this->completeSectorCoverage($audit);
+            $this->finish($run, $hasFindings ? 'report_ready' : 'completed', [...$report, ...$outcome]);
+
+            return;
+        }
+
+        $failure = $failed[0];
+        $this->updateActive($run, ['report' => [...$report, 'failure' => ['kind' => 'guided_behavior',
+            'title' => $failure['title'], 'expected' => $failure['expected'], 'observed' => $failure['observed'],
+            'sector' => $failure['sector'], 'related_failures' => array_slice($failed, 1, 3),
+        ]]]);
+        try {
+            $this->repair($run, [], $journey['snapshot'] ?? [], [], []);
+        } catch (RuntimeException|InvalidArgumentException $exception) {
+            $this->assertActive($run);
+            $this->finish($run, 'report_ready', [...$run->report, 'repair_outcome' => ['code' => 'proposal_unavailable',
+                'detail' => 'The browser reproduced the defect, but the model did not create a usable source proposal. Review the reported behavior and the connected source.']]);
+        }
     }
 
     /** @return array{?array, array} */
@@ -327,7 +390,7 @@ class QaAgent
             return ['source_status' => $status, 'advisory_status' => $status, 'database_status' => $status, 'readability_status' => $status];
         }
         try {
-            $review = app(RepositoryReview::class)->review($run->project, $reference['sha'], $run->guidance, $sectors);
+            $review = app(RepositoryReview::class)->review($run->project, $reference['sha'], $run->guidance !== null ? GuidedRunInput::guidance($run->guidance) : null, $sectors);
         } catch (RuntimeException|AuthorizationException) {
             $this->assertActive($run);
 
@@ -352,7 +415,7 @@ class QaAgent
         $actions = [];
         $checkedPages = [];
         $visited = [$run->project->website_url];
-        $linkLimit = min(self::MAX_AUTOMATIC_LINKS, intdiv(max(0, (int) config('autoqa.max_steps', 25) - 1), 2));
+        $linkLimit = min($run->review_depth === 'extended' ? 15 : self::MAX_AUTOMATIC_LINKS, intdiv(max(0, (int) config('autoqa.max_steps', 25) - 1), 2));
         $followedLinks = 0;
         $memoryRevisits = 0;
         $failure = null;
@@ -417,7 +480,7 @@ class QaAgent
             if ($followedLinks >= $linkLimit) {
                 break;
             }
-            $link = $this->nextAutomaticLink($snapshot, $origin, $visited, $run->guidance, $knownRegressions);
+            $link = $this->nextAutomaticLink($snapshot, $origin, $visited, GuidedRunInput::guidance($run->guidance), $knownRegressions);
             if ($link === null) {
                 break;
             }
@@ -629,6 +692,7 @@ class QaAgent
     private function repair(QaRun $run, array $actions, array $snapshot, array $formSnapshot, array $identity, array $automaticControl = []): void
     {
         $project = $run->project;
+        $guidedFailure = ($run->report['failure']['kind'] ?? null) === 'guided_behavior';
         $reference = $run->report['source_reference'] ?? null;
         $origin = $reference['origin'] ?? null;
         if (in_array($origin, ['conflict', 'unauthorized'], true)) {
@@ -674,7 +738,11 @@ class QaAgent
         }
         $repository = $origin === 'github_latest' ? null : $this->github->inspectRepository($project->repository_url);
         $tree = $this->github->repositoryTree($project->repository_url, $sha);
-        $candidates = array_values(array_filter($tree, fn ($file) => ($file['size'] ?? PHP_INT_MAX) <= 6000));
+        $fileLimit = $guidedFailure ? 24000 : 6000;
+        $candidates = array_values(array_filter($tree, fn ($file) => ($file['size'] ?? PHP_INT_MAX) <= $fileLimit));
+        if ($guidedFailure) {
+            usort($candidates, fn (array $left, array $right): int => (int) $this->guidedRepairSource($right['path']) <=> (int) $this->guidedRepairSource($left['path']));
+        }
         $memory = app(ProjectQaMemory::class)->diagnosisContext($run, array_column($candidates, 'path'));
         $relatedFiles = $memory['related_source_files'] ?? [];
         if ($relatedFiles !== []) {
@@ -692,12 +760,15 @@ class QaAgent
             throw new RuntimeException('The agent could not identify relevant source files. The finding is preserved for review.');
         }
         $source = $this->github->readFiles($project->repository_url, $sha, $paths);
-        if (! $source || array_filter($source, fn ($text) => strlen($text) > 6000)) {
+        if (! $source || array_filter($source, fn ($text) => strlen($text) > $fileLimit) || array_sum(array_map('strlen', $source)) > 65536) {
             throw new RuntimeException('The selected source is too large for automated repair. The finding is available for review.');
         }
         $context = $source;
         $patchInstruction = 'Diagnose the observed failure using the expected behavior and source. Return {diagnosis:string,patch_files:{path:complete_new_file_text},regression_test:string}. patch_files must include the complete contents of the changed application file or files AND the complete contents of one new tests/Feature/*Test.php regression test. regression_test is the relative path to that new test, never its source text. Change at most four small app/resources/views/routes files and add only that new test. Write a PHPUnit class extending Tests\\TestCase with test_ methods, following the target source and existing validation. Keep default Laravel exception handling so the baseline failure is an assertion about expected behavior, not an uncaught setup or runtime error. Keep expected behavior and existing tests unchanged. If uncertain return {diagnosis:string,patch_files:{},regression_test:""}.';
-        if ($run->automatic) {
+        if ($guidedFailure) {
+            $patchInstruction .= ' Reproduce the observed functional symptoms using a synthetic test account and disposable local fixtures in the regression test. The expected behavior is supplied with each observed failure. Keep the patch narrowly focused on demonstrated behavior. Never add credentials, alter security controls, change existing tests, or assume a successful browser replay.';
+            $this->step($run, 'diagnosis', 'Preparing a change for the reproduced guided scenario.', ['message' => 'patch_preparation']);
+        } elseif ($run->automatic) {
             $patchInstruction .= ' The automatic check observed a normal GET request. Reproduce the exact observed page path in the regression, including navigation through a failing link if relevant. Do not submit forms, invent input cases, or change behavior the check did not observe.';
             $this->step($run, 'diagnosis', 'Preparing a patch and a test for the observed failure.', ['message' => 'patch_preparation']);
         } else {
@@ -710,11 +781,11 @@ class QaAgent
             $patchInstruction .= ' Project memory contains earlier ordinary page failures, not fresh evidence. Verify all assumptions using this run and repair only the currently observed problem.';
         }
         $patch = $this->model->decide($patchInstruction,
-            ['expected_behavior' => $run->expected_behavior, 'failure' => $run->report['failure'], 'source' => $context,
+            ['expected_behavior' => $guidedFailure ? $run->report['failure']['expected'] : $run->expected_behavior, 'failure' => $run->report['failure'], 'source' => $context,
                 ...($run->automatic ? ['observed_browser_actions' => $this->modelHistory($actions)] : ['qa_identity' => $identity]),
                 ...($memory === [] ? [] : ['project_memory' => $memory]),
                 ...($run->advanced ? ['qa_rule_reference' => array_slice($run->report['rule_guide'] ?? [], 0, 6)] : []),
-                ...($run->advanced && filled($run->guidance) ? ['operator_focus' => $run->guidance] : [])],
+                ...($run->advanced && filled($run->guidance) ? ['operator_focus' => GuidedRunInput::guidance($run->guidance)] : [])],
             (int) config('autoqa.model_repair_timeout', 600), QaDecisionSchemas::repair());
         $files = $patch['patch_files'] ?? [];
         if (! is_array($files) || ! is_string($patch['diagnosis'] ?? null) || strlen($patch['diagnosis']) > 3000) {
@@ -739,6 +810,12 @@ class QaAgent
             'patch_added_test' => $test,
         ])]);
         $this->step($run, 'diagnosis', $patch['diagnosis'] ?? 'A proposed patch and regression test are ready.', ['files' => array_keys($files)]);
+        if ($guidedFailure) {
+            $this->finish($run, 'suggestion_ready', [...$run->report, 'repair_outcome' => ['code' => 'guided_proposal',
+                'detail' => 'A source proposal is available in Changes. The signed-in scenario is not supported by the publication replay, so this proposal requires review.']]);
+
+            return;
+        }
         if ($origin === 'github_latest') {
             $this->finish($run, 'suggestion_ready', [...$run->report, 'summary' => 'The proposal uses the latest GitHub commit. Confirm the deployed SHA to verify and publish the repair.']);
 
@@ -807,6 +884,12 @@ class QaAgent
             $this->finish($run, $run->pr_url ? 'ready_for_review' : 'ready_to_publish', [...$run->report, 'base_branch' => $baseBranch,
                 'summary' => __('qa-workflow.review_verified_repair'), 'publication_notice' => __('qa-workflow.publish_retry')]);
         }
+    }
+
+    private function guidedRepairSource(string $path): bool
+    {
+        return str_ends_with($path, '.php') && (str_starts_with($path, 'resources/views/') || str_starts_with($path, 'routes/')
+            || str_starts_with($path, 'app/Livewire/') || str_starts_with($path, 'app/Http/Controllers/'));
     }
 
     private function verifiedPatch(QaRun $run, string $sha): bool

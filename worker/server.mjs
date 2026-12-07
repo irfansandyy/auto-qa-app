@@ -36,6 +36,12 @@ export function createServer({ token, manager }) {
       if (request.method === 'POST' && path === '/sessions') {
         const settings = await readJson(request);
         if ('read_only' in settings && typeof settings.read_only !== 'boolean') throw new PolicyError('Read-only mode must be a boolean.', 400);
+        if ('profile' in settings && (settings.profile !== 'guided' || settings.read_only === true)) {
+          throw new PolicyError('The guided profile cannot be combined with read-only mode.', 400);
+        }
+        if ('allow_test_writes' in settings && (settings.profile !== 'guided' || typeof settings.allow_test_writes !== 'boolean')) {
+          throw new PolicyError('Test writes must be a boolean option for the guided profile.', 400);
+        }
         return send(201, await manager.start(settings));
       }
       const match = path.match(/^\/sessions\/([a-zA-Z0-9-]+)(\/action)?$/);

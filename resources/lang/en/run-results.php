@@ -1,7 +1,29 @@
 <?php
 
 return [
+    'scope' => [
+        'evidence' => 'Run evidence',
+        'pages' => '{1} 1 browser page sampled|[2,*] :count browser pages sampled',
+        'sectors' => '{1} 1 sector with recorded checks|[2,*] :count sectors with recorded checks',
+        'findings' => '{0} 0 findings recorded|{1} 1 finding recorded|[2,*] :count findings recorded',
+        'partial' => 'Coverage describes the checks and pages sampled in this run.',
+        'public_only_guidance' => '{1} This run sampled 1 public page and ended before sign-in.|[2,*] This run sampled :count public pages and ended before sign-in.',
+    ],
+    'scenarios' => [
+        'heading' => 'Guided scenarios',
+        'empty' => 'The guided browser session ended before it could record a scenario result.',
+        'status' => ['passed' => 'Passed', 'failed' => 'Failed', 'not_tested' => 'Not tested'],
+        'steps' => ':used of :limit guided steps used.',
+        'rules_considered' => '{1} 1 reference rule consulted.|[2,*] :count reference rules consulted.',
+        'budget_reached' => 'The run reached its testing limit. Unfinished scenarios are marked Not tested.',
+        'public_screenshots' => 'Screenshots show the public page sample. Guided steps are recorded as text.',
+        'text_evidence' => 'Guided steps are recorded as text.',
+    ],
     'repair' => 'Repair summary',
+    'repair_outcome' => [
+        'unverified_revision' => 'This run produced no code changes. Publishing a verified repair requires the deployed commit SHA or the X-AutoQA-Commit response header.',
+        'no_changes' => 'This run produced no code changes. Check the scenario results and the run activity for the reason.',
+    ],
     'changed_files' => '{1} 1 file changed|[2,*] :count files changed',
     'patch_state' => [
         'proposed' => 'Proposed',

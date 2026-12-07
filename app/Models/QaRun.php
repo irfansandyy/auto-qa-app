@@ -24,12 +24,16 @@ class QaRun extends Model
 
     public const PUBLICATION_MODES = ['draft', 'review_first', 'auto_merge'];
 
+    public const REVIEW_DEPTHS = ['standard', 'extended'];
+
     protected $guarded = ['id'];
+
+    protected $hidden = ['target_credentials'];
 
     protected function casts(): array
     {
         return ['automatic' => 'boolean', 'advanced' => 'boolean', 'patch_files' => 'array', 'verification' => 'array', 'report' => 'array', 'qa_sectors' => 'array',
-            'started_at' => 'datetime', 'finished_at' => 'datetime'];
+            'allow_test_writes' => 'boolean', 'target_credentials' => 'encrypted:array', 'started_at' => 'datetime', 'finished_at' => 'datetime'];
     }
 
     /** @return list<string> */

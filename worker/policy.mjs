@@ -104,10 +104,10 @@ export function assertSameOrigin(value, origin) {
 
 export function validateAction(action, refs = new Set()) {
   if (!action || typeof action !== 'object' || Array.isArray(action)) throw new PolicyError('A browser action object is required.');
-  const tools = ['click', 'fill', 'select', 'press', 'navigate', 'assert_text', 'assert_url', 'assert_page', 'inspect_frontend', 'inspect_qa', 'screenshot', 'finish'];
+  const tools = ['click', 'fill', 'select', 'press', 'navigate', 'assert_text', 'assert_url', 'assert_page', 'assert_layout', 'inspect_frontend', 'inspect_qa', 'screenshot', 'finish'];
   if (!tools.includes(action.tool)) throw new PolicyError(`Unknown browser tool. Allowed tools: ${tools.join(', ')}.`);
-  if (action.tool === 'inspect_frontend' && Object.keys(action).length !== 1) {
-    throw new PolicyError('The front-end check only accepts its tool name.');
+  if (['inspect_frontend', 'assert_layout'].includes(action.tool) && Object.keys(action).length !== 1) {
+    throw new PolicyError('The layout check only accepts its tool name.');
   }
   if (action.tool === 'inspect_qa' && (Object.keys(action).length !== 2 || !Array.isArray(action.sectors)
     || action.sectors.length === 0 || action.sectors.length > 4 || new Set(action.sectors).size !== action.sectors.length
@@ -119,6 +119,9 @@ export function validateAction(action, refs = new Set()) {
   }
   if (['fill', 'select'].includes(action.tool) && (typeof action.value !== 'string' || action.value.length > 4096)) {
     throw new PolicyError('The action value must be a string of at most 4096 characters.');
+  }
+  if ('sensitive' in action && (action.tool !== 'fill' || typeof action.sensitive !== 'boolean')) {
+    throw new PolicyError('Only fill actions can mark a value as sensitive.');
   }
   if (action.tool === 'press' && !['Enter', 'Tab', 'Escape', 'Space', 'ArrowDown', 'ArrowUp'].includes(action.key)) {
     throw new PolicyError('Only Enter, Tab, Escape, Space, ArrowDown, and ArrowUp keys are allowed.');

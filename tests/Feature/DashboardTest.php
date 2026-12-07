@@ -371,6 +371,48 @@ class DashboardTest extends TestCase
         Queue::assertPushed(ExecuteQaRun::class, 1);
     }
 
+    public function test_a_guided_run_keeps_its_test_account_encrypted_and_out_of_guidance_and_component_state(): void
+    {
+        $operator = User::factory()->create();
+        Project::factory()->for($operator)->create();
+        $email = 'fixture-operator@example.test';
+        $password = 'SyntheticFixture#123';
+        Queue::fake([ExecuteQaRun::class]);
+
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->set('runGuidance', '- Email '.$email.' - Password '.$password.' QA scenarios - Compare uppercase and lowercase search results.')
+            ->set('reviewDepth', 'extended')
+            ->set('allowTestWrites', true)
+            ->call('startRun', $email, $password)
+            ->assertHasNoErrors()
+            ->assertDontSee($email)
+            ->assertDontSee($password);
+
+        $run = QaRun::query()->sole();
+        $this->assertSame(['email' => $email, 'password' => $password], $run->target_credentials);
+        $this->assertStringNotContainsString($password, $run->getRawOriginal('target_credentials'));
+        $this->assertArrayNotHasKey('target_credentials', $run->toArray());
+        $this->assertSame('QA scenarios - Compare uppercase and lowercase search results.', $run->guidance);
+        $this->assertSame('extended', $run->review_depth);
+        $this->assertTrue($run->allow_test_writes);
+    }
+
+    public function test_a_guided_run_rejects_incomplete_credentials_and_unscoped_writes(): void
+    {
+        $operator = User::factory()->create();
+        Project::factory()->for($operator)->create();
+        Queue::fake([ExecuteQaRun::class]);
+
+        $component = Livewire::actingAs($operator)->test(Dashboard::class)
+            ->call('startRun', 'fixture-operator@example.test')->assertHasErrors(['testPassword']);
+
+        $component->set('allowTestWrites', true)
+            ->call('startRun', 'fixture-operator@example.test', 'SyntheticFixture#123')->assertHasErrors(['allowTestWrites']);
+
+        $this->assertDatabaseCount('qa_runs', 0);
+        Queue::assertNothingPushed();
+    }
+
     public function test_an_operator_can_queue_with_their_api_when_the_local_model_is_not_configured(): void
     {
         $operator = User::factory()->create([
@@ -392,13 +434,15 @@ class DashboardTest extends TestCase
         $this->freezeTime();
         $operator = User::factory()->create();
         $project = Project::factory()->for($operator)->create();
-        $run = QaRun::factory()->for($project)->create(['status' => 'testing']);
+        $run = QaRun::factory()->for($project)->create(['status' => 'testing', 'target_credentials' => [
+            'email' => 'fixture-operator@example.test', 'password' => 'SyntheticFixture#123',
+        ]]);
 
         Livewire::actingAs($operator)->test(Dashboard::class)
             ->call('cancelRun', $run->id)->assertHasNoErrors();
 
         $this->assertDatabaseHas('qa_runs', [
-            'id' => $run->id, 'status' => 'cancelled', 'finished_at' => now()->toDateTimeString(),
+            'id' => $run->id, 'status' => 'cancelled', 'target_credentials' => null, 'finished_at' => now()->toDateTimeString(),
         ]);
     }
 

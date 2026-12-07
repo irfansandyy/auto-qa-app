@@ -38,4 +38,18 @@ return [
     'pr_opened' => 'Perbaikan terverifikasi tersedia dalam pull request.',
     'auto_merge_enabled' => 'Auto-merge aktif. GitHub akan menggabungkan pull request setelah persyaratannya terpenuhi.',
     'auto_merge_unavailable' => 'GitHub tidak dapat mengaktifkan auto-merge. Buka pull request untuk memeriksa pengaturan repositori dan syarat penggabungan.',
+    'review_depth' => 'Kedalaman pemeriksaan',
+    'review_depths' => ['standard' => 'Standar', 'extended' => 'Mendalam'],
+    'review_depth_help' => [
+        'standard' => 'Jalankan pemeriksaan fungsi terfokus dan ambil sampel area QA yang dipilih.',
+        'extended' => 'Periksa lebih banyak skenario fungsi dan aturan. Pemeriksaan dapat memakan waktu lebih lama dan menggunakan lebih banyak panggilan model.',
+    ],
+    'test_account' => 'Akun uji situs',
+    'test_account_help' => 'Gunakan akun khusus uji untuk situs yang diperiksa. Auto QA menggunakan akun ini untuk pengujian ini. Tulis skenarionya dalam Panduan pengujian.',
+    'test_account_needs_browser' => 'Pilih Antarmuka, Pengalaman pengguna, atau Logika backend sebelum menambahkan akun uji.',
+    'test_email' => 'Email akun uji',
+    'test_password' => 'Kata sandi akun uji',
+    'test_writes' => 'Izinkan perubahan data uji yang diminta',
+    'test_writes_help' => 'Gunakan ini untuk skenario yang mengubah data sementara, misalnya menandai tugas uji sebagai selesai.',
+    'test_writes_need_account' => 'Masukkan akun khusus uji dan tulis perubahan data uji yang diminta dalam Panduan pengujian.',
 ];

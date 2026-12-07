@@ -1,0 +1,40 @@
+@php
+    $report = $run->report ?? [];
+    $storedSummary = is_string($report['summary'] ?? null) ? $report['summary'] : null;
+    $hasGuidedResults = is_array($report['guided_scenarios'] ?? null);
+    $checkedPages = is_array($report['checked_pages'] ?? null) ? count(array_unique(array_filter($report['checked_pages'], 'is_string'))) : 0;
+    $sectorCoverage = is_array($report['audit']['sectors'] ?? null) ? collect($report['audit']['sectors']) : collect();
+    $reviewedSectors = $sectorCoverage->whereIn('status', ['reviewed', 'partial'])->count();
+    $findingsCount = $run->findings->count();
+    $hasFacts = $hasGuidedResults || $checkedPages > 0 || $reviewedSectors > 0 || $findingsCount > 0;
+    $publicOnlyGuidance = $run->advanced && $run->automatic && filled($run->guidance) && ! $hasGuidedResults && $checkedPages > 0;
+@endphp
+
+@if (filled($storedSummary) || $hasFacts)
+    <section class="finding-section run-report-summary" aria-labelledby="report-summary-heading">
+        <h3 id="report-summary-heading">{{ __('ui.report_summary') }}</h3>
+        @if (filled($storedSummary) && ($hasGuidedResults || ! ($hasFacts && ($report['message'] ?? null) === 'advanced_complete')))
+            <p>{{ $hasGuidedResults ? $storedSummary : $activityMessage($report['message'] ?? null, $storedSummary, ['status' => $report['failure']['document_status'] ?? '']) }}</p>
+        @endif
+        @if ($publicOnlyGuidance)
+            <p>{{ trans_choice('run-results.scope.public_only_guidance', $checkedPages) }}</p>
+        @endif
+        @if ($hasFacts)
+            <ul class="run-report-facts" aria-label="{{ __('run-results.scope.evidence') }}">
+                @if ($checkedPages > 0 && ! $publicOnlyGuidance)
+                    <li>{{ trans_choice('run-results.scope.pages', $checkedPages) }}</li>
+                @endif
+                @if ($reviewedSectors > 0)
+                    <li>{{ trans_choice('run-results.scope.sectors', $reviewedSectors) }}</li>
+                @endif
+                <li>{{ trans_choice('run-results.scope.findings', $findingsCount) }}</li>
+            </ul>
+        @endif
+        @if (is_string($report['coverage'] ?? null) && ! $publicOnlyGuidance && ! $hasGuidedResults)
+            <p class="field-hint">{{ $run->advanced ? (isset($report['audit']['sectors']) ? __('run-results.scope.partial') : __('ui.advanced_coverage')) : ($run->automatic ? __('ui.automatic_coverage') : $report['coverage']) }}</p>
+        @endif
+        @if (is_int($revisited = $report['project_memory']['revisited_pages'] ?? null) && $revisited > 0)
+            <p class="field-hint">{{ trans_choice('run-results.revisited_pages', $revisited) }}</p>
+        @endif
+    </section>
+@endif

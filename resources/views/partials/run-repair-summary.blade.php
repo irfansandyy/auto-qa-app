@@ -3,11 +3,21 @@
     $publicationNotice = $run->report['publication_notice'] ?? null;
     $repairPaths = is_array($run->patch_files) ? array_filter(array_keys($run->patch_files), 'is_string') : [];
     $verification = is_array($run->verification) ? $run->verification : [];
+    $repairOutcome = $run->report['repair_outcome']['detail'] ?? null;
+    if (blank($repairOutcome) && $run->run_mode === 'check_and_fix' && $runFinished && ! $repairPaths && ! $runPullNumber && $run->status !== 'cancelled') {
+        $repairOutcome = match (true) {
+            ($run->report['source_reference']['origin'] ?? null) === 'github_latest' => __('run-results.repair_outcome.unverified_revision'),
+            default => __('run-results.repair_outcome.no_changes'),
+        };
+    }
 @endphp
 
-@if (filled($repairPaths) || is_string($diagnosis) || is_string($publicationNotice) || filled($verification))
+@if (filled($repairPaths) || is_string($diagnosis) || is_string($publicationNotice) || filled($verification) || is_string($repairOutcome))
     <section class="finding-section repair-summary" aria-labelledby="repair-summary-heading">
         <h3 id="repair-summary-heading">{{ __('run-results.repair') }}</h3>
+        @if (is_string($repairOutcome))
+            <p>{{ $repairOutcome }}</p>
+        @endif
         @if (is_string($diagnosis))
             <p>{{ $diagnosis }}</p>
         @endif

@@ -24,3 +24,8 @@
 .qa-finding-filters { display: flex; flex-wrap: wrap; gap: 9px; margin: 4px 0 12px; padding: 0; border: 0; }
 .qa-finding-filters .field { flex: 1 1 138px; min-width: 0; font-size: 12px; color: var(--field-label); }
 .qa-filtered-findings > .section-heading { margin-bottom: 6px; }
+.run-report-summary > * + p { margin-top: 8px; }
+.run-report-facts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 9px 0; padding: 0; list-style: none; color: var(--muted); font-size: 12px; }
+.guided-scenario-list { display: grid; gap: 8px; padding: 0; margin: 0 0 8px; list-style: none; }
+.guided-scenario-list > .finding { min-width: 0; margin-bottom: 0; }
+.guided-scenario-list .finding-heading { flex-wrap: wrap; overflow-wrap: anywhere; }

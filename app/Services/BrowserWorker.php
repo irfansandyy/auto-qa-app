@@ -30,6 +30,11 @@ class BrowserWorker
         return $this->request('POST', '/sessions', ['url' => $url, 'mode' => $mode, ...($readOnly ? ['read_only' => true] : [])]);
     }
 
+    public function startGuided(string $url, string $mode, bool $allowTestWrites = false): array
+    {
+        return $this->request('POST', '/sessions', ['url' => $url, 'mode' => $mode, 'profile' => 'guided', 'allow_test_writes' => $allowTestWrites]);
+    }
+
     public function snapshot(string $sessionId): array
     {
         $result = $this->request('GET', $this->sessionPath($sessionId));

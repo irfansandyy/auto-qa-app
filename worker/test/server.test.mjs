@@ -119,6 +119,19 @@ test('sessions accept only a boolean read-only option', async () => {
   });
 });
 
+test('only guided sessions can opt in to test writes', async () => {
+  await withServer(async (base, calls) => {
+    const headers = { authorization: 'Bearer '+token, 'content-type': 'application/json' };
+    const url = 'http://localhost:8080/';
+    const start = (options) => fetch(base + '/sessions', { method: 'POST', headers, body: JSON.stringify({ url, ...options }) });
+    assert.equal((await start({ allow_test_writes: true })).status, 400);
+    assert.equal((await start({ profile: 'guided', read_only: true })).status, 400);
+    assert.equal((await start({ profile: 'guided', allow_test_writes: 'true' })).status, 400);
+    assert.equal((await start({ profile: 'guided', allow_test_writes: true })).status, 201);
+    assert.deepEqual(calls, [{ url, profile: 'guided', allow_test_writes: true }]);
+  });
+});
+
 test('worker rejects non-JSON or oversized bodies before running browser actions', async () => {
   await withServer(async (base, calls) => {
     let response = await fetch(base + '/sessions', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: 'hello' });

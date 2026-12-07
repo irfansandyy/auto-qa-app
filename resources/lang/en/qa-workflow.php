@@ -38,4 +38,18 @@ return [
     'pr_opened' => 'The verified repair is available in a pull request.',
     'auto_merge_enabled' => 'Auto-merge is enabled. GitHub will merge the pull request after its requirements pass.',
     'auto_merge_unavailable' => 'GitHub could not enable auto-merge. Open the pull request to check repository settings and merge requirements.',
+    'review_depth' => 'Review depth',
+    'review_depths' => ['standard' => 'Standard', 'extended' => 'Extended'],
+    'review_depth_help' => [
+        'standard' => 'Run a focused functional check and sample the selected QA areas.',
+        'extended' => 'Cover more functional scenarios and consult more rules. This can take longer and use more model calls.',
+    ],
+    'test_account' => 'Website test account',
+    'test_account_help' => 'Enter a disposable account for the website being tested. Auto QA uses it for this run. Describe the scenarios in Run guidance.',
+    'test_account_needs_browser' => 'Select Interface, User experience, or Backend logic before adding a test account.',
+    'test_email' => 'Test account email',
+    'test_password' => 'Test account password',
+    'test_writes' => 'Allow the requested changes to test data',
+    'test_writes_help' => 'Use this for scenarios that edit disposable records, such as marking a test task complete.',
+    'test_writes_need_account' => 'Enter a disposable test account and describe the requested test-data changes in Run guidance.',
 ];

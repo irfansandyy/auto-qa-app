@@ -9,6 +9,7 @@ use App\Services\BrowserWorker;
 use App\Services\GitHub\GitHubAccount;
 use App\Services\GitHub\GitHubAppClient;
 use App\Services\GitHub\RepositoryUrl;
+use App\Services\GuidedRunInput;
 use App\Services\ModelClient;
 use App\Services\QaRuleCatalog;
 use App\Services\QaSectors;
@@ -17,6 +18,7 @@ use App\Services\TargetPolicy;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -24,6 +26,7 @@ use Illuminate\View\View;
 use InvalidArgumentException;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
+use SensitiveParameter;
 
 class Dashboard extends Component
 {
@@ -76,6 +79,10 @@ class Dashboard extends Component
     public string $publicationMode = 'draft';
 
     public string $runGuidance = '';
+
+    public string $reviewDepth = 'standard';
+
+    public bool $allowTestWrites = false;
 
     public string $findingSector = 'all';
 
@@ -256,7 +263,7 @@ class Dashboard extends Component
         $this->notice = null;
         $this->panel = 'workspace';
         $this->runSectors = $project->qa_sectors === null ? QaRuleCatalog::SECTORS : $project->qaSectors();
-        $this->reset(['runMode', 'publicationMode', 'findingSector', 'findingSeverity']);
+        $this->reset(['runMode', 'publicationMode', 'reviewDepth', 'allowTestWrites', 'findingSector', 'findingSeverity']);
         $this->resetValidation();
     }
 
@@ -315,12 +322,15 @@ class Dashboard extends Component
         }
     }
 
-    public function startRun(QaRuleCatalog $catalog): void
+    public function startRun(QaRuleCatalog $catalog, #[SensitiveParameter] string $testEmail = '', #[SensitiveParameter] string $testPassword = ''): void
     {
+        $this->runGuidance = GuidedRunInput::guidance($this->runGuidance);
         $validated = $this->validate([
             'runGuidance' => ['nullable', 'string', 'max:1000'],
             'runMode' => ['required', Rule::in([QaRun::CHECKS_ONLY, QaRun::CHECK_AND_FIX])],
             'publicationMode' => ['required', Rule::in(QaRun::PUBLICATION_MODES)],
+            'reviewDepth' => ['required', Rule::in(QaRun::REVIEW_DEPTHS)],
+            'allowTestWrites' => ['boolean'],
             'runSectors' => ['present', 'array', 'list', 'max:'.count(QaRuleCatalog::SECTORS)],
             'runSectors.*' => ['string', 'distinct', Rule::in(QaRuleCatalog::SECTORS)],
         ], [], [
@@ -328,8 +338,24 @@ class Dashboard extends Component
             'runSectors' => __('qa-sectors.title'),
             'runSectors.*' => __('qa-sectors.title'),
         ]);
-        $guidance = trim((string) ($validated['runGuidance'] ?? ''));
+        $testEmail = trim($testEmail);
+        Validator::make(
+            ['testEmail' => $testEmail, 'testPassword' => $testPassword],
+            ['testEmail' => ['nullable', 'required_with:testPassword', 'email:rfc', 'max:254'], 'testPassword' => ['nullable', 'required_with:testEmail', 'max:512']],
+            [],
+            ['testEmail' => __('qa-workflow.test_email'), 'testPassword' => __('qa-workflow.test_password')],
+        )->validate();
+        $credentials = $testEmail === '' ? null : ['email' => $testEmail, 'password' => $testPassword];
+        $guidance = $this->runGuidance = GuidedRunInput::guidance($validated['runGuidance'] ?? null, $credentials);
+        $allowWrites = $validated['allowTestWrites'];
+        if ($allowWrites && ($credentials === null || $guidance === '')) {
+            throw ValidationException::withMessages(['allowTestWrites' => __('qa-workflow.test_writes_need_account')]);
+        }
+        $depth = $validated['reviewDepth'];
         $sectors = QaSectors::selected($validated['runSectors']);
+        if ($credentials !== null && array_intersect(GuidedRunInput::BROWSER_SECTORS, $sectors) === []) {
+            throw ValidationException::withMessages(['testEmail' => __('qa-workflow.test_account_needs_browser')]);
+        }
         $project = $this->selectedProject();
         $mode = $validated['runMode'];
         $publicationMode = $mode === QaRun::CHECK_AND_FIX ? $validated['publicationMode'] : null;
@@ -340,8 +366,8 @@ class Dashboard extends Component
             return;
         }
 
-        $guide = $catalog->recommend($sectors, $guidance, 8);
-        $run = DB::transaction(function () use ($project, $guidance, $sectors, $guide, $mode, $publicationMode): QaRun {
+        $guide = $catalog->recommend($sectors, $guidance, $depth === 'extended' ? 24 : 8);
+        $run = DB::transaction(function () use ($project, $guidance, $sectors, $guide, $mode, $publicationMode, $credentials, $allowWrites, $depth): QaRun {
             $project = $this->projects()->whereKey($project->id)->lockForUpdate()->firstOrFail();
             if ($issue = $this->runConfigurationIssue($project, $sectors, $mode)) {
                 throw ValidationException::withMessages(['run' => $issue]);
@@ -361,6 +387,9 @@ class Dashboard extends Component
                 'qa_sectors' => $sectors,
                 'run_mode' => $mode,
                 'publication_mode' => $publicationMode,
+                'target_credentials' => $credentials,
+                'allow_test_writes' => $allowWrites,
+                'review_depth' => $depth,
                 'report' => ['rule_guide' => $guide],
             ]);
         });
@@ -368,7 +397,7 @@ class Dashboard extends Component
         $this->selectedRunId = $run->id;
         $this->panel = 'workspace';
         $this->runGuidance = '';
-        $this->reset(['findingSector', 'findingSeverity']);
+        $this->reset(['allowTestWrites', 'findingSector', 'findingSeverity']);
         ExecuteQaRun::dispatch($run->id);
         $this->notice = __('messages.run_queued');
         $this->resetValidation('run');
@@ -507,7 +536,7 @@ class Dashboard extends Component
                 throw ValidationException::withMessages(['run' => __('qa-workflow.publication_in_progress')]);
             }
             if (! in_array($run->status, self::TERMINAL_STATUSES, true)) {
-                $run->update(['status' => 'cancelled', 'finished_at' => now()]);
+                $run->update(['status' => 'cancelled', 'target_credentials' => null, 'finished_at' => now()]);
             }
         });
         $this->notice = __('messages.cancelled');

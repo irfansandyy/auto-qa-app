@@ -16,6 +16,24 @@ class QaDecisionSchemas
         ], ['tool']);
     }
 
+    public static function guidedPlan(): array
+    {
+        return self::object(['scenarios' => ['type' => 'array', 'items' => self::object([
+            'title' => ['type' => 'string'], 'expected' => ['type' => 'string'],
+            'sector' => ['type' => 'string', 'enum' => ['ui', 'ux', 'backend']],
+        ], ['title', 'expected', 'sector'])]], ['scenarios']);
+    }
+
+    public static function guidedAction(): array
+    {
+        return self::object([
+            'tool' => ['type' => 'string', 'enum' => ['click', 'fill', 'select', 'press', 'navigate', 'observe', 'remember', 'assert_result', 'assert_layout', 'finish_scenario', 'not_tested']],
+            'id' => ['type' => 'string'], 'other' => ['type' => 'string'], 'checkpoint' => ['type' => 'string'],
+            'check' => ['type' => 'string', 'enum' => ['visible', 'hidden', 'ordered', 'same_match', 'replaced']],
+            ...self::actionArguments(),
+        ], ['tool']);
+    }
+
     /** @return array<string, mixed> */
     public static function sourceSelection(): array
     {

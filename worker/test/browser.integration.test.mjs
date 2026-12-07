@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
@@ -33,6 +33,90 @@ const fixtureHtml = `<!doctype html>
     });
   </script>
 </body></html>`;
+
+test('guided Chromium signs in, checks the authenticated layout and excludes private evidence', { skip: !enabled, timeout: 60000 }, async () => {
+  const email = 'fixture-account@example.test';
+  const password = 'fixture-demo-password';
+  const evidenceDir = await mkdtemp(join(tmpdir(), 'autoqa-guided-browser-'));
+  let loginPosts = 0;
+  let completionPosts = 0;
+  const server = createServer(async (request, response) => {
+    if (request.method === 'POST' && request.url === '/login') {
+      loginPosts++;
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const submitted = new URLSearchParams(body);
+      if (submitted.get('email') !== email || submitted.get('password') !== password) {
+        response.writeHead(401).end('Test account rejected.');
+        return;
+      }
+      response.writeHead(302, { 'set-cookie': 'dashboard_test=yes; HttpOnly; Path=/; SameSite=Lax', location: '/dashboard' }).end();
+    } else if (request.method === 'POST' && request.url === '/complete') {
+      completionPosts++;
+      response.writeHead(303, { location: '/dashboard' }).end();
+    } else if (request.url === '/dashboard' && request.headers.cookie?.includes('dashboard_test=yes')) {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-autoqa-commit': sourceSha });
+      response.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>My Tasks</title>
+        <h1>My Tasks</h1><p>Welcome, ${email}</p><p>${password}</p>
+        <form method="post" action="/complete" style="min-width:550px"><button type="submit">Mark task complete</button></form>
+        <script>console.error('Fixture credential: ${password}');</script>`);
+    } else {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(`<!doctype html><title>Sign in</title><h1>Sign in</h1>
+        <form method="post" action="/login"><label>Email <input type="email" name="email"></label>
+        <label>Password <input type="password" name="password"></label><button type="submit">Sign in</button></form>`);
+    }
+  });
+  let manager;
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    manager = new BrowserManager({ chromium, policy: createTargetPolicy({ localTargets: new Set([origin]) }), evidenceDir });
+    for (const allowTestWrites of [false, true]) {
+      const opened = await manager.start({ url: origin, mode: 'local', profile: 'guided', allow_test_writes: allowTestWrites });
+      const id = opened.session_id;
+      const target = (state, label) => state.snapshot.elements.find((element) => [element.label, element.text].includes(label)).id;
+      const enteredEmail = await manager.act(id, { tool: 'fill', id: target(opened, 'Email'), value: email, sensitive: true });
+      const enteredCredentials = await manager.act(id, { tool: 'fill', id: target(enteredEmail, 'Password'), value: password, sensitive: true });
+      const signedIn = await manager.act(id, { tool: 'click', id: target(enteredCredentials, 'Sign in') });
+      assert.equal(signedIn.snapshot.url, origin + '/dashboard');
+      assert.equal(signedIn.snapshot.document_status, 200);
+      assert.equal(signedIn.snapshot.source_sha, sourceSha);
+      assert.match(signedIn.snapshot.text, /Welcome, \[redacted\]/);
+      assert.doesNotMatch(JSON.stringify(signedIn), new RegExp(`${email}|${password}`));
+      assert.deepEqual(signedIn.console_errors, []);
+      assert.deepEqual(signedIn.network_errors, []);
+      await assert.rejects(manager.act(id, { tool: 'navigate', url: origin + '/unobserved' }), /visible link or revisit/);
+      const reset = await manager.act(id, { tool: 'navigate', url: origin + '/' });
+      assert.equal(reset.snapshot.title, 'Sign in');
+      const revisited = await manager.act(id, { tool: 'navigate', url: origin + '/dashboard' });
+      assert.equal(revisited.snapshot.title, 'My Tasks');
+      const layout = await manager.act(id, { tool: 'assert_layout' });
+      assert.equal(layout.assertion.width, 375);
+      assert.equal(layout.assertion.passed, false);
+      assert.ok(layout.assertion.horizontal_overflow_px > 100);
+      await assert.rejects(manager.act(id, { tool: 'screenshot' }), /unavailable/);
+      const complete = { tool: 'click', id: target(layout, 'Mark task complete') };
+      if (allowTestWrites) {
+        await manager.act(id, complete);
+      } else {
+        await assert.rejects(manager.act(id, complete));
+        assert.equal(completionPosts, 0);
+      }
+      assert.deepEqual((await manager.close(id)).artifacts, []);
+    }
+    assert.equal(loginPosts, 2);
+    assert.equal(completionPosts, 1);
+    assert.deepEqual(await readdir(evidenceDir), []);
+  } finally {
+    await manager?.shutdown();
+    await new Promise((resolve) => server.close(resolve));
+    await rm(evidenceDir, { recursive: true, force: true });
+  }
+});
 
 test('real Chromium completes an owned form journey, records evidence, and observes an initial HTTP 500', {
   skip: !enabled,

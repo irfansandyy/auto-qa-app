@@ -21,6 +21,7 @@
                     <span>{{ __('ui.projects') }}</span>
                     <strong>{{ $project && ! $creatingProject ? $project->name : __('ui.new_project') }}</strong>
                 </span>
+                <x-icon name="expand-more" class="dropdown-indicator" />
             </summary>
             <div class="sidebar-menu-panel project-switcher-menu" id="projects-menu">
                 @if ($projects->isNotEmpty())
@@ -77,6 +78,7 @@
                 x-on:keydown.escape="if ($el.open) { $event.stopPropagation(); $el.open = false; $refs.accountTrigger.focus() }">
                 <summary x-ref="accountTrigger" aria-label="{{ __('ui.account_menu') }}" title="{{ __('ui.account_menu') }}" aria-controls="account-menu-panel">
                     <x-icon name="more-vert" />
+                    <x-icon name="expand-more" class="dropdown-indicator" />
                 </summary>
                 <div class="sidebar-menu-panel account-menu-panel" id="account-menu-panel">
                     <button class="sidebar-menu-item" type="button" wire:click="setPanel('settings')" x-on:click="$el.closest('details').open = false; $refs.accountTrigger.focus()" @if ($panel === 'settings') aria-current="page" @endif>
@@ -293,7 +295,7 @@
                                     <span wire:loading.remove wire:target="checkConnection">{{ __('ui.check_connection') }}</span>
                                     <span wire:loading wire:target="checkConnection">{{ __('ui.checking_access') }}</span>
                                 </button>
-                                <button class="button button-primary" type="button" wire:click="startRun" wire:loading.attr="disabled" wire:target="startRun" @disabled(! $canStartRun)>
+                                <button class="button button-primary" type="submit" form="qa-run-setup" wire:loading.attr="disabled" wire:target="startRun" @disabled(! $canStartRun)>
                                     <x-icon name="play" />
                                     <span wire:loading.remove wire:target="startRun">{{ __($runMode === 'check_and_fix' ? 'qa-workflow.start_fix' : 'qa-workflow.start_checks') }}</span>
                                     <span wire:loading wire:target="startRun">{{ __('ui.queueing') }}</span>
@@ -432,27 +434,16 @@
 
                                 @include('partials.run-source-reference')
 
-                                @if ($run->advanced && filled($run->guidance))
-                                    <section class="finding-section" aria-labelledby="run-guidance-heading">
-                                        <h3 id="run-guidance-heading">{{ __('ui.run_guidance') }}</h3>
-                                        <p class="review-guidance">{{ $run->guidance }}</p>
-                                    </section>
-                                @endif
-
-                                @if (is_string($run->report['summary'] ?? null))
-                                    <section class="finding-section" aria-labelledby="report-summary-heading">
-                                        <h3 id="report-summary-heading">{{ __('ui.report_summary') }}</h3>
-                                        <p>{{ $activityMessage($run->report['message'] ?? null, $run->report['summary'], ['status' => $run->report['failure']['document_status'] ?? '']) }}</p>
-                                        @if (is_string($run->report['coverage'] ?? null))
-                                            <p class="field-hint">{{ $run->advanced ? (isset($run->report['audit']['sectors']) ? __('qa-sectors.run_scope') : __('ui.advanced_coverage')) : ($run->automatic ? __('ui.automatic_coverage') : $run->report['coverage']) }}</p>
-                                        @endif
-                                        @if (is_int($revisited = $run->report['project_memory']['revisited_pages'] ?? null) && $revisited > 0)
-                                            <p class="field-hint">{{ trans_choice('run-results.revisited_pages', $revisited) }}</p>
-                                        @endif
-                                    </section>
-                                @endif
-
+                                @include('partials.run-report-summary')
+                                @include('partials.run-guided-scenarios')
                                 @include('partials.run-repair-summary')
+
+                                @if ($run->advanced && filled($safeGuidance = \App\Services\GuidedRunInput::guidance($run->guidance)))
+                                    <details class="result-details">
+                                        <summary>{{ __('ui.run_guidance') }}</summary>
+                                        <p class="review-guidance">{{ $safeGuidance }}</p>
+                                    </details>
+                                @endif
 
                                 @if (is_array($run->report['audit']['sectors'] ?? null))
                                     @include('partials.qa-sector-report', ['audit' => $run->report['audit']])
@@ -510,6 +501,9 @@
                                             <div>
                                                 <h3 id="browser-activity-heading">{{ __('ui.browser_activity') }}</h3>
                                                 <p class="browser-stage" role="status" aria-live="polite" aria-atomic="true">{{ __('ui.browser_stage.'.$browserStage, ['number' => $latestBrowserStep?->sequence]) }}</p>
+                                                @if (is_array($run->report['guided_scenarios'] ?? null))
+                                                    <p class="field-hint">{{ __($latestBrowserStep ? 'run-results.scenarios.public_screenshots' : 'run-results.scenarios.text_evidence') }}</p>
+                                                @endif
                                             </div>
                                             @if ($latestBrowserStep)
                                                 <a class="text-link browser-frame-link" href="{{ route('runs.evidence', [$run, $previewFor($latestBrowserStep)]) }}" target="_blank" rel="noopener noreferrer">

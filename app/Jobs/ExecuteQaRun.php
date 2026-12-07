@@ -35,6 +35,9 @@ class ExecuteQaRun implements ShouldQueue
     {
         DB::transaction(function (): void {
             $run = QaRun::query()->whereKey($this->runId)->lockForUpdate()->first();
+            if ($run?->getRawOriginal('target_credentials') !== null) {
+                $run->update(['target_credentials' => null]);
+            }
             if (in_array($run?->status, ['publication_queued', 'publishing'], true)) {
                 $run->update(['status' => $run->pr_url ? 'ready_for_review' : 'ready_to_publish', 'finished_at' => now(),
                     'report' => [...$run->report, 'publication_notice' => __('qa-workflow.publish_interrupted')]]);
