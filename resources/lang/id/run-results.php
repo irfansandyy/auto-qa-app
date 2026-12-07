@@ -15,6 +15,8 @@ return [
         'status' => ['passed' => 'Lulus', 'failed' => 'Gagal', 'not_tested' => 'Belum diuji'],
         'steps' => ':used dari :limit langkah terpandu digunakan.',
         'rules_considered' => ':count aturan referensi digunakan sebagai panduan.',
+        'source_files' => 'Kode sumber GitHub yang dibaca untuk peninjauan terpandu: :files',
+        'direct_checks' => 'Browser melanjutkan pemeriksaan langsung ketika model tidak dapat menyelesaikan rencana pengujian terpandu.',
         'budget_reached' => 'Pengujian mencapai batasnya. Skenario yang belum selesai ditandai Belum diuji.',
         'public_screenshots' => 'Tangkapan layar menampilkan sampel halaman publik. Langkah terpandu dicatat sebagai teks.',
         'text_evidence' => 'Langkah terpandu dicatat sebagai teks.',

@@ -278,7 +278,7 @@ function validateAndApply(array $payload, string $phase): void
     $tests = 0;
     foreach ($files as $path => $content) {
         if (! is_string($path) || ! safeRelativePath($path) || excludedSource($path)
-            || ! preg_match('~^(app|resources/views|routes|tests/Feature)/[A-Za-z0-9_./-]+\.php$~D', $path)
+            || ! preg_match('~^(?:(?:app|resources/views|routes|tests/Feature)/[A-Za-z0-9_./-]+\.php|public/[A-Za-z0-9_./-]+\.(?:js|css))$~D', $path)
             || ! is_string($content) || str_contains($content, "\0") || preg_match('//u', $content) !== 1) {
             throw new RuntimeException('The patch contains an unsupported file or content.');
         }

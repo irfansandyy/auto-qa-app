@@ -16,8 +16,8 @@ class PatchPolicy
         $hasApplicationChange = false;
         foreach ($files as $path => $content) {
             if (! is_string($path) || ! is_string($content)
-                || ! preg_match('~^(app|resources/views|routes|tests/Feature)/[A-Za-z0-9_./-]+\.(php|blade\.php)$~D', $path)
-                || str_contains($path, '..') || str_contains($path, '//') || str_contains($path, "\0")) {
+                || ! preg_match('~^(?:(?:app|resources/views|routes|tests/Feature)/[A-Za-z0-9_./-]+\.php|public/[A-Za-z0-9_./-]+\.(?:js|css))$~D', $path)
+                || str_starts_with($path, 'public/build/') || str_contains($path, '..') || str_contains($path, '//') || str_contains($path, "\0")) {
                 throw new InvalidArgumentException('The proposed patch contains a file outside the permitted repair scope.');
             }
             $bytes += strlen($content);

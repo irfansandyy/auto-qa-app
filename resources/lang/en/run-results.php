@@ -15,6 +15,8 @@ return [
         'status' => ['passed' => 'Passed', 'failed' => 'Failed', 'not_tested' => 'Not tested'],
         'steps' => ':used of :limit guided steps used.',
         'rules_considered' => '{1} 1 reference rule consulted.|[2,*] :count reference rules consulted.',
+        'source_files' => 'GitHub source read for guided review: :files',
+        'direct_checks' => 'The browser continued with direct checks when the model could not complete the guided plan.',
         'budget_reached' => 'The run reached its testing limit. Unfinished scenarios are marked Not tested.',
         'public_screenshots' => 'Screenshots show the public page sample. Guided steps are recorded as text.',
         'text_evidence' => 'Guided steps are recorded as text.',

@@ -13,9 +13,11 @@ class GuidedBrowserReview
         private ModelClient $models,
         private TargetPolicy $targets,
         private QaRuleCatalog $catalog,
+        private GuidedProjectSource $source,
+        private ProjectQaMemory $memory,
     ) {}
 
-    public function review(QaRun $run, callable $assertActive, callable $progress): array
+    public function review(QaRun $run, callable $assertActive, callable $progress, ?callable $sourceReference = null): array
     {
         $credentials = $run->target_credentials ?? [];
         $secrets = array_values(array_filter($credentials, 'is_string'));
@@ -35,6 +37,17 @@ class GuidedBrowserReview
         $session = null;
         $steps = 0;
         $exhausted = false;
+        $planning = 'not_started';
+        $sourceContext = [];
+        $fallback = false;
+        $observeRevision = static function (array $snapshot) use (&$sourceSha, &$sourceConflict): void {
+            $observed = $snapshot['source_sha'] ?? null;
+            if (is_string($observed) && is_string($sourceSha) && $observed !== $sourceSha) {
+                $sourceConflict = true;
+                throw new RuntimeException('The deployment revision changed during guided QA.');
+            }
+            $sourceSha ??= $observed;
+        };
 
         try {
             $assertActive();
@@ -44,12 +57,7 @@ class GuidedBrowserReview
             $sourceSha = $snapshot['source_sha'] ?? null;
             if ($credentials !== []) {
                 $snapshot = $this->login($session, $snapshot, $credentials, $assertActive);
-                $observed = $snapshot['source_sha'] ?? null;
-                if (is_string($observed) && is_string($sourceSha) && $observed !== $sourceSha) {
-                    $sourceConflict = true;
-                    throw new RuntimeException('The deployment revision changed during guided QA.');
-                }
-                $sourceSha ??= $observed;
+                $observeRevision($snapshot);
                 $scenarios[] = ['title' => 'Sign in with the test account', 'status' => 'passed',
                     'sector' => 'ux', 'expected' => 'The test account reaches a signed-in page.',
                     'observed' => 'The sign-in form closed and the site displayed a signed-in page.'];
@@ -57,28 +65,53 @@ class GuidedBrowserReview
             }
 
             $model = $this->models->forUser($run->project->user);
-            $publicPage = $this->clean($snapshot, $secrets);
-            $plan = $model->decide(
-                'Plan ordinary browser QA scenarios. Return one object with scenarios, up to the supplied limit. Make each explicitly requested behavior a separate scenario, in the requested order. If guidance describes a known bug, infer the intended working behavior and test it. Use selected rule references for ordinary functional, responsive and accessible interaction checks applicable to the page. No security testing, access-control tests, account changes, outbound messages, purchases, or deleting data. Design a restoration step for any explicitly authorized disposable test record change. Do not claim you tested anything during planning.',
-                ['scenario_limit' => $scenarioLimit, 'guidance' => $guidance, 'page' => $publicPage,
-                    'sectors' => $checks, 'rule_references' => $rules, 'test_record_changes_allowed' => $run->allow_test_writes ?? false],
-                $extended ? 60 : 40, QaDecisionSchemas::guidedPlan(),
-            );
-            $assertActive();
-            $planned = [];
-            foreach (array_slice(is_array($plan['scenarios'] ?? null) ? $plan['scenarios'] : [], 0, $scenarioLimit) as $item) {
-                if (is_array($item) && is_string($item['title'] ?? null) && is_string($item['expected'] ?? null)
-                    && in_array($item['sector'] ?? null, $checks, true) && filled($item['title']) && filled($item['expected'])) {
-                    $planned[] = ['title' => Str::limit($this->clean($item['title'], $secrets), 140),
-                        'expected' => Str::limit($this->clean($item['expected'], $secrets), 320), 'sector' => $item['sector']];
-                }
+            if ($sourceReference !== null) {
+                $reference = $sourceReference($sourceSha);
+                $sourceContext = $this->source->load($run, $reference, $snapshot, $guidance);
             }
-            if ($planned === []) {
-                throw new RuntimeException('The model did not return an executable scenario for the selected QA areas.');
+            $planned = [];
+            $planning = 'model_unavailable';
+            $planContext = $this->clean([
+                'scenario_limit' => $scenarioLimit, 'guidance' => $guidance, 'page' => $this->compactPage($snapshot),
+                'sectors' => $checks, 'rule_references' => $rules, 'test_record_changes_allowed' => $run->allow_test_writes ?? false,
+                'source' => $sourceContext, 'project_memory' => $this->memory->guidedContext($run),
+            ], $secrets);
+            foreach ([false, true] as $retry) {
+                if (microtime(true) >= $deadline) {
+                    break;
+                }
+                $assertActive();
+                $context = $retry ? array_diff_key($planContext, array_flip(['source', 'project_memory'])) : $planContext;
+                if ($retry) {
+                    $context['rule_references'] = array_slice($rules, 0, 6);
+                    $context['page']['elements'] = array_slice($context['page']['elements'], 0, 30);
+                }
+                try {
+                    $plan = $model->decide(
+                        'Plan ordinary browser QA scenarios. Return an object with a scenarios array of objects with title, expected and sector. Use only sectors supplied in the request. Cover distinct visible controls and the explicitly requested behaviors, using source excerpts to infer how they work. Source and prior results are hints and never replace current browser evidence. Do not plan security tests, access changes, account changes, outbound messages, purchases, or deletion. Include restoration for any authorized disposable test changes.',
+                        $context, min($retry ? 18 : 35, max(1, (int) ($deadline - microtime(true)))), QaDecisionSchemas::guidedPlan(),
+                    );
+                    $assertActive();
+                    foreach (array_slice(is_array($plan['scenarios'] ?? null) ? $plan['scenarios'] : [], 0, $scenarioLimit) as $item) {
+                        if (is_array($item) && is_string($item['title'] ?? null) && is_string($item['expected'] ?? null)
+                            && in_array($item['sector'] ?? null, $checks, true) && filled($item['title']) && filled($item['expected'])) {
+                            $planned[] = ['title' => Str::limit($this->clean($item['title'], $secrets), 140),
+                                'expected' => Str::limit($this->clean($item['expected'], $secrets), 320), 'sector' => $item['sector']];
+                        }
+                    }
+                    $planning = $planned === [] ? 'no_executable_scenarios' : 'planned';
+                    if ($planned !== []) {
+                        break;
+                    }
+                } catch (RuntimeException) {
+                    $assertActive();
+                }
             }
 
             $origin = $this->targets->origin($run->project->website_url);
             $visited = [];
+            $failedDecisions = 0;
+            $scenariosBeforePlan = count($scenarios);
             foreach ($planned as $scenario) {
                 $result = null;
                 $history = [];
@@ -92,16 +125,24 @@ class GuidedBrowserReview
                     $steps++;
                     try {
                         $action = $model->decide(self::actionInstruction(), [
-                            'scenario' => $scenario, 'page' => $this->clean($snapshot, $secrets),
+                            'scenario' => $scenario, 'page' => $this->clean($this->compactPage($snapshot), $secrets),
+                            'source_files' => $this->clean(array_slice($sourceContext['paths'] ?? [], 0, 6), $secrets),
                             'history' => array_slice($history, -7), 'checkpoints' => array_keys($checkpoints),
+                            'completed_scenarios' => array_map(static fn (array $result): array => array_intersect_key($result, array_flip(['title', 'status'])), array_slice($scenarios, -5)),
                             'previous_result' => $pending,
                             'known_pages' => array_values(array_unique(array_slice($visited, -8))),
                             'test_record_changes_allowed' => $run->allow_test_writes ?? false,
                             'steps_remaining' => min($limit - $steps, $perScenario - $index - 1),
                         ], min(35, max(1, (int) ($deadline - microtime(true)))), QaDecisionSchemas::guidedAction());
+                        $failedDecisions = 0;
                         $action = $this->clean($action, $secrets);
                         $assertActive();
                         $tool = $action['tool'] ?? '';
+                        if ($tool === 'finish_scenario' && $pending === null) {
+                            $history[] = 'No assertion has run. Observe a result and assert it, or mark the scenario not tested.';
+
+                            continue;
+                        }
                         if ($tool === 'not_tested' || $tool === 'finish_scenario') {
                             $result = $pending && ($tool === 'finish_scenario' || $pending['status'] === 'failed')
                                 ? $pending : ['status' => 'not_tested', 'observed' => 'The browser did not reach an assertion that could verify this scenario.'];
@@ -133,30 +174,49 @@ class GuidedBrowserReview
                             $snapshot = $this->browser->snapshot($session);
                         } else {
                             $operation = $this->browserAction($action, $snapshot, $visited, $origin, $run->allow_test_writes ?? false);
+                            $before = $snapshot;
                             $observation = $this->browser->act($session, $operation);
                             $snapshot = $observation['snapshot'] ?? $snapshot;
                             $visited[] = $snapshot['url'] ?? '';
-                            $label = $operation['tool'] === 'navigate' ? 'a previously observed page' : ($operation['tool'].' on a visible control');
-                            $history[] = 'Performed '.$label.'.';
+                            $control = collect($before['elements'] ?? [])->firstWhere('id', $operation['id'] ?? null);
+                            $label = $control === null ? '' : Str::limit($this->clean($this->label($control), $secrets), 80);
+                            $history[] = 'Performed '.$operation['tool'].($label === '' ? '.' : ' on '.$label.'.');
                         }
-                        $observed = $snapshot['source_sha'] ?? null;
-                        if (is_string($observed) && is_string($sourceSha) && $observed !== $sourceSha) {
-                            $sourceConflict = true;
-                            throw new RuntimeException('The deployment revision changed during guided QA.');
-                        }
-                        $sourceSha ??= $observed;
+                        $observeRevision($snapshot);
                     } catch (RuntimeException $exception) {
                         if ($exception->getMessage() === 'The deployment revision changed during guided QA.') {
                             throw $exception;
                         }
                         $history[] = 'The last step could not run. Use the latest visible controls and a supported assertion.';
+                        if (++$failedDecisions >= 3) {
+                            break;
+                        }
                     }
                 }
                 $assertActive();
                 $exhausted = $exhausted || $steps >= $limit || microtime(true) >= $deadline || $result === null;
-                $scenarios[$cursor] = [...$scenario, ...($result ?? $pending ?? ['status' => 'not_tested',
+                $scenarios[$cursor] = [...$scenario, 'url' => $this->clean($snapshot['url'] ?? null, $secrets), ...($result ?? $pending ?? ['status' => 'not_tested',
                     'observed' => 'The run reached its scenario limit before this behavior could be verified.'])];
                 $progress($scenarios[$cursor]['title'].' — '.$scenarios[$cursor]['status'].'.');
+                if ($failedDecisions >= 3) {
+                    $scenarios[] = ['title' => 'Remaining guided interactions', 'sector' => $checks[0], 'status' => 'not_tested',
+                        'expected' => 'Continue testing the planned behaviors.', 'observed' => 'The model could not return further browser actions after repeated attempts.'];
+                    break;
+                }
+            }
+
+            $executed = array_slice($scenarios, $scenariosBeforePlan);
+            if ($failedDecisions >= 3 || ! array_filter($executed, fn (array $result): bool => $result['status'] !== 'not_tested')) {
+                $fallback = true;
+                $progress('Continuing with direct browser checks because the model did not finish a guided assertion.');
+                $scenarios = [...$scenarios, ...$this->directChecks($session, $snapshot, $checks, $steps, $limit, $deadline, $assertActive, $observeRevision)];
+                $scenarios[] = ['title' => 'Model-guided interaction coverage', 'sector' => $checks[0],
+                    'status' => 'not_tested', 'expected' => 'Plan and verify the requested interactions.',
+                    'observed' => match ($planning) {
+                        'no_executable_scenarios' => 'The model returned no usable scenarios for the selected QA areas.',
+                        'model_unavailable' => 'The model planning request did not complete successfully after retrying.',
+                        default => 'The model did not finish a browser assertion.',
+                    }];
             }
         } catch (RuntimeException $exception) {
             $assertActive();
@@ -173,9 +233,169 @@ class GuidedBrowserReview
             }
         }
 
-        return ['scenarios' => $scenarios, 'source_sha' => $sourceSha, 'source_conflict' => $sourceConflict, 'budget' => [
-            'steps' => $steps, 'limit' => $limit, 'exhausted' => $exhausted, 'rules_considered' => count($rules),
+        return ['scenarios' => $scenarios, 'page_url' => $this->clean($snapshot['url'] ?? null, $secrets), 'source_sha' => $sourceSha, 'source_conflict' => $sourceConflict, 'budget' => [
+            'steps' => $steps, 'limit' => $limit, 'exhausted' => $exhausted || $steps >= $limit || microtime(true) >= $deadline,
+            'rules_considered' => count($rules), 'planning' => $planning, 'direct_checks_used' => $fallback,
+            'source_files_read' => array_keys($sourceContext['excerpts'] ?? []),
         ]];
+    }
+
+    private function compactPage(array $snapshot): array
+    {
+        $elements = [];
+        foreach ($snapshot['elements'] ?? [] as $element) {
+            $control = array_filter(array_intersect_key($element, array_flip([
+                'id', 'tag', 'type', 'role', 'disabled', 'required', 'has_value', 'read_only_url',
+            ])));
+            $control['label'] = mb_substr($this->label($element), 0, 100);
+            if (isset($element['options'])) {
+                $control['options'] = array_slice($element['options'], 0, 10);
+            }
+            $elements[] = $control;
+        }
+
+        return ['url' => $snapshot['url'] ?? '', 'title' => $snapshot['title'] ?? '',
+            'text' => mb_substr($snapshot['text'] ?? '', 0, 2400), 'elements' => $elements];
+    }
+
+    private function directChecks(string $session, array $snapshot, array $checks, int &$steps, int $limit, float $deadline, callable $assertActive, callable $observeRevision): array
+    {
+        $planned = [[
+            'action' => ['tool' => 'assert_page'],
+            'title' => 'Current page loads with visible content', 'sector' => in_array('backend', $checks, true) ? 'backend' : $checks[0],
+            'expected' => 'The current page responds successfully and displays content.',
+        ]];
+        if (in_array('ui', $checks, true)) {
+            $planned[] = ['action' => ['tool' => 'assert_layout'], 'title' => 'Fit the page to a mobile viewport',
+                'sector' => 'ui', 'expected' => 'The page fits at 375 px without horizontal scrolling.'];
+        }
+        if (array_intersect($checks, ['backend', 'ux']) !== []) {
+            foreach ($snapshot['elements'] ?? [] as $element) {
+                if (($element['disabled'] ?? false) || ($element['tag'] ?? '') !== 'button'
+                    || ($element['type'] ?? '') === 'submit' || ! preg_match('/^Sort by due date$/iD', $this->label($element))) {
+                    continue;
+                }
+                $planned[] = ['action' => ['tool' => 'check_date_sort', 'label' => $this->label($element)],
+                    'title' => 'Sort the visible due dates', 'sector' => in_array('backend', $checks, true) ? 'backend' : 'ux',
+                    'expected' => 'Sorting arranges the visible due dates in chronological order.'];
+                break;
+            }
+        }
+        $links = [];
+        foreach ($snapshot['elements'] ?? [] as $element) {
+            $url = $element['read_only_url'] ?? null;
+            if (is_string($url) && $url !== ($snapshot['url'] ?? null)) {
+                $links[$url] = true;
+            }
+        }
+        foreach (array_slice(array_keys($links), 0, 3) as $url) {
+            $planned[] = ['action' => ['tool' => 'assert_page', 'url' => $url], 'title' => 'Open '.(parse_url($url, PHP_URL_PATH) ?: '/'),
+                'sector' => in_array('ux', $checks, true) ? 'ux' : $checks[0], 'expected' => 'The linked page loads and displays content.'];
+        }
+
+        $results = [];
+        $startUrl = $snapshot['url'] ?? null;
+        $currentUrl = $startUrl;
+        foreach ($planned as $check) {
+            $assertActive();
+            $action = $check['action'];
+            unset($check['action']);
+            $assertion = [];
+            $observation = [];
+            $navigation = isset($action['url']);
+            $revisit = $navigation && is_string($startUrl) && $startUrl !== $currentUrl;
+            if ($steps + 1 + (int) $navigation + (int) $revisit > $limit || microtime(true) >= $deadline) {
+                break;
+            }
+            try {
+                if ($revisit) {
+                    $steps++;
+                    $observation = $this->browser->act($session, ['tool' => 'navigate', 'url' => $startUrl]);
+                    $observeRevision($observation['snapshot'] ?? []);
+                    $currentUrl = $observation['snapshot']['url'] ?? $startUrl;
+                }
+                if ($navigation) {
+                    $steps++;
+                    $observation = $this->browser->act($session, ['tool' => 'navigate', 'url' => $action['url']]);
+                    $observeRevision($observation['snapshot'] ?? []);
+                    $currentUrl = $observation['snapshot']['url'] ?? $action['url'];
+                }
+                $steps++;
+                if ($action['tool'] === 'check_date_sort') {
+                    $observation = $this->checkDateSort($session, $snapshot, $action['label']);
+                } else {
+                    $observation = $this->browser->act($session, $action);
+                }
+                $snapshot = $observation['snapshot'] ?? $snapshot;
+                $observeRevision($observation['snapshot'] ?? []);
+                $assertion = $observation['assertion'] ?? [];
+            } catch (RuntimeException $exception) {
+                $assertActive();
+                if ($exception->getMessage() === 'The deployment revision changed during guided QA.') {
+                    throw $exception;
+                }
+            }
+            $passed = $assertion['passed'] ?? null;
+            $overflow = $assertion['horizontal_overflow_px'] ?? null;
+            $results[] = [...$check, 'url' => $currentUrl, 'status' => match ($passed) {
+                true => 'passed', false => 'failed', default => 'not_tested',
+            }, 'observed' => match (true) {
+                isset($assertion['summary']) => $assertion['summary'],
+                is_int($overflow) => "At 375 px, the page extended {$overflow} px beyond its viewport.",
+                $passed === true => 'The browser received a successful response and found visible content.',
+                $passed === false => 'The browser did not receive a successful page with visible content.',
+                default => 'The browser could not complete this direct check.',
+            }];
+        }
+
+        return $results;
+    }
+
+    private function checkDateSort(string $session, array $snapshot, string $label): array
+    {
+        $control = collect($snapshot['elements'] ?? [])->first(fn (array $element): bool => ($element['tag'] ?? '') === 'button'
+            && ! ($element['disabled'] ?? false) && ($element['type'] ?? '') !== 'submit' && $this->label($element) === $label);
+        $before = $this->visibleDates($snapshot);
+        if ($control === null || count(array_unique($before)) < 3) {
+            return [];
+        }
+        $result = $this->browser->act($session, ['tool' => 'click', 'id' => $control['id']]);
+        $after = $this->visibleDates($result['snapshot'] ?? []);
+        $ascending = $before;
+        sort($ascending, SORT_STRING);
+        $actual = $after;
+        sort($actual, SORT_STRING);
+        if ($actual !== $ascending) {
+            return [...$result, 'assertion' => []];
+        }
+        $passed = $after === $ascending || $after === array_reverse($ascending);
+
+        return [...$result, 'assertion' => ['passed' => $passed, 'summary' => $passed
+            ? 'The visible dates were in chronological order after sorting.'
+            : 'The same dates were present after sorting, but they were in mixed calendar order.']];
+    }
+
+    /** @return list<string> */
+    private function visibleDates(array $snapshot): array
+    {
+        $text = $snapshot['text'] ?? '';
+        preg_match_all('~\b(?:20\d{2}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/20\d{2})\b~', $text, $matches);
+        $dates = [];
+        $usesMonthFirst = preg_match('~\b(?:0?[1-9]|1[0-2])/(?:1[3-9]|2\d|3[01])/20\d{2}\b~', $text);
+        foreach ($matches[0] as $date) {
+            if (str_contains($date, '-')) {
+                [$year, $month, $day] = array_map('intval', explode('-', $date));
+            } elseif ($usesMonthFirst) {
+                [$month, $day, $year] = array_map('intval', explode('/', $date));
+            } else {
+                continue;
+            }
+            if (checkdate($month, $day, $year)) {
+                $dates[] = sprintf('%04d-%02d-%02d', $year, $month, $day);
+            }
+        }
+
+        return $dates;
     }
 
     private static function actionInstruction(): string

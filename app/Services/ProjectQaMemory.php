@@ -79,6 +79,28 @@ class ProjectQaMemory
             'prior_response_codes' => array_values(array_unique($statuses)), 'related_source_files' => $sourcePaths];
     }
 
+    /** @return list<array{title: string, state: string, sector: string}> */
+    public function guidedContext(QaRun $run): array
+    {
+        $scenarios = [];
+        foreach ($this->previousRuns($run) as $previous) {
+            foreach (array_slice($previous->report['guided_scenarios'] ?? [], 0, 12) as $scenario) {
+                $title = $scenario['title'] ?? null;
+                $state = $scenario['status'] ?? null;
+                $sector = $scenario['sector'] ?? null;
+                if (! is_string($title) || $title === 'Sign in with the test account'
+                    || ! in_array($state, ['passed', 'failed', 'not_tested'], true)
+                    || ! in_array($sector, GuidedRunInput::BROWSER_SECTORS, true)) {
+                    continue;
+                }
+                $title = mb_substr(GuidedRunInput::guidance($title), 0, 140);
+                $scenarios[mb_strtolower($title)] ??= ['title' => $title, 'state' => $state, 'sector' => $sector];
+            }
+        }
+
+        return array_slice(array_values($scenarios), 0, 8);
+    }
+
     /** @return Collection<int, QaRun> */
     private function previousRuns(QaRun $run): Collection
     {

@@ -22,6 +22,15 @@ class PatchPolicyTest extends TestCase
         $this->assertSame(self::REGRESSION, $test);
     }
 
+    public function test_accepts_directly_served_first_party_assets_with_a_new_regression_test(): void
+    {
+        $asset = 'public/dashboard.js';
+
+        $test = (new PatchPolicy)->validate([$asset => 'repaired', self::REGRESSION => '<?php // new regression'], [$asset => 'original']);
+
+        $this->assertSame(self::REGRESSION, $test);
+    }
+
     #[DataProvider('unsafeRepairs')]
     public function test_rejects_repairs_outside_the_bounded_application_and_new_regression_scope(array $files, array $original): void
     {
@@ -42,6 +51,8 @@ class PatchPolicyTest extends TestCase
             'regression without an application change' => [[$test => 'regression'], $original],
             'path traversal' => [[$source => 'fixed', 'tests/Feature/../../secret.php' => 'regression'], $original],
             'config mutation' => [['config/app.php' => 'fixed', $test => 'regression'], $original],
+            'generated public asset' => [['public/build/app.js' => 'fixed', $test => 'regression'], ['public/build/app.js' => 'original']],
+            'public PHP endpoint' => [['public/index.php' => 'fixed', $test => 'regression'], ['public/index.php' => 'original']],
             'workflow mutation' => [['.github/workflows/ci.yml' => 'fixed', $test => 'regression'], $original],
             'existing test replacement' => [[$source => 'fixed', 'tests/Feature/ExistingTest.php' => 'regression'], $original],
             'multiple new tests' => [[$source => 'fixed', $test => 'first', 'tests/Feature/AnotherTest.php' => 'second'], $original],

@@ -27,6 +27,7 @@ class RepairSandbox
     /** @return array<string, mixed> */
     public function verify(QaRun $run, array $files, string $test, array $actions): array
     {
+        $guidedRegression = ($run->report['failure']['kind'] ?? null) === 'guided_behavior' && $actions === [];
         $result = ['passed' => false, ...array_fill_keys(self::GATES, false),
             'source_sha' => $run->base_sha, 'patch_sha256' => hash('sha256', json_encode($files)), 'checks' => []];
         $directory = null;
@@ -42,18 +43,20 @@ class RepairSandbox
             }
             $this->validatePatch($files, $test);
             $readOnly = $run->automatic === true;
-            $this->validatePlan($actions, 45, false, $readOnly);
-            $control = $run->report['control_actions'] ?? [];
-            $this->validatePlan($control, 25, ! $readOnly, $readOnly);
-            $preview = $this->previewOrigin();
+            $preview = $guidedRegression ? null : $this->previewOrigin();
             $source = $run->project->website_url;
-            foreach ([...$actions, ...$control] as $action) {
-                if (isset($action['url'])) {
-                    $this->previewUrl($action['url'], $source, $preview);
+            $control = $run->report['control_actions'] ?? [];
+            if (! $guidedRegression) {
+                $this->validatePlan($actions, 45, false, $readOnly);
+                $this->validatePlan($control, 25, ! $readOnly, $readOnly);
+                foreach ([...$actions, ...$control] as $action) {
+                    if (isset($action['url'])) {
+                        $this->previewUrl($action['url'], $source, $preview);
+                    }
                 }
-            }
-            if ($readOnly && end($actions)['url'] === end($control)['url']) {
-                throw new InvalidArgumentException('Automatic verification requires a different page for the independent control.');
+                if ($readOnly && end($actions)['url'] === end($control)['url']) {
+                    throw new InvalidArgumentException('Automatic verification requires a different page for the independent control.');
+                }
             }
 
             $lock = Cache::lock('autoqa-repair-sandbox', 3600);
@@ -100,6 +103,11 @@ class RepairSandbox
                 }
                 $this->removeContainer($name);
                 $containers = array_values(array_diff($containers, [$name]));
+            }
+
+            if ($guidedRegression) {
+                return [...$result, 'regression_passed' => true,
+                    'message' => 'The original regression failed and the patched regression and suites passed. Signed-in browser replay was not verified.'];
             }
 
             foreach (['original_replay' => $actions, 'control_replay' => $control] as $gate => $plan) {
@@ -328,8 +336,8 @@ class RepairSandbox
         $total = 0;
         $tests = 0;
         foreach ($files as $path => $content) {
-            if (! is_string($path) || ! preg_match('~^(app|resources/views|routes|tests/Feature)/[A-Za-z0-9_./-]+\.php$~D', $path)
-                || str_contains($path, '..') || str_contains($path, '//') || ! is_string($content)
+            if (! is_string($path) || ! preg_match('~^(?:(?:app|resources/views|routes|tests/Feature)/[A-Za-z0-9_./-]+\.php|public/[A-Za-z0-9_./-]+\.(?:js|css))$~D', $path)
+                || str_starts_with($path, 'public/build/') || str_contains($path, '..') || str_contains($path, '//') || ! is_string($content)
                 || str_contains($content, "\0") || preg_match('//u', $content) !== 1) {
                 throw new InvalidArgumentException('The isolated patch is outside the permitted text-file repair scope.');
             }

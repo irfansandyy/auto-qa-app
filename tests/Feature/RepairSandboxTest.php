@@ -71,6 +71,24 @@ class RepairSandboxTest extends TestCase
         Process::assertNothingRan();
     }
 
+    public function test_guided_repair_checks_the_regression_without_claiming_browser_publication_gates(): void
+    {
+        $this->fakeProcesses();
+        $run = $this->runModel();
+        $run->automatic = true;
+        $run->report = ['failure' => ['kind' => 'guided_behavior']];
+        $paths = [];
+        $browser = Mockery::mock(BrowserWorker::class);
+        $browser->shouldNotReceive('start');
+
+        $result = (new RepairSandbox($this->archiveClient($paths), $browser))->verify($run, $this->patchFiles(), $this->regressionPath(), []);
+
+        $this->assertTrue($result['regression_passed'], $result['message']);
+        $this->assertFalse($result['passed']);
+        $this->assertFalse($result['original_replay']);
+        $this->assertSame(['baseline_suite', 'baseline_regression_assertion', 'patched_regression', 'patched_suite'], array_keys($result['checks']));
+    }
+
     public function test_automatic_verification_checks_the_original_page_and_healthy_control_in_read_only_sessions(): void
     {
         $this->fakeProcesses();

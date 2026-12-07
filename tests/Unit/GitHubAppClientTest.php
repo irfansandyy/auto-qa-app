@@ -342,17 +342,25 @@ class GitHubAppClientTest extends TestCase
         Http::assertSent(fn (Request $request) => $request->method() === 'POST' && str_ends_with($request->url(), '/pulls') && $request['draft'] === true);
     }
 
-    public function test_repository_tree_excludes_secrets_and_symlinks(): void
+    public function test_repository_tree_includes_directly_served_assets_and_excludes_secrets_and_symlinks(): void
     {
         $this->fakeApi(['GET /repos/student/demo/git/trees/'.self::BASE => ['truncated' => false, 'tree' => [
             ['path' => 'app/Foo.php', 'type' => 'blob', 'mode' => '100644', 'size' => 20],
+            ['path' => 'public/dashboard.js', 'type' => 'blob', 'mode' => '100644', 'size' => 90],
+            ['path' => 'public/dashboard.css', 'type' => 'blob', 'mode' => '100644', 'size' => 40],
+            ['path' => 'public/build/app.js', 'type' => 'blob', 'mode' => '100644', 'size' => 40],
+            ['path' => 'public/index.php', 'type' => 'blob', 'mode' => '100644', 'size' => 40],
             ['path' => '.env', 'type' => 'blob', 'mode' => '100644', 'size' => 20],
             ['path' => 'app/key.pem', 'type' => 'blob', 'mode' => '100644', 'size' => 20],
             ['path' => 'app/link', 'type' => 'blob', 'mode' => '120000', 'size' => 20],
             ['path' => 'vendor/library/Foo.php', 'type' => 'blob', 'mode' => '100644', 'size' => 20],
         ]]]);
 
-        $this->assertSame([['path' => 'app/Foo.php', 'size' => 20]], (new GitHubAppClient)->repositoryTree(self::REPOSITORY, self::BASE));
+        $this->assertSame([
+            ['path' => 'app/Foo.php', 'size' => 20],
+            ['path' => 'public/dashboard.js', 'size' => 90],
+            ['path' => 'public/dashboard.css', 'size' => 40],
+        ], (new GitHubAppClient)->repositoryTree(self::REPOSITORY, self::BASE));
     }
 
     public function test_a_truncated_repository_tree_is_explicitly_rejected(): void

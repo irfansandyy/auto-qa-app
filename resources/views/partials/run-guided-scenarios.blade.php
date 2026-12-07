@@ -7,6 +7,7 @@
     $usedSteps = $guidedBudget['steps'] ?? null;
     $stepLimit = $guidedBudget['limit'] ?? null;
     $rulesConsidered = $guidedBudget['rules_considered'] ?? null;
+    $sourceFiles = array_slice(array_filter($guidedBudget['source_files_read'] ?? [], 'is_string'), 0, 5);
 @endphp
 
 @if (is_array($run->report['guided_scenarios'] ?? null) || filled($guidedBudget))
@@ -45,6 +46,12 @@
         @endif
         @if (is_int($rulesConsidered) && $rulesConsidered > 0)
             <p class="field-hint">{{ trans_choice('run-results.scenarios.rules_considered', $rulesConsidered) }}</p>
+        @endif
+        @if ($sourceFiles !== [])
+            <p class="field-hint">{{ __('run-results.scenarios.source_files', ['files' => implode(', ', $sourceFiles)]) }}</p>
+        @endif
+        @if (($guidedBudget['direct_checks_used'] ?? false) === true)
+            <p class="field-hint">{{ __('run-results.scenarios.direct_checks') }}</p>
         @endif
         @if (($guidedBudget['exhausted'] ?? false) === true)
             <p>{{ __('run-results.scenarios.budget_reached') }}</p>

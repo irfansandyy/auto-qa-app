@@ -113,6 +113,57 @@ class GuidedBrowserReviewTest extends TestCase
         $this->assertFalse($result['budget']['exhausted']);
     }
 
+    public function test_model_planning_failure_falls_back_to_real_browser_checks_with_bounded_source_and_memory(): void
+    {
+        $project = Project::factory()->publishing()->create(['website_url' => 'https://demo.example.test/dashboard']);
+        $sha = $project->deployed_sha;
+        config(['repository-access.grants' => [$project->user_id => ['example/laravel-demo']]]);
+        QaRun::factory()->for($project)->create(['automatic' => true, 'finished_at' => now(),
+            'report' => ['guided_scenarios' => [['title' => 'Previous layout check', 'sector' => 'ui',
+                'status' => 'failed', 'observed' => str_repeat('history', 1000)]]]]);
+        $run = QaRun::factory()->for($project)->create(['qa_sectors' => ['ui', 'backend'], 'review_depth' => 'extended']);
+        $path = 'public/dashboard.js';
+        $github = $this->mock(GitHubAppClient::class);
+        $github->shouldReceive('repositoryTree')->once()->with($project->repository_url, $sha)
+            ->andReturn([['path' => '.env', 'size' => 40], ['path' => $path, 'size' => 4000]]);
+        $github->shouldReceive('readFiles')->once()->with($project->repository_url, $sha, [$path])
+            ->andReturn([$path => str_repeat('sample source', 310)]);
+        $page = ['url' => $project->website_url, 'title' => 'Dashboard', 'source_sha' => $sha,
+            'text' => '12/9/2026 12/10/2026 12/2/2026 12/21/2026 1/4/2027',
+            'elements' => [['id' => 'sort', 'tag' => 'button', 'type' => 'button', 'label' => 'Sort by due date']]];
+        $browser = $this->mock(BrowserWorker::class);
+        $browser->shouldReceive('startGuided')->once()->andReturn(['session_id' => 'fallback', 'snapshot' => $page]);
+        $browser->shouldReceive('act')->once()->ordered()->with('fallback', ['tool' => 'assert_page'])
+            ->andReturn(['snapshot' => $page, 'assertion' => ['passed' => true]]);
+        $browser->shouldReceive('act')->once()->ordered()->with('fallback', ['tool' => 'assert_layout'])
+            ->andReturn(['snapshot' => $page, 'assertion' => ['passed' => false, 'width' => 375, 'horizontal_overflow_px' => 500]]);
+        $browser->shouldReceive('act')->once()->ordered()->with('fallback', ['tool' => 'click', 'id' => 'sort'])
+            ->andReturn(['snapshot' => [...$page, 'text' => '1/4/2027 12/10/2026 12/2/2026 12/21/2026 12/9/2026']]);
+        $browser->shouldReceive('close')->once()->with('fallback')->andReturn([]);
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('forUser')->once()->andReturnSelf();
+        $model->shouldReceive('decide')->once()->ordered()->andReturnUsing(function (string $instruction, array $context) use ($path): array {
+            $this->assertSame([$path], $context['source']['paths']);
+            $this->assertSame(1800, strlen($context['source']['excerpts'][$path]));
+            $this->assertSame([['title' => 'Previous layout check', 'state' => 'failed', 'sector' => 'ui']], $context['project_memory']);
+
+            return ['scenarios' => []];
+        });
+        $model->shouldReceive('decide')->once()->ordered()->andReturnUsing(function (string $instruction, array $context): array {
+            $this->assertArrayNotHasKey('source', $context);
+
+            return ['scenarios' => []];
+        });
+
+        $result = app(GuidedBrowserReview::class)->review($run, fn () => null, fn () => null,
+            fn (?string $observed): array => ['sha' => $observed, 'origin' => 'observed']);
+
+        $this->assertSame(['passed', 'failed', 'failed', 'not_tested'], array_column($result['scenarios'], 'status'));
+        $this->assertSame(3, $result['budget']['steps']);
+        $this->assertSame('no_executable_scenarios', $result['budget']['planning']);
+        $this->assertSame([$path], $result['budget']['source_files_read']);
+    }
+
     public function test_check_and_fix_prepares_a_reviewable_source_proposal_for_a_reproduced_guided_failure(): void
     {
         config(['autoqa.local_targets' => ['http://127.0.0.1:8080']]);
@@ -155,7 +206,10 @@ class GuidedBrowserReviewTest extends TestCase
         $github->shouldReceive('readFiles')->once()->with($project->repository_url, $sha, [$sourcePath])->andReturn([$sourcePath => $source]);
         $github->shouldNotReceive('commitRepair');
         $github->shouldNotReceive('createDraftPullRequest');
-        $this->mock(RepairSandbox::class)->shouldNotReceive('verify');
+        $sandbox = $this->mock(RepairSandbox::class);
+        $sandbox->shouldReceive('ready')->once()->andReturn(true);
+        $sandbox->shouldReceive('verify')->once()->withArgs(fn (QaRun $verified, array $files, string $test, array $actions): bool => $verified->is($run) && $files === $patch && $test === $testPath && $actions === [])
+            ->andReturn(['regression_passed' => true, 'passed' => false]);
         $model = $this->mock(ModelClient::class);
         $model->shouldReceive('forUser')->once()->andReturnSelf();
         $model->shouldReceive('ready')->once()->andReturn(true);
@@ -172,7 +226,7 @@ class GuidedBrowserReviewTest extends TestCase
 
         $run->refresh();
         $this->assertSame('suggestion_ready', $run->status, $run->error ?? '');
-        $this->assertSame('guided_proposal', $run->report['repair_outcome']['code']);
+        $this->assertSame('guided_regression_passed', $run->report['repair_outcome']['code']);
         $this->assertSame($patch, $run->patch_files);
         $this->assertSame($scenario['title'], $run->findings()->sole()->title);
         $this->assertNull($run->target_credentials);

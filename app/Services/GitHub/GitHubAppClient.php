@@ -1677,8 +1677,8 @@ class GitHubAppClient
         $bytes = 0;
         foreach ($files as $path => $content) {
             if (! is_string($path) || ! $this->safePath($path)
-                || ! preg_match('~^(app|resources|routes|tests)/~', $path)) {
-                throw new InvalidArgumentException('Repair files must use safe paths inside app, resources, routes, or tests; workflows and secrets are excluded.');
+                || (! preg_match('~^(app|resources|routes|tests)/~', $path) && ! $this->directlyServedAsset($path))) {
+                throw new InvalidArgumentException('Repair files must use safe application, test, or directly served asset paths.');
             }
             if (! is_string($content) || str_contains($content, "\0") || preg_match('//u', $content) !== 1) {
                 throw new InvalidArgumentException('Repair files must contain UTF-8 text.');
@@ -1714,7 +1714,14 @@ class GitHubAppClient
     private function sourceCandidate(string $path): bool
     {
         return preg_match('~^(app|resources|routes|tests|config)/~', $path) === 1
+            || $this->directlyServedAsset($path)
             || in_array($path, ['composer.json', 'composer.lock', 'package.json', 'phpunit.xml', 'phpunit.xml.dist'], true);
+    }
+
+    private function directlyServedAsset(string $path): bool
+    {
+        return str_starts_with($path, 'public/') && ! str_starts_with($path, 'public/build/')
+            && in_array(pathinfo($path, PATHINFO_EXTENSION), ['js', 'css'], true);
     }
 
     private function assertRepairBranch(string $branch): void

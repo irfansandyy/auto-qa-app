@@ -205,10 +205,18 @@ class QaAgent
         [$journey, $artifacts] = $needsBrowser ? $this->runBrowserReview($run) : [null, []];
         $sourceSha = $journey['snapshot']['source_sha'] ?? null;
         $guided = null;
+        $planningReference = null;
         if ($needsBrowser && $run->review_depth !== null && array_intersect($sectors, GuidedRunInput::BROWSER_SECTORS) !== []
             && (filled(GuidedRunInput::guidance($run->guidance)) || $run->target_credentials !== null || $run->review_depth === 'extended')) {
             $guided = app(GuidedBrowserReview::class)->review($run, fn () => $this->assertActive($run),
-                fn (string $summary) => $this->step($run, 'action', $summary));
+                fn (string $summary) => $this->step($run, 'action', $summary),
+                function (?string $guidedSha) use ($run, $sourceSha, &$planningReference): array {
+                    if ($sourceSha && $guidedSha && $sourceSha !== $guidedSha) {
+                        return [];
+                    }
+
+                    return $planningReference = $this->resolveSourceReference($run, $guidedSha ?? $sourceSha) ?? [];
+                });
             $this->updateActive($run, ['target_credentials' => null]);
             if (($guided['source_conflict'] ?? false) || (! empty($guided['source_sha']) && $sourceSha && $sourceSha !== $guided['source_sha'])) {
                 $sourceSha = 'changed-during-review';
@@ -222,7 +230,8 @@ class QaAgent
                     ]]);
             }
         }
-        $reference = $this->resolveSourceReference($run, $sourceSha);
+        $reference = $planningReference && (! $sourceSha || ($planningReference['sha'] ?? null) === $sourceSha)
+            ? $planningReference : $this->resolveSourceReference($run, $sourceSha);
         $repository = $this->reviewRepository($run, $reference, $sectors);
         $sourceReport = $reference === null ? [] : ['source_reference' => $reference];
         if ($guided !== null) {
@@ -296,7 +305,7 @@ class QaAgent
         $failure = $failed[0];
         $this->updateActive($run, ['report' => [...$report, 'failure' => ['kind' => 'guided_behavior',
             'title' => $failure['title'], 'expected' => $failure['expected'], 'observed' => $failure['observed'],
-            'sector' => $failure['sector'], 'related_failures' => array_slice($failed, 1, 3),
+            'sector' => $failure['sector'], 'url' => $failure['url'] ?? ($guided['page_url'] ?? null), 'related_failures' => array_slice($failed, 1, 3),
         ]]]);
         try {
             $this->repair($run, [], $journey['snapshot'] ?? [], [], []);
@@ -741,7 +750,13 @@ class QaAgent
         $fileLimit = $guidedFailure ? 24000 : 6000;
         $candidates = array_values(array_filter($tree, fn ($file) => ($file['size'] ?? PHP_INT_MAX) <= $fileLimit));
         if ($guidedFailure) {
-            usort($candidates, fn (array $left, array $right): int => (int) $this->guidedRepairSource($right['path']) <=> (int) $this->guidedRepairSource($left['path']));
+            $failure = $run->report['failure'];
+            $repairable = array_filter($candidates, static fn (array $file): bool => ! preg_match('~^resources/(?:css|js)/~', $file['path']));
+            $ranked = GuidedProjectSource::rank($repairable, implode(' ', array_filter([
+                $failure['url'] ?? null, $failure['title'], $failure['expected'], $failure['observed'], $run->guidance,
+            ])));
+            $byPath = array_column($candidates, null, 'path');
+            $candidates = array_map(static fn (string $path): array => $byPath[$path], $ranked);
         }
         $memory = app(ProjectQaMemory::class)->diagnosisContext($run, array_column($candidates, 'path'));
         $relatedFiles = $memory['related_source_files'] ?? [];
@@ -749,13 +764,25 @@ class QaAgent
             $candidatesByPath = array_column($candidates, null, 'path');
             $candidates = array_values(array_intersect_key($candidatesByPath, array_flip($relatedFiles)) + $candidatesByPath);
         }
-        $selection = $this->model->decide('Choose up to four existing source files relevant to the failed journey from this repository tree. Return {files:[path,...]}. Do not invent file names. Project memory is a prioritization hint and must be confirmed against current evidence.',
-            ['goal' => $run->goal, 'failure' => $run->report['failure'], 'tree' => array_slice($candidates, 0, 150),
-                ...($memory === [] ? [] : ['project_memory' => $memory])], null, QaDecisionSchemas::sourceSelection());
-        if (! is_array($selection['files'] ?? null)) {
-            throw new RuntimeException('The model did not select valid source files.');
+        $candidatePaths = array_column($candidates, 'path');
+        try {
+            $selection = $this->model->decide('Choose up to four existing source files relevant to the failed journey from this repository tree. Return {files:[path,...]}. Do not invent file names. Project memory is a prioritization hint and must be confirmed against current evidence.',
+                ['goal' => $run->goal, 'failure' => $run->report['failure'], 'tree' => array_slice($candidates, 0, $guidedFailure ? 45 : 150),
+                    ...($memory === [] ? [] : ['project_memory' => $memory])], null, QaDecisionSchemas::sourceSelection());
+            if (! is_array($selection['files'] ?? null)) {
+                throw new RuntimeException('The model did not select valid source files.');
+            }
+            $paths = array_slice(array_values(array_intersect(array_filter($selection['files'], 'is_string'), $candidatePaths)), 0, 4);
+        } catch (RuntimeException $exception) {
+            if (! $guidedFailure) {
+                throw $exception;
+            }
+            $this->assertActive($run);
+            $paths = [];
         }
-        $paths = array_slice(array_values(array_intersect(array_filter($selection['files'], 'is_string'), array_column($candidates, 'path'))), 0, 4);
+        if ($guidedFailure && $paths === []) {
+            $paths = array_slice($candidatePaths, 0, 3);
+        }
         if (! $paths) {
             throw new RuntimeException('The agent could not identify relevant source files. The finding is preserved for review.');
         }
@@ -766,7 +793,7 @@ class QaAgent
         $context = $source;
         $patchInstruction = 'Diagnose the observed failure using the expected behavior and source. Return {diagnosis:string,patch_files:{path:complete_new_file_text},regression_test:string}. patch_files must include the complete contents of the changed application file or files AND the complete contents of one new tests/Feature/*Test.php regression test. regression_test is the relative path to that new test, never its source text. Change at most four small app/resources/views/routes files and add only that new test. Write a PHPUnit class extending Tests\\TestCase with test_ methods, following the target source and existing validation. Keep default Laravel exception handling so the baseline failure is an assertion about expected behavior, not an uncaught setup or runtime error. Keep expected behavior and existing tests unchanged. If uncertain return {diagnosis:string,patch_files:{},regression_test:""}.';
         if ($guidedFailure) {
-            $patchInstruction .= ' Reproduce the observed functional symptoms using a synthetic test account and disposable local fixtures in the regression test. The expected behavior is supplied with each observed failure. Keep the patch narrowly focused on demonstrated behavior. Never add credentials, alter security controls, change existing tests, or assume a successful browser replay.';
+            $patchInstruction .= ' Reproduce the observed functional symptoms using a synthetic test account and disposable local fixtures in the regression test. The expected behavior is supplied with each observed failure. Existing first-party JavaScript and CSS may be changed for functional or layout failures when directly served. Make the regression test measure the reported behavior; textual source matching alone is insufficient. Keep the patch narrowly focused on demonstrated behavior. Never add credentials, alter security controls, change existing tests, or assume a successful browser replay.';
             $this->step($run, 'diagnosis', 'Preparing a change for the reproduced guided scenario.', ['message' => 'patch_preparation']);
         } elseif ($run->automatic) {
             $patchInstruction .= ' The automatic check observed a normal GET request. Reproduce the exact observed page path in the regression, including navigation through a failing link if relevant. Do not submit forms, invent input cases, or change behavior the check did not observe.';
@@ -811,8 +838,7 @@ class QaAgent
         ])]);
         $this->step($run, 'diagnosis', $patch['diagnosis'] ?? 'A proposed patch and regression test are ready.', ['files' => array_keys($files)]);
         if ($guidedFailure) {
-            $this->finish($run, 'suggestion_ready', [...$run->report, 'repair_outcome' => ['code' => 'guided_proposal',
-                'detail' => 'A source proposal is available in Changes. The signed-in scenario is not supported by the publication replay, so this proposal requires review.']]);
+            $this->finishGuidedRepair($run, $files, $test, $origin);
 
             return;
         }
@@ -886,10 +912,28 @@ class QaAgent
         }
     }
 
-    private function guidedRepairSource(string $path): bool
+    private function finishGuidedRepair(QaRun $run, array $files, string $test, ?string $origin): void
     {
-        return str_ends_with($path, '.php') && (str_starts_with($path, 'resources/views/') || str_starts_with($path, 'routes/')
-            || str_starts_with($path, 'app/Livewire/') || str_starts_with($path, 'app/Http/Controllers/'));
+        if ($origin === 'github_latest' || ! $this->sandbox->ready()) {
+            $this->finish($run, 'suggestion_ready', [...$run->report, 'repair_outcome' => ['code' => 'guided_proposal',
+                'detail' => $origin === 'github_latest'
+                    ? 'The proposal is available in Changes. Match the deployed commit to enable isolated verification.'
+                    : 'The proposal is available in Changes. Configure the isolated runner to verify the regression.']]);
+
+            return;
+        }
+
+        $this->assertActive($run);
+        $this->updateActive($run, ['status' => 'repairing']);
+        $this->step($run, 'diagnosis', 'Comparing the guided regression against the original and patched source.');
+        $verification = $this->sandbox->verify($run, $files, $test, []);
+        $this->updateActive($run, ['verification' => $verification]);
+        $regressionPassed = ($verification['regression_passed'] ?? false) === true;
+        $this->finish($run, $regressionPassed ? 'suggestion_ready' : 'verification_failed', [...$run->report,
+            'repair_outcome' => ['code' => $regressionPassed ? 'guided_regression_passed' : 'guided_regression_failed',
+                'detail' => $regressionPassed
+                    ? 'The isolated regression reproduced the failure on the original source and passed with the fix. The signed-in browser replay still requires review.'
+                    : 'The isolated regression could not establish the fix. See verification details.']]);
     }
 
     private function verifiedPatch(QaRun $run, string $sha): bool
