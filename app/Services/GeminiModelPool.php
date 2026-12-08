@@ -44,11 +44,12 @@ class GeminiModelPool
     }
 
     /** @param array<string, mixed> $payload */
-    public function generate(array $payload, int $timeout): ?Response
+    public function generate(array $payload, int $timeout, callable $inspect): ?array
     {
         $deadline = hrtime(true) + $timeout * 1_000_000_000;
         $keys = $this->keys();
-        foreach ($this->models() as $model) {
+        $models = $this->models();
+        foreach ($models as $position => $model) {
             if (($this->modelRetryAt[$model] ?? 0) > now()->timestamp) {
                 continue;
             }
@@ -56,19 +57,35 @@ class GeminiModelPool
                 if (isset($this->invalidKeys[$index]) || ($this->retryAt[$index][$model] ?? 0) > now()->timestamp) {
                     continue;
                 }
-                try {
-                    $request = $this->request($key, $this->remainingTimeout($deadline));
-                    $response = $this->generateModel($request, $model, $payload, $deadline, retryOverload: true);
-                } catch (ConnectionException) {
+                if (hrtime(true) >= $deadline) {
                     return null;
                 }
+                $attemptDeadline = $position < count($models) - 1
+                    ? min($deadline, hrtime(true) + max(5, min(45, intdiv($timeout, 2))) * 1_000_000_000)
+                    : $deadline;
+                $started = hrtime(true);
+                $retriedConfiguration = false;
+                try {
+                    $request = $this->request($key, $this->remainingTimeout($attemptDeadline));
+                    $response = $this->generateModel($request, $model, $payload, $attemptDeadline, retryOverload: true,
+                        onRetry: function (Response $retried, int $attemptStarted) use ($inspect, $model, $index, &$retriedConfiguration): void {
+                            $retriedConfiguration = $retriedConfiguration || self::configurationIssue($retried) !== null;
+                            $inspect($model, $index + 1, $attemptStarted, $retried, null);
+                        });
+                } catch (ConnectionException $exception) {
+                    $inspect($model, $index + 1, $started, null, $exception);
+                    $this->modelRetryAt[$model] = now()->timestamp + 15;
+
+                    break;
+                }
+                $result = $inspect($model, $index + 1, $started, $response, null);
 
                 if ($response->status() === 429 || $response->json('error.status') === 'RESOURCE_EXHAUSTED') {
                     $this->retryAt[$index][$model] = now()->timestamp + $this->retryDelay($response);
 
                     continue;
                 }
-                if ($response->status() === 503) {
+                if ($response->status() === 408 || $response->serverError()) {
                     $this->modelRetryAt[$model] = now()->timestamp + $this->retryDelay($response);
 
                     break;
@@ -83,8 +100,20 @@ class GeminiModelPool
 
                     continue;
                 }
+                if ($retriedConfiguration && self::configurationIssue($response) !== null) {
+                    break;
+                }
+                if (! $response->successful()) {
+                    throw new RuntimeException('Model request failed. Check the configured model name and JSON output support.', $response->status());
+                }
 
-                return $response;
+                if ($result === null) {
+                    $this->modelRetryAt[$model] = now()->timestamp + 15;
+
+                    break;
+                }
+
+                return $result;
             }
         }
 
@@ -97,33 +126,34 @@ class GeminiModelPool
     }
 
     /** @param array<string, mixed> $payload */
-    public function generateModel(#[\SensitiveParameter] PendingRequest $request, string $model, array $payload, int $deadline, bool $retryOverload = false): Response
+    public function generateModel(#[\SensitiveParameter] PendingRequest $request, string $model, array $payload, int $deadline, bool $retryOverload = false, ?\Closure $onRetry = null): Response
     {
         $url = self::BASE_URL.'/models/'.rawurlencode($model).':generateContent';
         $payload = $this->withModelThinking($model, $payload);
-        $send = function () use ($request, $url, $deadline, &$payload): Response {
+        $changed = [];
+        while (true) {
+            $started = hrtime(true);
             $response = $request->timeout($this->remainingTimeout($deadline))->post($url, $payload);
-            if (($payload['generationConfig']['thinkingConfig']['thinkingLevel'] ?? null) === 'xhigh' && $this->rejectsThinkingLevel($response)) {
-                $payload['generationConfig']['thinkingConfig']['thinkingLevel'] = 'high';
+            $issue = self::configurationIssue($response);
+            if ($issue !== null && ! isset($changed[$issue]) && $this->adjustConfiguration($payload, $issue)) {
+                $changed[$issue] = true;
+                $onRetry?->__invoke($response, $started);
 
-                return $request->timeout($this->remainingTimeout($deadline))->post($url, $payload);
+                continue;
+            }
+            if ($retryOverload && $response->status() === 503) {
+                $delay = $this->retryDelay($response, 1);
+                if ($delay <= self::MAX_OVERLOAD_RETRY_DELAY && $this->remainingTimeout($deadline) > $delay) {
+                    $retryOverload = false;
+                    $onRetry?->__invoke($response, $started);
+                    Sleep::for($delay)->seconds();
+
+                    continue;
+                }
             }
 
             return $response;
-        };
-
-        $response = $send();
-        if (! $retryOverload || $response->status() !== 503) {
-            return $response;
         }
-
-        $delay = $this->retryDelay($response, 1);
-        if ($delay > self::MAX_OVERLOAD_RETRY_DELAY || $this->remainingTimeout($deadline) <= $delay) {
-            return $response;
-        }
-        Sleep::for($delay)->seconds();
-
-        return $send();
     }
 
     /** @param array<string, mixed> $payload */
@@ -138,6 +168,10 @@ class GeminiModelPool
             default => [null, null],
         };
         if ($thinking !== null) {
+            $schema = $payload['generationConfig']['responseJsonSchema'] ?? null;
+            if (in_array($schema, [QaDecisionSchemas::guidedPlan(), QaDecisionSchemas::guidedAction(), QaDecisionSchemas::sourceSelection()], true)) {
+                $thinking = isset($thinking['thinkingLevel']) ? ['thinkingLevel' => 'low'] : ['thinkingBudget' => 1024];
+            }
             $payload['generationConfig']['thinkingConfig'] = $thinking;
             $payload['generationConfig']['maxOutputTokens'] = $outputTokens;
         }
@@ -145,23 +179,56 @@ class GeminiModelPool
         return $payload;
     }
 
-    private function rejectsThinkingLevel(Response $response): bool
+    public static function configurationIssue(Response $response): ?string
     {
         if ($response->status() !== 400) {
-            return false;
+            return null;
         }
-        $message = $response->json('error.message');
+        $message = $response->json('error.message', '');
+        $message = is_string($message) ? $message : '';
 
-        return is_string($message)
-            && preg_match('/thinking[\s_.-]*level/i', $message) === 1
-            && preg_match('/unsupported|not supported|invalid/i', $message) === 1;
+        return match (true) {
+            preg_match('/response[_\s.-]*(?:json[_\s.-]*)?schema|structured output/i', $message) === 1 => 'response_schema',
+            preg_match('/thinking[\s_.-]*(?:level|budget|config)/i', $message) === 1 => 'thinking_configuration',
+            preg_match('/max[_\s.-]*output[_\s.-]*tokens|output token limit/i', $message) === 1 => 'output_token_limit',
+            default => null,
+        };
+    }
+
+    private function adjustConfiguration(array &$payload, string $issue): bool
+    {
+        $config = &$payload['generationConfig'];
+        if ($issue === 'response_schema' && isset($config['responseJsonSchema'])) {
+            $payload['systemInstruction']['parts'][] = ['text' => 'Use this JSON schema for the response: '.json_encode($config['responseJsonSchema'], JSON_THROW_ON_ERROR)];
+            unset($config['responseJsonSchema']);
+
+            return true;
+        }
+        if ($issue === 'thinking_configuration' && isset($config['thinkingConfig'])) {
+            $level = $config['thinkingConfig']['thinkingLevel'] ?? null;
+            if (in_array($level, ['xhigh', 'low'], true)) {
+                $config['thinkingConfig']['thinkingLevel'] = 'high';
+            } else {
+                unset($config['thinkingConfig']);
+            }
+
+            return true;
+        }
+        if ($issue === 'output_token_limit' && ($config['maxOutputTokens'] ?? 0) > 6144) {
+            $config['maxOutputTokens'] = 6144;
+            unset($config['thinkingConfig']);
+
+            return true;
+        }
+
+        return false;
     }
 
     private function remainingTimeout(int $deadline): int
     {
         $remaining = (int) ceil(($deadline - hrtime(true)) / 1_000_000_000);
         if ($remaining <= 0) {
-            throw new RuntimeException(__('model-settings.connection_failed'));
+            throw new ConnectionException('Model request deadline reached.');
         }
 
         return $remaining;

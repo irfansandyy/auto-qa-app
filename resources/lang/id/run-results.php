@@ -10,6 +10,8 @@ return [
         'public_only_guidance' => 'Pengujian ini memeriksa :count halaman publik dan berakhir sebelum proses masuk.',
     ],
     'scenarios' => [
+        'redacted_evidence' => 'Tangkapan layar terpandu muncul setelah masuk. Nilai formulir disembunyikan. Catatan diagnostik tidak menyertakan kredensial atau isi permintaan.',
+        'download_diagnostics' => 'Unduh diagnostik pengujian terpandu',
         'heading' => 'Skenario terpandu',
         'empty' => 'Sesi browser terpandu berakhir sebelum hasil skenario dapat dicatat.',
         'status' => ['passed' => 'Lulus', 'failed' => 'Gagal', 'not_tested' => 'Belum diuji'],

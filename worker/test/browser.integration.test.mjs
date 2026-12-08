@@ -34,9 +34,10 @@ const fixtureHtml = `<!doctype html>
   </script>
 </body></html>`;
 
-test('guided Chromium signs in, checks the authenticated layout and excludes private evidence', { skip: !enabled, timeout: 60000 }, async () => {
+test('guided Chromium proves a mobile CSS fix and captures redacted evidence after sign-in', { skip: !enabled, timeout: 60000 }, async () => {
   const email = 'fixture-account@example.test';
   const password = 'fixture-demo-password';
+  const workspace = 'HQ';
   const evidenceDir = await mkdtemp(join(tmpdir(), 'autoqa-guided-browser-'));
   let loginPosts = 0;
   let completionPosts = 0;
@@ -46,7 +47,8 @@ test('guided Chromium signs in, checks the authenticated layout and excludes pri
       let body = '';
       for await (const chunk of request) body += chunk;
       const submitted = new URLSearchParams(body);
-      if (submitted.get('email') !== email || submitted.get('password') !== password) {
+      if (submitted.get('email') !== email || submitted.get('password') !== password
+        || submitted.get('workspace') !== workspace || submitted.get('region') !== 'fixture-asia') {
         response.writeHead(401).end('Test account rejected.');
         return;
       }
@@ -54,17 +56,23 @@ test('guided Chromium signs in, checks the authenticated layout and excludes pri
     } else if (request.method === 'POST' && request.url === '/complete') {
       completionPosts++;
       response.writeHead(303, { location: '/dashboard' }).end();
+    } else if (request.url === '/dashboard.css') {
+      response.writeHead(200, { 'content-type': 'text/css' }).end('.task-list { display: grid; } @media (max-width: 760px) { .task-list { grid-template-columns: 210px 690px; width: max-content; } }');
     } else if (request.url === '/dashboard' && request.headers.cookie?.includes('dashboard_test=yes')) {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-autoqa-commit': sourceSha });
       response.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>My Tasks</title>
-        <h1>My Tasks</h1><p>Welcome, ${email}</p><p>${password}</p>
-        <form method="post" action="/complete" style="min-width:550px"><button type="submit">Mark task complete</button></form>
+        <h1>My Tasks</h1><p>Welcome, ${email}</p><p>${password}</p><p>Workspace ${workspace}</p>
+        <link rel="stylesheet" href="/dashboard.css">
+        <form method="post" action="/complete" class="task-list"><button type="submit">Mark task complete</button></form>
         <script>console.error('Fixture credential: ${password}');</script>`);
     } else {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       response.end(`<!doctype html><title>Sign in</title><h1>Sign in</h1>
         <form method="post" action="/login"><label>Email <input type="email" name="email"></label>
-        <label>Password <input type="password" name="password"></label><button type="submit">Sign in</button></form>`);
+        <label>Password <input type="password" name="password"></label>
+        <label>Workspace <input type="text" name="workspace"></label>
+        <label for="region">Region</label><select id="region" name="region"><option value="">Choose region</option><option value="fixture-asia">Asia Office</option></select>
+        <button type="submit">Sign in</button></form>`);
     }
   });
   let manager;
@@ -81,14 +89,18 @@ test('guided Chromium signs in, checks the authenticated layout and excludes pri
       const target = (state, label) => state.snapshot.elements.find((element) => [element.label, element.text].includes(label)).id;
       const enteredEmail = await manager.act(id, { tool: 'fill', id: target(opened, 'Email'), value: email, sensitive: true });
       const enteredCredentials = await manager.act(id, { tool: 'fill', id: target(enteredEmail, 'Password'), value: password, sensitive: true });
-      const signedIn = await manager.act(id, { tool: 'click', id: target(enteredCredentials, 'Sign in') });
+      assert.equal(enteredCredentials.preview_artifact, undefined);
+      const enteredWorkspace = await manager.act(id, { tool: 'fill', id: target(enteredCredentials, 'Workspace'), value: workspace, sensitive: true });
+      const enteredRegion = await manager.act(id, { tool: 'select', id: target(enteredWorkspace, 'Region'), value: 'Asia Office', sensitive: true });
+      const signedIn = await manager.act(id, { tool: 'click', id: target(enteredRegion, 'Sign in') });
       assert.equal(signedIn.snapshot.url, origin + '/dashboard');
       assert.equal(signedIn.snapshot.document_status, 200);
       assert.equal(signedIn.snapshot.source_sha, sourceSha);
       assert.match(signedIn.snapshot.text, /Welcome, \[redacted\]/);
-      assert.doesNotMatch(JSON.stringify(signedIn), new RegExp(`${email}|${password}`));
+      assert.doesNotMatch(JSON.stringify(signedIn), new RegExp(`${email}|${password}|${workspace}`));
       assert.deepEqual(signedIn.console_errors, []);
       assert.deepEqual(signedIn.network_errors, []);
+      assert.match(signedIn.preview_artifact, /\.png$/);
       await assert.rejects(manager.act(id, { tool: 'navigate', url: origin + '/unobserved' }), /visible link or revisit/);
       const reset = await manager.act(id, { tool: 'navigate', url: origin + '/' });
       assert.equal(reset.snapshot.title, 'Sign in');
@@ -98,6 +110,8 @@ test('guided Chromium signs in, checks the authenticated layout and excludes pri
       assert.equal(layout.assertion.width, 375);
       assert.equal(layout.assertion.passed, false);
       assert.ok(layout.assertion.horizontal_overflow_px > 100);
+      assert.deepEqual(layout.assertion.responsive_repair, { path: 'public/dashboard.css', selector: '.task-list', property: 'grid-template-columns', original: '210px 690px', value: 'minmax(0, 1fr)', after: 0 });
+      assert.match(layout.preview_artifact, /\.png$/);
       await assert.rejects(manager.act(id, { tool: 'screenshot' }), /unavailable/);
       const complete = { tool: 'click', id: target(layout, 'Mark task complete') };
       if (allowTestWrites) {
@@ -106,11 +120,14 @@ test('guided Chromium signs in, checks the authenticated layout and excludes pri
         await assert.rejects(manager.act(id, complete));
         assert.equal(completionPosts, 0);
       }
-      assert.deepEqual((await manager.close(id)).artifacts, []);
+      const closed = await manager.close(id);
+      assert.ok(closed.artifacts.some(({ filename }) => filename === layout.preview_artifact));
+      assert.ok(closed.artifacts.every(({ type }) => type === 'preview'));
+      assert.doesNotMatch(JSON.stringify(closed.diagnostics), new RegExp(`${email}|${password}`));
     }
     assert.equal(loginPosts, 2);
     assert.equal(completionPosts, 1);
-    assert.deepEqual(await readdir(evidenceDir), []);
+    assert.ok((await readdir(evidenceDir)).every((filename) => filename.endsWith('.png')));
   } finally {
     await manager?.shutdown();
     await new Promise((resolve) => server.close(resolve));

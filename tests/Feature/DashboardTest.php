@@ -407,10 +407,28 @@ class DashboardTest extends TestCase
             ->call('startRun', 'fixture-operator@example.test')->assertHasErrors(['testPassword']);
 
         $component->set('allowTestWrites', true)
-            ->call('startRun', 'fixture-operator@example.test', 'SyntheticFixture#123')->assertHasErrors(['allowTestWrites']);
+            ->call('startRun')->assertHasErrors(['allowTestWrites']);
 
         $this->assertDatabaseCount('qa_runs', 0);
         Queue::assertNothingPushed();
+    }
+
+    public function test_a_test_account_with_custom_sign_in_fields_can_start_without_guidance(): void
+    {
+        $operator = User::factory()->create();
+        Project::factory()->for($operator)->create();
+        Queue::fake([ExecuteQaRun::class]);
+        $fields = [['label' => 'Workspace', 'value' => 'fixture-private-workspace']];
+
+        Livewire::actingAs($operator)->test(Dashboard::class)->set('allowTestWrites', true)
+            ->call('startRun', 'fixture-operator@example.test', 'SyntheticFixture#123', $fields)->assertHasNoErrors();
+
+        $run = QaRun::query()->sole();
+        $this->assertNull($run->guidance);
+        $this->assertTrue($run->allow_test_writes);
+        $this->assertSame($fields, $run->target_credentials['fields']);
+        $this->assertStringNotContainsString($fields[0]['value'], $run->getRawOriginal('target_credentials'));
+        Queue::assertPushed(ExecuteQaRun::class);
     }
 
     public function test_an_operator_can_queue_with_their_api_when_the_local_model_is_not_configured(): void

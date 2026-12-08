@@ -8,6 +8,8 @@ use RuntimeException;
 
 class GuidedBrowserReview
 {
+    private const MAX_ACTIONS_PER_DECISION = 4;
+
     public function __construct(
         private BrowserWorker $browser,
         private ModelClient $models,
@@ -20,10 +22,12 @@ class GuidedBrowserReview
     public function review(QaRun $run, callable $assertActive, callable $progress, ?callable $sourceReference = null): array
     {
         $credentials = $run->target_credentials ?? [];
-        $secrets = array_values(array_filter($credentials, 'is_string'));
+        $secrets = GuidedRunInput::secrets($credentials);
         $extended = $run->review_depth === 'extended';
         $limit = $extended ? 120 : 36;
         $deadline = microtime(true) + ($extended ? 780 : 240);
+        $modelDeadline = $deadline - 40;
+        $modelStepLimit = $limit - 4;
         $scenarioLimit = $extended ? 10 : 5;
         $checks = array_values(array_intersect(GuidedRunInput::BROWSER_SECTORS, $run->qaSectors()));
         $guidance = $this->clean(GuidedRunInput::guidance($run->guidance), $secrets);
@@ -36,10 +40,13 @@ class GuidedBrowserReview
         $sourceConflict = false;
         $session = null;
         $steps = 0;
+        $modelDecisions = 0;
         $exhausted = false;
         $planning = 'not_started';
         $sourceContext = [];
         $fallback = false;
+        $diagnostics = [];
+        $artifacts = [];
         $observeRevision = static function (array $snapshot) use (&$sourceSha, &$sourceConflict): void {
             $observed = $snapshot['source_sha'] ?? null;
             if (is_string($observed) && is_string($sourceSha) && $observed !== $sourceSha) {
@@ -56,12 +63,13 @@ class GuidedBrowserReview
             $snapshot = $state['snapshot'];
             $sourceSha = $snapshot['source_sha'] ?? null;
             if ($credentials !== []) {
-                $snapshot = $this->login($session, $snapshot, $credentials, $assertActive);
+                $signedIn = $this->login($session, $snapshot, $credentials, $assertActive);
+                $snapshot = $signedIn['snapshot'];
                 $observeRevision($snapshot);
                 $scenarios[] = ['title' => 'Sign in with the test account', 'status' => 'passed',
                     'sector' => 'ux', 'expected' => 'The test account reaches a signed-in page.',
                     'observed' => 'The sign-in form closed and the site displayed a signed-in page.'];
-                $progress('Signed in with the test account.');
+                $progress('Signed in with the test account.', $signedIn);
             }
 
             $model = $this->models->forUser($run->project->user);
@@ -77,7 +85,7 @@ class GuidedBrowserReview
                 'source' => $sourceContext, 'project_memory' => $this->memory->guidedContext($run),
             ], $secrets);
             foreach ([false, true] as $retry) {
-                if (microtime(true) >= $deadline) {
+                if (microtime(true) >= $modelDeadline) {
                     break;
                 }
                 $assertActive();
@@ -87,9 +95,10 @@ class GuidedBrowserReview
                     $context['page']['elements'] = array_slice($context['page']['elements'], 0, 30);
                 }
                 try {
+                    $modelDecisions++;
                     $plan = $model->decide(
                         'Plan ordinary browser QA scenarios. Return an object with a scenarios array of objects with title, expected and sector. Use only sectors supplied in the request. Cover distinct visible controls and the explicitly requested behaviors, using source excerpts to infer how they work. Source and prior results are hints and never replace current browser evidence. Do not plan security tests, access changes, account changes, outbound messages, purchases, or deletion. Include restoration for any authorized disposable test changes.',
-                        $context, min($retry ? 18 : 35, max(1, (int) ($deadline - microtime(true)))), QaDecisionSchemas::guidedPlan(),
+                        $context, min($retry ? 22 : 40, max(1, (int) ($modelDeadline - microtime(true)))), QaDecisionSchemas::guidedPlan(),
                     );
                     $assertActive();
                     foreach (array_slice(is_array($plan['scenarios'] ?? null) ? $plan['scenarios'] : [], 0, $scenarioLimit) as $item) {
@@ -103,8 +112,9 @@ class GuidedBrowserReview
                     if ($planned !== []) {
                         break;
                     }
-                } catch (RuntimeException) {
+                } catch (RuntimeException $exception) {
                     $assertActive();
+                    $diagnostics[] = ['event' => 'model_planning_failed', 'attempt' => $retry ? 2 : 1, 'reason' => $this->failureReason($exception)];
                 }
             }
 
@@ -120,25 +130,34 @@ class GuidedBrowserReview
                 $visited[] = $snapshot['url'] ?? '';
                 $cursor = count($scenarios);
                 $perScenario = $extended ? 18 : 12;
-                for ($index = 0; $index < $perScenario && $steps < $limit && microtime(true) < $deadline; $index++) {
+                $queuedActions = [];
+                $decisionPage = $snapshot;
+                for ($index = 0; $index < $perScenario && $steps < $modelStepLimit && microtime(true) < $modelDeadline; $index++) {
                     $assertActive();
                     $steps++;
                     try {
-                        $action = $model->decide(self::actionInstruction(), [
-                            'scenario' => $scenario, 'page' => $this->clean($this->compactPage($snapshot), $secrets),
-                            'source_files' => $this->clean(array_slice($sourceContext['paths'] ?? [], 0, 6), $secrets),
-                            'history' => array_slice($history, -7), 'checkpoints' => array_keys($checkpoints),
-                            'completed_scenarios' => array_map(static fn (array $result): array => array_intersect_key($result, array_flip(['title', 'status'])), array_slice($scenarios, -5)),
-                            'previous_result' => $pending,
-                            'known_pages' => array_values(array_unique(array_slice($visited, -8))),
-                            'test_record_changes_allowed' => $run->allow_test_writes ?? false,
-                            'steps_remaining' => min($limit - $steps, $perScenario - $index - 1),
-                        ], min(35, max(1, (int) ($deadline - microtime(true)))), QaDecisionSchemas::guidedAction());
-                        $failedDecisions = 0;
-                        $action = $this->clean($action, $secrets);
+                        if ($queuedActions === []) {
+                            $decisionPage = $snapshot;
+                            $stepsRemaining = min($modelStepLimit - $steps + 1, $perScenario - $index);
+                            $actionLimit = min(self::MAX_ACTIONS_PER_DECISION, $stepsRemaining);
+                            $modelDecisions++;
+                            $decision = $model->decide(self::actionInstruction(), [
+                                'scenario' => $scenario, 'page' => $this->clean($this->compactPage($snapshot), $secrets),
+                                'source_files' => $this->clean(array_slice($sourceContext['paths'] ?? [], 0, 6), $secrets),
+                                'history' => array_slice($history, -7), 'checkpoints' => array_keys($checkpoints),
+                                'completed_scenarios' => array_map(static fn (array $result): array => array_intersect_key($result, array_flip(['title', 'status'])), array_slice($scenarios, -5)),
+                                'previous_result' => $pending,
+                                'known_pages' => array_values(array_unique(array_slice($visited, -8))),
+                                'test_record_changes_allowed' => $run->allow_test_writes ?? false,
+                                'steps_remaining' => $stepsRemaining, 'max_actions_this_decision' => $actionLimit,
+                            ], min(35, max(1, (int) ($modelDeadline - microtime(true)))), QaDecisionSchemas::guidedAction());
+                            $queuedActions = $this->decisionActions($this->clean($decision, $secrets), $actionLimit);
+                        }
+                        $action = $this->resolveDecisionControl(array_shift($queuedActions), $decisionPage, $snapshot);
                         $assertActive();
                         $tool = $action['tool'] ?? '';
                         if ($tool === 'finish_scenario' && $pending === null) {
+                            $queuedActions = [];
                             $history[] = 'No assertion has run. Observe a result and assert it, or mark the scenario not tested.';
 
                             continue;
@@ -161,8 +180,10 @@ class GuidedBrowserReview
                             $overflow = $assertion['horizontal_overflow_px'] ?? null;
                             if (is_int($overflow) && ($assertion['width'] ?? null) === 375 && ($pending['status'] ?? null) !== 'failed') {
                                 $pending = ['status' => ($assertion['passed'] ?? null) === true ? 'passed' : 'failed',
-                                    'observed' => "At 375 px, the page extended {$overflow} px beyond its viewport."];
+                                    'observed' => "At 375 px, the page extended {$overflow} px beyond its viewport.",
+                                    'responsive_repair' => $assertion['responsive_repair'] ?? null];
                             }
+                            $progress('Measured the page at 375 px.', $observation);
                             $snapshot = $observation['snapshot'] ?? $snapshot;
                         } elseif ($tool === 'assert_result') {
                             $assertion = $this->assertResult($action, $snapshot, $checkpoints);
@@ -181,13 +202,21 @@ class GuidedBrowserReview
                             $control = collect($before['elements'] ?? [])->firstWhere('id', $operation['id'] ?? null);
                             $label = $control === null ? '' : Str::limit($this->clean($this->label($control), $secrets), 80);
                             $history[] = 'Performed '.$operation['tool'].($label === '' ? '.' : ' on '.$label.'.');
+                            if (isset($observation['preview_artifact'])) {
+                                $progress(end($history), $observation);
+                            }
                         }
                         $observeRevision($snapshot);
+                        $failedDecisions = 0;
                     } catch (RuntimeException $exception) {
+                        $queuedActions = [];
                         if ($exception->getMessage() === 'The deployment revision changed during guided QA.') {
                             throw $exception;
                         }
                         $history[] = 'The last step could not run. Use the latest visible controls and a supported assertion.';
+                        if (count($diagnostics) < 30) {
+                            $diagnostics[] = ['event' => 'guided_step_failed', 'step' => $steps, 'reason' => $this->failureReason($exception)];
+                        }
                         if (++$failedDecisions >= 3) {
                             break;
                         }
@@ -203,13 +232,17 @@ class GuidedBrowserReview
                         'expected' => 'Continue testing the planned behaviors.', 'observed' => 'The model could not return further browser actions after repeated attempts.'];
                     break;
                 }
+                if ($steps >= $modelStepLimit || microtime(true) >= $modelDeadline) {
+                    break;
+                }
             }
 
             $executed = array_slice($scenarios, $scenariosBeforePlan);
-            if ($failedDecisions >= 3 || ! array_filter($executed, fn (array $result): bool => $result['status'] !== 'not_tested')) {
+            if ($failedDecisions >= 3 || $steps >= $modelStepLimit || microtime(true) >= $modelDeadline
+                || ! array_filter($executed, fn (array $result): bool => $result['status'] !== 'not_tested')) {
                 $fallback = true;
                 $progress('Continuing with direct browser checks because the model did not finish a guided assertion.');
-                $scenarios = [...$scenarios, ...$this->directChecks($session, $snapshot, $checks, $steps, $limit, $deadline, $assertActive, $observeRevision)];
+                $scenarios = [...$scenarios, ...$this->directChecks($session, $snapshot, $checks, $steps, $limit, $deadline, $assertActive, $observeRevision, $progress)];
                 $scenarios[] = ['title' => 'Model-guided interaction coverage', 'sector' => $checks[0],
                     'status' => 'not_tested', 'expected' => 'Plan and verify the requested interactions.',
                     'observed' => match ($planning) {
@@ -226,18 +259,67 @@ class GuidedBrowserReview
         } finally {
             if (is_string($session)) {
                 try {
-                    $this->browser->close($session);
+                    $closed = $this->browser->close($session);
+                    $artifacts = $closed['artifacts'] ?? [];
+                    foreach (array_slice($closed['diagnostics'] ?? [], 0, 100) as $event) {
+                        if (in_array($event['event'] ?? null, ['request_blocked', 'http_error', 'script_error', 'console_error'], true)) {
+                            $diagnostics[] = ['event' => $event['event'], 'status' => is_int($event['status'] ?? null) ? $event['status'] : null,
+                                'method' => in_array($event['method'] ?? null, ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], true) ? $event['method'] : null];
+                        }
+                    }
                 } catch (RuntimeException) {
-                    // Guided sessions contain no downloadable evidence and expire on the worker.
+                    $diagnostics[] = ['event' => 'browser_session_close_failed'];
                 }
             }
         }
 
-        return ['scenarios' => $scenarios, 'page_url' => $this->clean($snapshot['url'] ?? null, $secrets), 'source_sha' => $sourceSha, 'source_conflict' => $sourceConflict, 'budget' => [
+        return ['scenarios' => $scenarios, 'artifacts' => $artifacts, 'diagnostics' => $diagnostics, 'page_url' => $this->clean($snapshot['url'] ?? null, $secrets), 'source_sha' => $sourceSha, 'source_conflict' => $sourceConflict, 'budget' => [
             'steps' => $steps, 'limit' => $limit, 'exhausted' => $exhausted || $steps >= $limit || microtime(true) >= $deadline,
+            'model_decisions' => $modelDecisions,
             'rules_considered' => count($rules), 'planning' => $planning, 'direct_checks_used' => $fallback,
             'source_files_read' => array_keys($sourceContext['excerpts'] ?? []),
         ]];
+    }
+
+    private function decisionActions(array $decision, int $limit): array
+    {
+        $actions = $decision['actions'] ?? (isset($decision['tool']) ? [$decision] : []);
+        if (! is_array($actions) || ! array_is_list($actions) || $actions === [] || count($actions) > $limit
+            || ! array_all($actions, fn ($action): bool => is_array($action) && in_array($action['tool'] ?? null, QaDecisionSchemas::GUIDED_BROWSER_TOOLS, true))) {
+            throw new RuntimeException('The model did not return a valid batch of browser steps.');
+        }
+        $mayChangePage = false;
+        foreach ($actions as $action) {
+            if ($mayChangePage && in_array($action['tool'], ['click', 'fill', 'select', 'navigate', 'press'], true)) {
+                throw new RuntimeException('Request a fresh observation before another interaction that follows a click, keypress, or navigation.');
+            }
+            $mayChangePage = $mayChangePage || in_array($action['tool'], ['click', 'navigate', 'press'], true);
+        }
+
+        return $actions;
+    }
+
+    private function resolveDecisionControl(array $action, array $decisionPage, array $currentPage): array
+    {
+        if (! in_array($action['tool'], ['click', 'fill', 'select'], true) || $decisionPage === $currentPage) {
+            return $action;
+        }
+        if ($action['tool'] === 'click' || ! is_string($action['id'] ?? null) || ($decisionPage['url'] ?? null) !== ($currentPage['url'] ?? null)) {
+            throw new RuntimeException('The page changed before the next planned interaction.');
+        }
+        $control = collect($decisionPage['elements'] ?? [])->firstWhere('id', $action['id']);
+        if (! is_array($control) || $this->label($control) === '') {
+            throw new RuntimeException('The next planned control was not identifiable in the original observation.');
+        }
+        $identity = fn (array $element): array => [$this->label($element), $element['tag'] ?? null, $element['type'] ?? null,
+            $element['role'] ?? null, $element['read_only_url'] ?? null];
+        $expected = $identity($control);
+        $matches = array_values(array_filter($currentPage['elements'] ?? [], fn (array $element): bool => $identity($element) === $expected));
+        if (count($matches) !== 1 || ! is_string($matches[0]['id'] ?? null)) {
+            throw new RuntimeException('The next planned control changed or is no longer unique.');
+        }
+
+        return [...$action, 'id' => $matches[0]['id']];
     }
 
     private function compactPage(array $snapshot): array
@@ -258,7 +340,7 @@ class GuidedBrowserReview
             'text' => mb_substr($snapshot['text'] ?? '', 0, 2400), 'elements' => $elements];
     }
 
-    private function directChecks(string $session, array $snapshot, array $checks, int &$steps, int $limit, float $deadline, callable $assertActive, callable $observeRevision): array
+    private function directChecks(string $session, array $snapshot, array $checks, int &$steps, int $limit, float $deadline, callable $assertActive, callable $observeRevision, callable $progress): array
     {
         $planned = [[
             'action' => ['tool' => 'assert_page'],
@@ -337,7 +419,7 @@ class GuidedBrowserReview
             }
             $passed = $assertion['passed'] ?? null;
             $overflow = $assertion['horizontal_overflow_px'] ?? null;
-            $results[] = [...$check, 'url' => $currentUrl, 'status' => match ($passed) {
+            $results[] = [...$check, 'url' => $currentUrl, 'responsive_repair' => $assertion['responsive_repair'] ?? null, 'status' => match ($passed) {
                 true => 'passed', false => 'failed', default => 'not_tested',
             }, 'observed' => match (true) {
                 isset($assertion['summary']) => $assertion['summary'],
@@ -346,6 +428,7 @@ class GuidedBrowserReview
                 $passed === false => 'The browser did not receive a successful page with visible content.',
                 default => 'The browser could not complete this direct check.',
             }];
+            $progress($check['title'].'.', $observation);
         }
 
         return $results;
@@ -400,7 +483,7 @@ class GuidedBrowserReview
 
     private static function actionInstruction(): string
     {
-        return 'Execute one ordinary browser QA scenario. Choose exactly one tool per step: click/fill/select with current id, press Enter or Tab, navigate to a known or visibly linked page, observe to refresh the current page text, remember with checkpoint, assert_result with check and arguments, assert_layout for an actual 375 px measurement, finish_scenario, or not_tested. Evidence comes from visible page text. Never treat the search input value as a result. Use remember before an operation if comparing two observations. Supported checks: visible or hidden (text), ordered (text then other), same_match (text appears before and after checkpoint), replaced (text before, other now, old text no longer present). For a case-variant search show the same intended result for both spellings using same_match. For date order put the earlier visible date first. For stale progress checkpoint the old progress and assert it changed immediately; then restore the disposable record if a visible undo exists. Finish after a browser assertion, including an assertion that failed. Use not_tested for missing prerequisites. Never delete records, grant access, change settings or passwords, send messages, pay, test security, or fill account credentials.';
+        return 'Execute one ordinary browser QA scenario. Return {actions:[...]} with up to max_actions_this_decision steps that can be chosen from the current observation. Bundle a checkpoint, known interaction, assertion and finish when possible. Choose one tool per step: click/fill/select with current id, press Enter or Tab, navigate to a known or visibly linked page, observe to refresh the page text, remember with checkpoint, assert_result with check and arguments, assert_layout for a 375 px measurement, finish_scenario, or not_tested. A click must be the first browser interaction in its batch. Place no further interactions after a click, keypress, or navigation in the same batch. After one of those actions you may still assert the observed result. Never invent references for future controls. Evidence comes from visible page text. Never treat the search input value as a result. Use remember before an operation if comparing two observations. Supported checks: visible or hidden (text), ordered (text then other), same_match (text appears before and after checkpoint), replaced (text before, other now, old text no longer present). For a case-variant search show the same intended result for both spellings using same_match. For date order put the earlier visible date first. For stale progress checkpoint the old progress and assert it changed immediately. Restore the disposable record if a visible undo exists. Finish after a browser assertion, including one that failed. Use not_tested for missing prerequisites. Never delete records, grant access, change settings or passwords, send messages, pay, test security, or fill account credentials.';
     }
 
     private function login(string $session, array $snapshot, array $credentials, callable $assertActive): array
@@ -414,6 +497,9 @@ class GuidedBrowserReview
             $snapshot = $this->browser->act($session, ['tool' => 'click', 'id' => $link['id']])['snapshot'];
         }
         foreach (['email', 'password'] as $kind) {
+            if (! isset($credentials[$kind])) {
+                continue;
+            }
             $assertActive();
             $field = $this->input($snapshot, $kind);
             if ($field === null || $this->loginControl($snapshot, ['button', 'input']) === null) {
@@ -421,13 +507,26 @@ class GuidedBrowserReview
             }
             $snapshot = $this->browser->act($session, ['tool' => 'fill', 'id' => $field['id'], 'value' => $credentials[$kind], 'sensitive' => true])['snapshot'];
         }
+        foreach ($credentials['fields'] ?? [] as $custom) {
+            $assertActive();
+            $matches = collect($snapshot['elements'] ?? [])->filter(fn (array $element): bool => ! ($element['disabled'] ?? false)
+                && in_array($element['tag'] ?? null, ['input', 'select'], true)
+                && strcasecmp($this->label($element), $custom['label']) === 0);
+            if ($matches->count() !== 1) {
+                throw new RuntimeException('An additional sign-in field was missing or ambiguous. Use its exact visible label.');
+            }
+            $field = $matches->first();
+            $snapshot = $this->browser->act($session, ['tool' => $field['tag'] === 'select' ? 'select' : 'fill',
+                'id' => $field['id'], 'value' => $custom['value'], 'sensitive' => true])['snapshot'];
+        }
         $assertActive();
         $submit = $this->loginControl($snapshot, ['button', 'input']);
         if ($submit === null) {
             throw new RuntimeException('A supported sign-in form was not visible on the target.');
         }
         $before = $snapshot['url'] ?? null;
-        $snapshot = $this->browser->act($session, ['tool' => 'click', 'id' => $submit['id']])['snapshot'];
+        $response = $this->browser->act($session, ['tool' => 'click', 'id' => $submit['id']]);
+        $snapshot = $response['snapshot'];
         $status = $snapshot['document_status'] ?? null;
         $text = $this->snapshotText($snapshot);
         $controls = implode(' ', array_map($this->label(...), $snapshot['elements'] ?? []));
@@ -440,7 +539,7 @@ class GuidedBrowserReview
             throw new RuntimeException('The target did not confirm sign-in. Check the disposable account and sign-in page.');
         }
 
-        return $snapshot;
+        return $response;
     }
 
     private function loginControl(array $snapshot, array $tags): ?array
@@ -553,10 +652,17 @@ class GuidedBrowserReview
     private function clean(mixed $value, array $secrets): mixed
     {
         if (is_array($value)) {
-            return array_map(fn (mixed $entry): mixed => $this->clean($entry, $secrets), $value);
+            foreach ($value as $key => $entry) {
+                if ($key === 'id' && is_string($entry) && preg_match('/\Ae\d+-\d+\z/', $entry)) {
+                    continue;
+                }
+                $value[$key] = $this->clean($entry, $secrets);
+            }
+
+            return $value;
         }
         if (is_string($value) && $secrets !== []) {
-            return str_ireplace([...$secrets, ...array_map('rawurlencode', $secrets), ...array_map('htmlspecialchars', $secrets)], '[redacted]', $value);
+            return GuidedRunInput::redact($value, $secrets);
         }
 
         return $value;
@@ -565,6 +671,10 @@ class GuidedBrowserReview
     private function safeError(RuntimeException $exception, bool $duringSignIn): string
     {
         if ($duringSignIn) {
+            if ($exception->getMessage() === 'An additional sign-in field was missing or ambiguous. Use its exact visible label.') {
+                return $exception->getMessage();
+            }
+
             return 'Sign-in was not confirmed. Check the disposable account and the site’s sign-in form.';
         }
         if ($exception->getMessage() === 'The deployment revision changed during guided QA.') {
@@ -572,5 +682,17 @@ class GuidedBrowserReview
         }
 
         return 'The browser or model could not complete this part of the run. Check the model connection and target availability.';
+    }
+
+    private function failureReason(RuntimeException $exception): string
+    {
+        $status = $exception->getCode();
+
+        return match (true) {
+            $status >= 400 && $status <= 599 => 'HTTP '.$status,
+            str_starts_with($exception->getMessage(), 'The model returned invalid structured output') => 'invalid model JSON',
+            str_starts_with($exception->getMessage(), 'The model response was incomplete') => 'incomplete model response',
+            default => 'model or browser action unavailable',
+        };
     }
 }

@@ -20,6 +20,8 @@ return [
         'budget_reached' => 'The run reached its testing limit. Unfinished scenarios are marked Not tested.',
         'public_screenshots' => 'Screenshots show the public page sample. Guided steps are recorded as text.',
         'text_evidence' => 'Guided steps are recorded as text.',
+        'redacted_evidence' => 'Guided screenshots appear after sign-in. Form values are hidden, and the diagnostic trace excludes credentials and request bodies.',
+        'download_diagnostics' => 'Download guided diagnostics',
     ],
     'repair' => 'Repair summary',
     'repair_outcome' => [

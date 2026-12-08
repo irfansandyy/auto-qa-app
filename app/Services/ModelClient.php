@@ -3,9 +3,12 @@
 namespace App\Services;
 
 use App\Models\User;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class ModelClient
@@ -83,7 +86,18 @@ class ModelClient
      */
     public function decide(string $instruction, array $context, ?int $timeout = null, ?array $schema = null): array
     {
+        if (Context::hasHidden('qa_run_id')) {
+            Context::addHidden('qa_model_stage', match ($schema) {
+                QaDecisionSchemas::guidedPlan() => 'browser_plan',
+                QaDecisionSchemas::guidedAction(), QaDecisionSchemas::browserAction() => 'browser_action',
+                QaDecisionSchemas::sourceSelection() => 'source_selection',
+                QaDecisionSchemas::repairEdits(), QaDecisionSchemas::repair() => 'repair',
+                QaDecisionSchemas::controlPlan() => 'verification_plan',
+                default => 'decision',
+            });
+        }
         if (! $this->ready()) {
+            $this->recordDecision('not_configured', $this->provider, $this->name, null, hrtime(true), null, null, null);
             throw new RuntimeException(__('model-settings.configuration_needed'));
         }
         $system = $instruction."\nReturn only a JSON object."
@@ -95,39 +109,123 @@ class ModelClient
             throw new RuntimeException(__('model-settings.connection_failed'));
         }
         $requestTimeout = min(900, max(1, $timeout ?? (int) config('autoqa.model_timeout', 90)));
-        $responseProvider = $this->provider;
+        $started = hrtime(true);
         if ($this->provider === 'server_gemini') {
-            $started = hrtime(true);
-            $response = $this->geminiPool()->generate($this->geminiPayload($system, $input, $schema), $requestTimeout);
-            if ($response === null) {
-                $remaining = $requestTimeout - (int) floor((hrtime(true) - $started) / 1_000_000_000);
-                if (! $this->senopatiReady() || $remaining <= 0) {
-                    throw new RuntimeException(__('model-settings.gemini_exhausted'));
-                }
-                $response = $this->requestSenopatiDecision($system, $input, $remaining);
-                $responseProvider = 'custom';
+            $hasFallback = $this->senopatiReady();
+            $reserve = $hasFallback ? min(35, max(5, intdiv($requestTimeout, 3))) : 0;
+            $result = $reserve < $requestTimeout ? $this->geminiPool()->generate($this->geminiPayload($system, $input, $schema), $requestTimeout - $reserve,
+                fn (string $model, int $keySlot, int $attemptStart, ?Response $response, ?ConnectionException $error): ?array => $this->inspectDecision('server_gemini', $model, $attemptStart, $response, $error, $keySlot, allowFallback: true),
+            ) : null;
+            if ($result !== null) {
+                return $result;
             }
-        } else {
-            $response = $this->requestDecision($system, $input, $requestTimeout, $schema);
-        }
-        if (! $response->successful()) {
-            throw new RuntimeException('Model request failed. Check the configured model name and JSON output support.');
-        }
-        $content = $this->responseText($response, $responseProvider);
-        if (! is_string($content) || $this->containsCredential($content)) {
-            throw new RuntimeException('The model response was incomplete. No action was executed.');
-        }
-        $content = preg_replace('/<think>.*?<\/think>/s', '', $content);
-        $content = preg_replace('/^\s*```(?:json)?\s*|\s*```\s*$/', '', trim($content));
-        $result = json_decode($content, true);
-        if (! is_array($result) || array_is_list($result)) {
-            throw new RuntimeException('The model returned invalid structured output. The run stopped without executing it.');
-        }
-        if ($this->containsCredential(json_encode($result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR))) {
-            throw new RuntimeException('The model response was incomplete. No action was executed.');
+            $remaining = $requestTimeout - (int) floor((hrtime(true) - $started) / 1_000_000_000);
+            if (! $hasFallback || $remaining <= 0) {
+                throw new RuntimeException(__('model-settings.gemini_exhausted'));
+            }
+            if ($schema === QaDecisionSchemas::repairEdits() && isset($context['source']) && is_array($context['source']) && strlen($input) > 65_536) {
+                $context['source'] = array_slice($context['source'], 0, 2, preserve_keys: true);
+                $input = json_encode($context, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            }
+            $started = hrtime(true);
+            try {
+                $response = $this->requestSenopatiDecision($system, $input, $remaining);
+            } catch (ConnectionException $exception) {
+                return $this->inspectDecision('senopati', config('autoqa.senopati_model'), $started, null, $exception);
+            }
+
+            return $this->inspectDecision('senopati', config('autoqa.senopati_model'), $started, $response);
         }
 
-        return $result;
+        try {
+            $response = $this->requestDecision($system, $input, $requestTimeout, $schema);
+        } catch (ConnectionException $exception) {
+            return $this->inspectDecision($this->provider, $this->name, $started, null, $exception);
+        }
+
+        return $this->inspectDecision($this->provider, $this->name, $started, $response);
+    }
+
+    private function inspectDecision(string $provider, ?string $model, int $started, ?Response $response, ?ConnectionException $error = null, ?int $keySlot = null, bool $allowFallback = false): ?array
+    {
+        $gemini = in_array($provider, ['gemini', 'server_gemini'], true);
+        $finish = $response?->json(match (true) {
+            $gemini => 'candidates.0.finishReason',
+            $provider === 'anthropic' => 'stop_reason',
+            default => 'choices.0.finish_reason',
+        });
+        $blocked = in_array($finish, ['SAFETY', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'content_filter', 'refusal'], true)
+            || ($gemini && ! empty($response?->json('promptFeedback.blockReason')));
+        $content = $response?->successful() ? $this->responseText($response, $provider) : null;
+        $credentialEcho = is_string($content) && $this->containsCredential($content);
+        $decoded = null;
+        if (is_string($content) && ! $credentialEcho) {
+            $content = preg_replace('/<think>.*?<\/think>/s', '', $content);
+            $content = preg_replace('/^\s*```(?:json)?\s*|\s*```\s*$/', '', trim($content));
+            $decoded = json_decode($content, true);
+            $credentialEcho = is_array($decoded) && $this->containsCredential(json_encode($decoded, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR));
+        }
+        $status = $response?->status();
+        $requestIssue = $gemini && $response !== null ? GeminiModelPool::configurationIssue($response) : null;
+        $requestIssue ??= match ($status) {
+            400 => $response->json('error.status') === 'FAILED_PRECONDITION' ? 'failed_precondition' : 'invalid_request',
+            404 => 'model_unavailable',
+            429 => 'rate_limit',
+            503 => 'provider_unavailable',
+            default => null,
+        };
+        $reason = match (true) {
+            $error !== null => preg_match('/cURL error 28|timed out|deadline/i', $error->getMessage()) ? 'timeout' : 'connection_failed',
+            ! $response?->successful() => 'http_error',
+            $blocked => 'provider_blocked',
+            $credentialEcho => 'credential_echo',
+            in_array($finish, ['MAX_TOKENS', 'length', 'max_tokens'], true) => 'output_token_limit',
+            $content === null || trim($content) === '' => 'incomplete_response',
+            ! is_array($decoded) || array_is_list($decoded) => 'invalid_json',
+            default => 'completed',
+        };
+        $responseId = $gemini ? $response?->json('responseId') : $response?->header('x-request-id');
+        $inputTokens = $response?->json(match (true) {
+            $gemini => 'usageMetadata.promptTokenCount',
+            $provider === 'anthropic' => 'usage.input_tokens',
+            default => 'usage.prompt_tokens',
+        });
+        $this->recordDecision($reason, $provider, $model ?: ($provider === 'local' ? config('autoqa.model_name') : null), $keySlot, $started, $status, $finish, $responseId, $requestIssue,
+            is_int($inputTokens) && $inputTokens >= 0 ? $inputTokens : null);
+        if ($reason === 'completed') {
+            return $decoded;
+        }
+        if ($allowFallback && in_array($reason, ['http_error', 'timeout', 'connection_failed', 'output_token_limit', 'incomplete_response', 'invalid_json'], true)) {
+            return null;
+        }
+        throw new RuntimeException(match ($reason) {
+            'http_error' => 'Model request failed. Check the configured model name and JSON output support.',
+            'timeout' => 'The model request timed out.',
+            'connection_failed' => $provider === 'local' ? 'The CPU model server could not be reached. Start it and check MODEL_URL.' : __('model-settings.connection_failed'),
+            'output_token_limit' => 'The model ran out of output tokens.',
+            'invalid_json' => 'The model returned invalid structured output.',
+            'provider_blocked' => 'The model provider blocked this request.',
+            default => 'The model response was incomplete. No action was executed.',
+        }, $status >= 400 ? $status : 0);
+    }
+
+    private function recordDecision(string $reason, string $provider, mixed $model, ?int $keySlot, int $started, ?int $status, mixed $finish, mixed $responseId, ?string $requestIssue = null, ?int $inputTokens = null): void
+    {
+        $safe = fn (mixed $value): ?string => is_string($value) && preg_match('/\A[A-Za-z0-9_.:\/-]{1,150}\z/', $value) && ! $this->containsCredential($value) ? $value : null;
+        $event = array_filter(['event' => 'model_attempt', 'stage' => Context::getHidden('qa_model_stage'), 'provider' => $provider, 'model' => $safe($model), 'key_slot' => $keySlot,
+            'time' => now()->toISOString(),
+            'elapsed_ms' => (int) ((hrtime(true) - $started) / 1_000_000), 'http_status' => $status,
+            'finish_reason' => $safe($finish), 'response_id' => $safe($responseId), 'request_issue' => $requestIssue, 'input_tokens' => $inputTokens,
+            'outcome' => $reason], fn ($value): bool => $value !== null);
+        if (Context::hasHidden('qa_run_id')) {
+            $attempts = Context::getHidden('qa_model_attempts', []);
+            if (count($attempts) < 160) {
+                Context::pushHidden('qa_model_attempts', $event);
+            }
+        }
+        if ($reason !== 'completed') {
+            Log::notice('Model attempt failed.', [...$event, 'run_id' => Context::getHidden('qa_run_id')]);
+        }
     }
 
     private function containsCredential(string $content): bool
@@ -151,9 +249,12 @@ class ModelClient
                     'messages' => [['role' => 'user', 'content' => $input]],
                 ]),
                 'gemini' => $this->geminiPool()->generateModel($request, preg_replace('/\Amodels\//', '', $this->name),
-                    $this->geminiPayload($system, $input, $schema), hrtime(true) + $timeout * 1_000_000_000),
+                    $this->geminiPayload($system, $input, $schema), hrtime(true) + $timeout * 1_000_000_000,
+                    onRetry: fn (Response $response, int $started) => $this->inspectDecision('gemini', $this->name, $started, $response, allowFallback: true)),
                 default => $request->post($this->url().'/chat/completions', $this->chatPayload($system, $input)),
             };
+        } catch (ConnectionException $exception) {
+            throw $exception;
         } catch (\Throwable) {
             throw new RuntimeException($this->provider === 'local'
                 ? 'The CPU model server could not be reached. Start it and check MODEL_URL.'
@@ -195,6 +296,8 @@ class ModelClient
                 'max_tokens' => 6144,
                 'temperature' => 0.7,
             ]);
+        } catch (ConnectionException $exception) {
+            throw $exception;
         } catch (\Throwable) {
             throw new RuntimeException(__('model-settings.senopati_unreachable'));
         }

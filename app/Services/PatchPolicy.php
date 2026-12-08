@@ -8,6 +8,16 @@ class PatchPolicy
 {
     public function validate(array $files, array $originalFiles = []): string
     {
+        return $this->validateFiles($files, $originalFiles, browserProposal: false);
+    }
+
+    public function validateBrowserProposal(array $files, array $originalFiles): void
+    {
+        $this->validateFiles($files, $originalFiles, browserProposal: true);
+    }
+
+    private function validateFiles(array $files, array $originalFiles, bool $browserProposal): ?string
+    {
         if (! $files || count($files) > 5) {
             throw new InvalidArgumentException('A repair must change between one and five files.');
         }
@@ -17,7 +27,8 @@ class PatchPolicy
         foreach ($files as $path => $content) {
             if (! is_string($path) || ! is_string($content)
                 || ! preg_match('~^(?:(?:app|resources/views|routes|tests/Feature)/[A-Za-z0-9_./-]+\.php|public/[A-Za-z0-9_./-]+\.(?:js|css))$~D', $path)
-                || str_starts_with($path, 'public/build/') || str_contains($path, '..') || str_contains($path, '//') || str_contains($path, "\0")) {
+                || str_starts_with($path, 'public/build/') || str_contains($path, '..') || str_contains($path, '//') || str_contains($path, "\0")
+                || ($browserProposal && ! str_starts_with($path, 'public/'))) {
                 throw new InvalidArgumentException('The proposed patch contains a file outside the permitted repair scope.');
             }
             $bytes += strlen($content);
@@ -32,7 +43,7 @@ class PatchPolicy
                 $hasApplicationChange = true;
             }
         }
-        if ($bytes > 65536 || ! $test || ! $hasApplicationChange) {
+        if ($bytes > 65536 || (! $browserProposal && ! $test) || ! $hasApplicationChange) {
             throw new InvalidArgumentException('A repair needs a new regression test and must stay below 64 KB.');
         }
 

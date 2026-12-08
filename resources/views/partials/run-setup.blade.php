@@ -1,5 +1,7 @@
-<form id="qa-run-setup" class="run-setup" autocomplete="off" x-data
-    x-on:submit.prevent="const email = $refs.testEmail.value; const password = $refs.testPassword.value; $refs.testEmail.value = ''; $refs.testPassword.value = ''; $wire.startRun(email, password)">
+<form id="qa-run-setup" class="run-setup" autocomplete="off"
+    x-data="{ fields: [], nextFieldId: 0 }"
+    x-on:qa-run-queued.window="fields = []"
+    x-on:submit.prevent="const email = $refs.testEmail.value; const password = $refs.testPassword.value; const submitted = fields.filter(field => field.label.trim() || field.value).map(({ label, value }) => ({ label, value })); $refs.testEmail.value = ''; $refs.testPassword.value = ''; fields.forEach(field => field.value = ''); $wire.startRun(email, password, submitted)">
     <fieldset class="policy-field run-mode" @unless($canFixProject) aria-describedby="run-fix-availability" @endunless>
         <legend>{{ __('qa-workflow.run_mode') }}</legend>
         <div class="run-mode-options">
@@ -77,6 +79,30 @@
                 <label for="qa-test-password">{{ __('qa-workflow.test_password') }}</label>
                 <input id="qa-test-password" x-ref="testPassword" type="password" autocomplete="new-password" maxlength="512" @error('testPassword') aria-invalid="true" aria-describedby="qa-test-password-error" @enderror>
                 @error('testPassword') <p class="field-error" id="qa-test-password-error" role="alert" x-init="$el.closest('details').open = true">{{ $message }}</p> @enderror
+            </div>
+            <div class="form-stack">
+                <p class="field-hint" id="qa-test-fields-help">{{ __('qa-workflow.test_fields_help') }}</p>
+                <template x-for="field in fields" :key="field.id">
+                    <div class="qa-test-field-row">
+                        <div class="field">
+                            <label :for="'qa-test-field-label-' + field.id">{{ __('qa-workflow.test_field_label') }}</label>
+                            <input :id="'qa-test-field-label-' + field.id" x-model="field.label" maxlength="160">
+                        </div>
+                        <div class="field">
+                            <label :for="'qa-test-field-value-' + field.id">{{ __('qa-workflow.test_field_value') }}</label>
+                            <input :id="'qa-test-field-value-' + field.id" x-model="field.value" type="password" autocomplete="new-password" maxlength="512">
+                        </div>
+                        <button type="button" class="button button-secondary" x-on:click="fields = fields.filter(entry => entry.id !== field.id); $nextTick(() => $refs.addTestField.focus())">{{ __('qa-workflow.remove_test_field') }}</button>
+                    </div>
+                </template>
+                <div>
+                    <button type="button" class="button button-secondary" x-ref="addTestField" aria-describedby="qa-test-fields-help"
+                        x-bind:disabled="fields.length >= {{ \App\Services\GuidedRunInput::MAX_EXTRA_FIELDS }}"
+                        x-on:click="const id = nextFieldId++; fields.push({ id, label: '', value: '' }); $nextTick(() => document.getElementById('qa-test-field-label-' + id)?.focus())">{{ __('qa-workflow.add_test_field') }}</button>
+                </div>
+                @foreach ([...$errors->get('testFields'), ...array_merge([], ...array_values($errors->get('testFields.*')))] as $error)
+                    <p class="field-error" role="alert" x-init="$el.closest('details').open = true">{{ $error }}</p>
+                @endforeach
             </div>
             <label class="policy-option">
                 <input type="checkbox" wire:model="allowTestWrites" aria-describedby="qa-test-writes-help">

@@ -322,7 +322,7 @@ class Dashboard extends Component
         }
     }
 
-    public function startRun(QaRuleCatalog $catalog, #[SensitiveParameter] string $testEmail = '', #[SensitiveParameter] string $testPassword = ''): void
+    public function startRun(QaRuleCatalog $catalog, #[SensitiveParameter] string $testEmail = '', #[SensitiveParameter] string $testPassword = '', #[SensitiveParameter] array $testFields = []): void
     {
         $this->runGuidance = GuidedRunInput::guidance($this->runGuidance);
         $validated = $this->validate([
@@ -339,16 +339,25 @@ class Dashboard extends Component
             'runSectors.*' => __('qa-sectors.title'),
         ]);
         $testEmail = trim($testEmail);
+        $testFields = array_map(fn ($field) => is_array($field) && is_string($field['label'] ?? null) ? [...$field, 'label' => trim($field['label'])] : $field, $testFields);
         Validator::make(
-            ['testEmail' => $testEmail, 'testPassword' => $testPassword],
-            ['testEmail' => ['nullable', 'required_with:testPassword', 'email:rfc', 'max:254'], 'testPassword' => ['nullable', 'required_with:testEmail', 'max:512']],
+            ['testEmail' => $testEmail, 'testPassword' => $testPassword, 'testFields' => $testFields],
+            ['testEmail' => ['nullable', Rule::requiredIf($testFields === [] && $testPassword !== ''), 'email:rfc', 'max:254'],
+                'testPassword' => ['nullable', Rule::requiredIf($testFields === [] && $testEmail !== ''), 'max:512'],
+                'testFields' => ['array', 'list', 'max:'.GuidedRunInput::MAX_EXTRA_FIELDS], 'testFields.*' => ['array:label,value'],
+                'testFields.*.label' => ['required', 'string', 'max:160', 'distinct:ignore_case'], 'testFields.*.value' => ['required', 'string', 'max:512']],
             [],
-            ['testEmail' => __('qa-workflow.test_email'), 'testPassword' => __('qa-workflow.test_password')],
+            ['testEmail' => __('qa-workflow.test_email'), 'testPassword' => __('qa-workflow.test_password'), 'testFields' => __('qa-workflow.test_fields'),
+                'testFields.*.label' => __('qa-workflow.test_field_label'), 'testFields.*.value' => __('qa-workflow.test_field_value')],
         )->validate();
-        $credentials = $testEmail === '' ? null : ['email' => $testEmail, 'password' => $testPassword];
+        $credentials = array_filter(['email' => $testEmail, 'password' => $testPassword], fn (string $value): bool => $value !== '');
+        if ($testFields !== []) {
+            $credentials['fields'] = $testFields;
+        }
+        $credentials = $credentials === [] ? null : $credentials;
         $guidance = $this->runGuidance = GuidedRunInput::guidance($validated['runGuidance'] ?? null, $credentials);
         $allowWrites = $validated['allowTestWrites'];
-        if ($allowWrites && ($credentials === null || $guidance === '')) {
+        if ($allowWrites && $credentials === null) {
             throw ValidationException::withMessages(['allowTestWrites' => __('qa-workflow.test_writes_need_account')]);
         }
         $depth = $validated['reviewDepth'];
@@ -399,6 +408,7 @@ class Dashboard extends Component
         $this->runGuidance = '';
         $this->reset(['allowTestWrites', 'findingSector', 'findingSeverity']);
         ExecuteQaRun::dispatch($run->id);
+        $this->dispatch('qa-run-queued');
         $this->notice = __('messages.run_queued');
         $this->resetValidation('run');
     }

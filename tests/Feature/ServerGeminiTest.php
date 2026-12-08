@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Services\ModelClient;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
 use RuntimeException;
@@ -289,6 +290,28 @@ class ServerGeminiTest extends TestCase
         Http::assertSentCount(6);
     }
 
+    public function test_a_connection_failure_and_truncated_http_200_response_leave_time_for_a_valid_fallback(): void
+    {
+        config(['autoqa.senopati_api_key' => self::SENOPATI_KEY, 'autoqa.senopati_model' => 'qwen3:14b']);
+        Http::fake([
+            self::PREFERRED => Http::failedConnection(),
+            self::FALLBACK => Http::response(['candidates' => [['finishReason' => 'MAX_TOKENS']], 'responseId' => 'truncated-example']),
+            self::SENOPATI => Http::response($this->senopatiDecision()),
+        ]);
+
+        [$decision, $trace] = Context::scope(function (): array {
+            $decision = $this->serverGemini()->decide('Repair the date sort.', [], 20);
+
+            return [$decision, Context::getHidden('qa_model_attempts')];
+        }, hidden: ['qa_run_id' => 123, 'qa_model_attempts' => []]);
+
+        $this->assertSame(self::DECISION, $decision);
+        $this->assertSame(['connection_failed', 'output_token_limit', 'completed'], array_column($trace, 'outcome'));
+        $this->assertSame('truncated-example', $trace[1]['response_id']);
+        $this->assertStringNotContainsString(self::SENOPATI_KEY, json_encode($trace, JSON_THROW_ON_ERROR));
+        Http::assertSent(fn (Request $request): bool => $request->url() === self::SENOPATI);
+    }
+
     public function test_an_invalid_request_stops_without_exposing_the_provider_error_or_trying_other_keys(): void
     {
         config()->set('autoqa.senopati_api_key', self::SENOPATI_KEY);
@@ -309,6 +332,30 @@ class ServerGeminiTest extends TestCase
         }
 
         $this->assertSame([[self::PREFERRED, 'first-server-key']], $this->recordedAttempts());
+    }
+
+    public function test_a_rejected_response_schema_is_logged_and_retried_on_the_same_model_and_key(): void
+    {
+        $schema = ['type' => 'object', 'required' => ['tool']];
+        Http::fake([self::PREFERRED => Http::sequence()
+            ->push(['error' => ['status' => 'INVALID_ARGUMENT', 'message' => 'Unsupported responseJsonSchema involving first-server-key.']], 400)
+            ->push([...$this->geminiDecision(), 'usageMetadata' => ['promptTokenCount' => 1800]])]);
+
+        [$result, $trace] = Context::scope(function () use ($schema): array {
+            $decision = $this->serverGemini()->decide('Check the dashboard.', [], schema: $schema);
+
+            return [$decision, Context::getHidden('qa_model_attempts')];
+        }, hidden: ['qa_run_id' => 123, 'qa_model_attempts' => []]);
+
+        $this->assertSame(self::DECISION, $result);
+        $this->assertSame([[self::PREFERRED, self::KEYS[0]], [self::PREFERRED, self::KEYS[0]]], $this->recordedAttempts());
+        $retry = Http::recorded()->last()[0];
+        $this->assertArrayNotHasKey('responseJsonSchema', $retry['generationConfig']);
+        $this->assertSame('application/json', $retry['generationConfig']['responseMimeType']);
+        $this->assertStringContainsString(json_encode($schema, JSON_THROW_ON_ERROR), $retry['systemInstruction']['parts'][1]['text']);
+        $this->assertSame('response_schema', $trace[0]['request_issue']);
+        $this->assertSame(1800, $trace[1]['input_tokens']);
+        $this->assertStringNotContainsString(self::KEYS[0], json_encode($trace, JSON_THROW_ON_ERROR));
     }
 
     public function test_a_response_echoing_any_pooled_key_is_refused_without_fallback(): void

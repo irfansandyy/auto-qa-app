@@ -502,7 +502,7 @@
                                                 <h3 id="browser-activity-heading">{{ __('ui.browser_activity') }}</h3>
                                                 <p class="browser-stage" role="status" aria-live="polite" aria-atomic="true">{{ __('ui.browser_stage.'.$browserStage, ['number' => $latestBrowserStep?->sequence]) }}</p>
                                                 @if (is_array($run->report['guided_scenarios'] ?? null))
-                                                    <p class="field-hint">{{ __($latestBrowserStep ? 'run-results.scenarios.public_screenshots' : 'run-results.scenarios.text_evidence') }}</p>
+                                                    <p class="field-hint">{{ __(isset($run->report['guided_trace']) ? 'run-results.scenarios.redacted_evidence' : ($latestBrowserStep ? 'run-results.scenarios.public_screenshots' : 'run-results.scenarios.text_evidence')) }}</p>
                                                 @endif
                                             </div>
                                             @if ($latestBrowserStep)
@@ -569,11 +569,14 @@
 
                                 @include('partials.repair-visual-comparison')
 
-                                @if (is_array($run->report['artifacts'] ?? null) && count($run->report['artifacts']))
+                                @if (! empty($run->report['artifacts']) || isset($run->report['guided_trace']))
                                     <section class="finding-section" aria-labelledby="browser-evidence-heading">
                                         <h3 id="browser-evidence-heading">{{ __('ui.browser_evidence') }}</h3>
                                         <ul class="artifact-list">
-                                            @foreach ($run->report['artifacts'] as $artifact)
+                                            @if (isset($run->report['guided_trace']))
+                                                <li><a class="text-link" href="{{ route('runs.guided-trace', $run) }}">{{ __('run-results.scenarios.download_diagnostics') }}</a></li>
+                                            @endif
+                                            @foreach (($run->report['artifacts'] ?? []) as $artifact)
                                                 @if (is_array($artifact) && is_string($artifact['filename'] ?? null) && preg_match('/\Abrowser-[a-zA-Z0-9-]+\.(png|zip)\z/', $artifact['filename']))
                                                     <li>
                                                         <a class="text-link" href="{{ route('runs.evidence', [$run, $artifact['filename']]) }}" @if (str_ends_with($artifact['filename'], '.png')) target="_blank" rel="noopener noreferrer" @endif>

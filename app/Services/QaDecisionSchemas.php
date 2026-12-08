@@ -4,6 +4,8 @@ namespace App\Services;
 
 class QaDecisionSchemas
 {
+    public const GUIDED_BROWSER_TOOLS = ['click', 'fill', 'select', 'press', 'navigate', 'observe', 'remember', 'assert_result', 'assert_layout', 'finish_scenario', 'not_tested'];
+
     /** @return array<string, mixed> */
     public static function browserAction(): array
     {
@@ -26,12 +28,14 @@ class QaDecisionSchemas
 
     public static function guidedAction(): array
     {
-        return self::object([
-            'tool' => ['type' => 'string', 'enum' => ['click', 'fill', 'select', 'press', 'navigate', 'observe', 'remember', 'assert_result', 'assert_layout', 'finish_scenario', 'not_tested']],
+        $action = self::object([
+            'tool' => ['type' => 'string', 'enum' => self::GUIDED_BROWSER_TOOLS],
             'id' => ['type' => 'string'], 'other' => ['type' => 'string'], 'checkpoint' => ['type' => 'string'],
-            'check' => ['type' => 'string', 'enum' => ['visible', 'hidden', 'ordered', 'same_match', 'replaced']],
+            'check' => ['type' => 'string'],
             ...self::actionArguments(),
         ], ['tool']);
+
+        return self::object(['actions' => ['type' => 'array', 'items' => $action]], ['actions']);
     }
 
     /** @return array<string, mixed> */
@@ -50,6 +54,17 @@ class QaDecisionSchemas
             'patch_files' => ['type' => 'object', 'additionalProperties' => ['type' => 'string']],
             'regression_test' => ['type' => 'string'],
         ], ['diagnosis', 'patch_files', 'regression_test']);
+    }
+
+    public static function repairEdits(): array
+    {
+        return self::object([
+            'diagnosis' => ['type' => 'string'],
+            'edits' => ['type' => 'array', 'items' => self::object([
+                'path' => ['type' => 'string'], 'before' => ['type' => 'string'], 'after' => ['type' => 'string'],
+            ], ['path', 'before', 'after'])],
+            'regression_test' => ['type' => 'string'], 'regression_source' => ['type' => 'string'],
+        ], ['diagnosis', 'edits', 'regression_test', 'regression_source']);
     }
 
     /** @return array<string, mixed> */

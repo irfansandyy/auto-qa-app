@@ -287,6 +287,8 @@ summary::-webkit-details-marker { display: none; }
 .run-publication { max-width: 530px; }
 .qa-test-account > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .qa-test-account > summary > .dropdown-indicator { color: var(--muted); }
+.qa-test-field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); align-items: end; gap: 8px; }
+.qa-test-field-row > .button { justify-self: start; }
 .run-scope-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; padding-block: 2px; border-block: 1px solid var(--border); }
 .run-focus-groups { display: grid; gap: 12px; }
 .run-focus-group-label { margin-bottom: 5px; color: var(--muted); font-size: 11px; font-weight: 550; }

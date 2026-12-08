@@ -4,10 +4,28 @@ namespace App\Http\Controllers;
 
 use App\Models\QaRun;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\ResponseHeaderBag;
 
 class EvidenceController extends Controller
 {
+    public function guidedTrace(QaRun $run): JsonResponse
+    {
+        abort_unless($run->project?->user_id === auth()->id(), 404);
+        $events = $run->report['guided_trace'] ?? null;
+        abort_unless(is_array($events), 404);
+
+        $steps = $run->steps()->get(['sequence', 'kind', 'summary', 'data', 'created_at'])->map(fn ($step): array => [
+            'step' => $step->sequence, 'kind' => $step->kind, 'summary' => $step->summary,
+            'time' => $step->created_at?->toISOString(), 'screenshot' => $step->data['preview_artifact'] ?? null,
+        ])->all();
+
+        return response()->json(['run' => $run->id, 'steps' => $steps, 'events' => $events], headers: [
+            'Cache-Control' => 'private, no-store', 'X-Content-Type-Options' => 'nosniff',
+            'Content-Disposition' => 'attachment; filename="guided-run-'.$run->id.'-trace.json"',
+        ]);
+    }
+
     public function __invoke(QaRun $run, string $filename): BinaryFileResponse
     {
         abort_unless($run->project?->user_id === auth()->id(), 404);

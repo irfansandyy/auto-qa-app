@@ -120,8 +120,8 @@ export function validateAction(action, refs = new Set()) {
   if (['fill', 'select'].includes(action.tool) && (typeof action.value !== 'string' || action.value.length > 4096)) {
     throw new PolicyError('The action value must be a string of at most 4096 characters.');
   }
-  if ('sensitive' in action && (action.tool !== 'fill' || typeof action.sensitive !== 'boolean')) {
-    throw new PolicyError('Only fill actions can mark a value as sensitive.');
+  if ('sensitive' in action && (!['fill', 'select'].includes(action.tool) || typeof action.sensitive !== 'boolean')) {
+    throw new PolicyError('Only fill and select actions can mark a value as sensitive.');
   }
   if (action.tool === 'press' && !['Enter', 'Tab', 'Escape', 'Space', 'ArrowDown', 'ArrowUp'].includes(action.key)) {
     throw new PolicyError('Only Enter, Tab, Escape, Space, ArrowDown, and ArrowUp keys are allowed.');

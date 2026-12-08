@@ -87,6 +87,20 @@ class GitHubAppClientTest extends TestCase
         });
     }
 
+    public function test_a_long_stateless_installation_token_is_forwarded_unchanged(): void
+    {
+        $token = 'ghs_'.str_repeat('a', 40).'.'.str_repeat('b', 410).'.'.str_repeat('c', 64);
+        $this->fakeApi(['POST /app/installations/42/access_tokens' => [
+            'token' => $token, 'expires_at' => gmdate('c', time() + 3600), 'permissions' => ['contents' => 'write', 'pull_requests' => 'write'],
+        ]]);
+
+        $result = (new GitHubAppClient)->inspectRepository(self::REPOSITORY);
+
+        $this->assertSame(self::BASE, $result['head_sha']);
+        Http::assertSent(fn (Request $request): bool => $request->url() === 'https://api.github.com/repos/student/demo'
+            && $request->hasHeader('Authorization', 'Bearer '.$token));
+    }
+
     public function test_read_only_installation_is_reported_without_push_access(): void
     {
         $this->fakeApi(['POST /app/installations/42/access_tokens' => [

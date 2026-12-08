@@ -18,6 +18,10 @@ const privateScreenshotStyle = [
   '[data-autoqa-private], [data-private] { visibility: hidden !important; }',
 ].join('\n');
 
+function shortSecretPattern(secret, flags) {
+  return new RegExp(String.raw`(?<![\p{L}\p{N}])${secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\p{L}\p{N}])`, flags);
+}
+
 export class BrowserManager {
   constructor({ chromium, policy, evidenceDir, idleTimeout = 20 * 60 * 1000 }) {
     this.chromium = chromium;
@@ -47,10 +51,12 @@ export class BrowserManager {
     let result = String(value);
     for (const secret of session.secrets) {
       if (!secret) continue;
-      result = result.replaceAll(secret, '[redacted]');
-      if (session.guided) {
-        const encoded = new URLSearchParams({ value: secret }).toString().slice(6);
-        result = result.replaceAll(encoded, '[redacted]');
+      const variants = session.guided ? new Set([secret, new URLSearchParams({ value: secret }).toString().slice(6)]) : [secret];
+      for (const variant of variants) {
+        const search = session.guided && variant.length < 4
+          ? shortSecretPattern(variant, 'gu')
+          : variant;
+        result = result.replaceAll(search, '[redacted]');
       }
     }
     return result;
@@ -78,7 +84,7 @@ export class BrowserManager {
     try {
       const target = await this.policy.check(url, mode);
       const guided = profile === 'guided';
-      if (!guided) await mkdir(this.evidenceDir, { recursive: true, mode: 0o700 });
+      await mkdir(this.evidenceDir, { recursive: true, mode: 0o700 });
       this.browser ??= await this.chromium.launch({
         headless: true,
         chromiumSandbox: process.env.BROWSER_CHROMIUM_SANDBOX === 'true',
@@ -97,6 +103,7 @@ export class BrowserManager {
         network_errors: [], console_errors: [], logSequences: { network_errors: 0, console_errors: 0 }, lastUsed: Date.now(), busy: false,
         finished: false, tracing: !guided, sourceSha: null, documentStatus: null, documentUrl: null, documentResponse: null,
         javascriptErrors: 0, failedResources: 0,
+        guidedEvents: [], loginSubmitted: false,
       };
       if (session.tracing) await context.tracing.start({ screenshots: !readOnly, snapshots: !readOnly });
       await context.route('**/*', async (route) => {
@@ -108,6 +115,7 @@ export class BrowserManager {
           if (session.guided && !passiveMethods.has(request.method())) await this.guidedRequest(session, route, request);
           else await route.continue();
         } catch (error) {
+          if (session.guided && session.guidedEvents.length < 100) session.guidedEvents.push({ event: 'request_blocked', method: request.method() });
           this.log(session, 'network_errors', { url: redactUrl(request.url()), error: error instanceof PolicyError ? error.message : 'Network policy rejected the request.', blocked: true });
           await route.abort('blockedbyclient').catch(() => {});
         }
@@ -119,9 +127,11 @@ export class BrowserManager {
       page.on('download', (download) => download.cancel().catch(() => {}));
       page.on('console', (message) => {
         if (!session.guided && message.type() === 'error') this.log(session, 'console_errors', this.redact(session, message.text()).slice(0, 1000));
+        if (session.guided && message.type() === 'error' && session.guidedEvents.length < 100) session.guidedEvents.push({ event: 'console_error' });
       });
       page.on('pageerror', (error) => {
         if (session.readOnly || session.guided) session.javascriptErrors = Math.min(maxLogs, session.javascriptErrors + 1);
+        if (session.guided && session.guidedEvents.length < 100) session.guidedEvents.push({ event: 'script_error' });
         if (!session.guided) this.log(session, 'console_errors', this.redact(session, error.message).slice(0, 1000));
       });
       page.on('response', async (response) => {
@@ -146,6 +156,9 @@ export class BrowserManager {
           status: response.status(),
           ...(session.readOnly ? { main_document: mainDocument } : {}),
         });
+        if (session.guided && response.status() >= 400 && session.guidedEvents.length < 100) {
+          session.guidedEvents.push({ event: 'http_error', status: response.status(), method: response.request().method() });
+        }
         if (mainDocument) {
           try {
             const sha = await response.headerValue('x-autoqa-commit');
@@ -180,6 +193,7 @@ export class BrowserManager {
       throw new PolicyError('This request was skipped during guided QA.');
     }
     session.guidedWrite = null;
+    if (permission.loginUrl) session.loginSubmitted = true;
     const response = await route.fetch({ maxRedirects: 0 });
     try {
       const location = response.headers().location;
@@ -199,14 +213,14 @@ export class BrowserManager {
       const labels = [...(element.labels ?? [])].map((label) => label.innerText).join(' ');
       const text = [element.getAttribute('aria-label'), element.innerText, labels, element.name, element.id].filter(Boolean).join(' ').slice(0, 500);
       const password = form?.querySelectorAll('input[type="password"]');
-      const login = form && password?.length === 1 && password[0].value.length > 0
+      const submitLabels = [...(form?.elements ?? [])].filter((field) => field.type === 'submit').map((field) => field.innerText || field.value || field.getAttribute('aria-label')).join(' ');
+      const login = form && password?.length === 1
         && (element.formMethod || form.method).toLowerCase() === 'post'
-        && /(?:login|log[-_ ]?in|sign[-_ ]?in|masuk|session)/i.test(`${formUrl ?? ''} ${text}`);
+        && /(?:login|log[-_ ]?in|sign[-_ ]?in|masuk|session)/i.test(`${formUrl ?? ''} ${submitLabels}`);
       return {
-        type, text, loginUrl: login ? formUrl : null,
+        type, text, loginUrl: login && password[0].value.length > 0 ? formUrl : null,
         linkUrl: element instanceof HTMLAnchorElement ? element.href : null,
-        credentialField: element.tagName === 'INPUT' && (['password', 'email'].includes(type)
-          || (type === 'text' && /email|e-mail|username|user[-_ ]?name|login/i.test(text + ' ' + element.autocomplete))),
+        credentialField: login && (element.tagName === 'SELECT' || (element.tagName === 'INPUT' && ['password', 'email', 'text', 'number', 'tel', 'search'].includes(type))),
       };
     });
     if (sensitiveActions.test(control.text)) throw new PolicyError('This control is outside normal guided QA.');
@@ -214,7 +228,7 @@ export class BrowserManager {
       const link = assertSameOrigin(control.linkUrl, session.origin);
       if (sensitiveActions.test(decodeURIComponent(link.pathname))) throw new PolicyError('This link is outside normal guided QA.');
     }
-    if (action.tool === 'fill') {
+    if (['fill', 'select'].includes(action.tool)) {
       if (action.sensitive === true && !control.credentialField) throw new PolicyError('Test credentials can only be entered in a sign-in field.');
       if (control.type === 'password' && action.sensitive !== true) throw new PolicyError('Use the configured test credential for password fields.');
       if (action.sensitive === true) session.secrets.add(action.value);
@@ -395,7 +409,9 @@ export class BrowserManager {
   }
 
   async preview(session) {
-    if (!session.readOnly || session.previews >= maxPreviews) return null;
+    if ((!session.readOnly && !session.guided) || session.previews >= maxPreviews) return null;
+    if (session.guided && (!session.loginSubmitted || session.documentStatus >= 400
+      || await session.page.locator('input[type="password"]').count().catch(() => 1))) return null;
     const filename = `browser-${session.id}-preview-${++session.previews}.png`;
     try {
       assertSameOrigin(session.page.url(), session.origin);
@@ -410,12 +426,15 @@ export class BrowserManager {
 
   async capture(session, filename) {
     const path = join(this.evidenceDir, filename);
-    if (!session.readOnly) {
+    if (!session.readOnly && !session.guided) {
       await session.page.screenshot({ path, fullPage: false, animations: 'disabled' });
       return;
     }
     const url = session.page.url();
-    const bytes = await session.page.screenshot({ fullPage: false, timeout: 4000, style: privateScreenshotStyle });
+    const mask = session.guided ? [...session.secrets].filter(Boolean).flatMap((secret) =>
+      [secret, encodeURIComponent(secret), new URLSearchParams({ value: secret }).toString().slice(6)]
+        .map((text) => session.page.getByText(text.length < 4 ? shortSecretPattern(text, 'u') : text))) : [];
+    const bytes = await session.page.screenshot({ fullPage: false, timeout: 4000, style: privateScreenshotStyle, mask });
     if (session.page.url() !== url) throw new PolicyError('The page moved before the screenshot was ready.');
     await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
   }
@@ -435,7 +454,49 @@ export class BrowserManager {
       await session.page.setViewportSize(guidedViewport);
       const { horizontal_overflow_px: overflow } = await measureViewport(session.page, { ui: true, ux: false });
       if (!Number.isFinite(overflow) || session.page.url() !== url) throw new PolicyError('The page changed during the responsive check.');
-      return { type: 'layout', passed: overflow <= 1, width: guidedViewport.width, horizontal_overflow_px: Math.min(1000000, Math.ceil(overflow)) };
+      const preview = await this.preview(session);
+      const candidate = overflow > 1 ? await session.page.evaluate((baseline) => {
+        const currentOverflow = () => Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
+        const activeRules = (rules, depth = 0) => [...rules].slice(0, 350).flatMap((rule) => {
+          if (rule instanceof CSSStyleRule) return [rule];
+          if (depth < 2 && rule instanceof CSSMediaRule && matchMedia(rule.conditionText).matches) return activeRules(rule.cssRules, depth + 1);
+          return [];
+        });
+        let trials = 0;
+        for (const sheet of [...document.styleSheets].slice(0, 12)) {
+          if (!sheet.href) continue;
+          const asset = new URL(sheet.href);
+          if (asset.origin !== location.origin || !/^\/[a-z0-9_/-][a-z0-9_./-]*\.css$/i.test(asset.pathname) || asset.pathname.includes('..')) continue;
+          let rules;
+          try { rules = activeRules(sheet.cssRules).slice(0, 350); } catch { continue; }
+          for (const rule of rules) {
+            const selector = rule.selectorText;
+            if (!selector || !/^(?:[.#]?[a-zA-Z][\w-]*)(?: [.#]?[a-zA-Z][\w-]*){0,3}$/.test(selector)) continue;
+            for (const property of ['min-width', 'width', 'grid-template-columns']) {
+              const original = rule.style.getPropertyValue(property);
+              const grid = property === 'grid-template-columns';
+              if (grid ? !/^(?:\d{2,4}px\s+){1,3}\d{2,4}px$/.test(original)
+                : !/^\d{3,4}px$/.test(original) || parseInt(original, 10) <= 375) continue;
+              if (++trials > 30) return null;
+              const value = grid ? 'minmax(0, 1fr)' : property === 'min-width' ? '0' : '100%';
+              const declarations = `${property}: ${value};${grid ? ' width: 100%;' : ''}`;
+              const wrapping = `${selector} table { table-layout: fixed; max-width: 100%; } ${selector} table :is(th, td):last-child, ${selector} table :is(th, td) { overflow-wrap: anywhere; white-space: normal; }`;
+              for (const wrap of grid ? [false, true] : [false]) {
+                let index;
+                try {
+                  index = sheet.insertRule(`@media (max-width: 600px) { ${selector} { ${declarations} } ${wrap ? wrapping : ''} }`, sheet.cssRules.length);
+                  const after = currentOverflow();
+                  if (after <= 1 && baseline > 1) return { path: `public${asset.pathname}`, selector, property, original, value, after, ...(wrap ? { wrap: true } : {}) };
+                } catch { /* Ignore stylesheet rules that cannot be safely overridden. */ }
+                finally { if (Number.isInteger(index)) sheet.deleteRule(index); }
+              }
+            }
+          }
+        }
+        return null;
+      }, overflow) : null;
+      return { type: 'layout', passed: overflow <= 1, width: guidedViewport.width, horizontal_overflow_px: Math.min(1000000, Math.ceil(overflow)),
+        ...(candidate ? { responsive_repair: candidate } : {}), ...(preview ? { preview_artifact: preview } : {}) };
     } finally { await session.page.setViewportSize(original); }
   }
 
@@ -492,7 +553,7 @@ export class BrowserManager {
           passed: matchesUrl && snapshot.document_status >= 200 && snapshot.document_status < 300 && snapshot.has_visible_content,
         };
       }
-      const preview = frontendInspection ? null : action.tool === 'screenshot' || action.tool === 'finish' ? artifact : await this.preview(session);
+      const preview = frontendInspection || action.sensitive === true ? null : assertion?.preview_artifact ?? (action.tool === 'screenshot' || action.tool === 'finish' ? artifact : await this.preview(session));
       if (assertion && !assertion.passed && !session.guided) artifact = session.readOnly ? preview : await this.screenshot(session);
       return {
         snapshot,
@@ -515,7 +576,10 @@ export class BrowserManager {
       else if (action.tool === 'fill') {
         if (!session.guided && await locator.getAttribute('type') === 'password') session.secrets.add(action.value);
         await locator.fill(action.value);
-      } else if (action.tool === 'select') await locator.selectOption(action.value);
+      } else if (action.tool === 'select') {
+        if (action.sensitive === true) await locator.selectOption([{ value: action.value }, { label: action.value }]);
+        else await locator.selectOption(action.value);
+      }
       else if (locator) await locator.press(action.key);
       else await session.page.keyboard.press(action.key);
       if (session.guided) await session.page.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => {});
@@ -529,7 +593,7 @@ export class BrowserManager {
       await this.stopTrace(session);
       await session.context.close();
       this.sessions.delete(id);
-      return { closed: true, artifacts: session.artifacts };
+      return { closed: true, artifacts: session.artifacts, ...(session.guided ? { diagnostics: session.guidedEvents } : {}) };
     });
   }
 
