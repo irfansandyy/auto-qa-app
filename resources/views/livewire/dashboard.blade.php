@@ -4,7 +4,7 @@
     @endif
 
     <aside class="sidebar" aria-label="{{ __('ui.workspace_navigation') }}">
-        <a href="{{ route('dashboard') }}" class="brand">{{ __('ui.app_name') }}</a>
+        <a href="{{ route('dashboard') }}" class="brand" aria-label="Trace"><span class="brand-logo" aria-hidden="true"></span></a>
 
         @php
             $creatingProject = $panel === 'projects' && $showingProjectForm && ! $editingProjectId;

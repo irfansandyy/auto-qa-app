@@ -4,7 +4,7 @@
     <div class="docs-page">
         <header class="docs-header">
             <div class="docs-header-inner">
-                <a class="brand" href="{{ route(auth()->check() ? 'dashboard' : 'login') }}">Auto QA</a>
+                <a class="brand" href="{{ route(auth()->check() ? 'dashboard' : 'login') }}" aria-label="Trace"><span class="brand-logo" aria-hidden="true"></span></a>
                 <a class="button button-secondary" href="{{ route(auth()->check() ? 'dashboard' : 'login') }}">
                     {{ auth()->check() ? __('github-docs.workspace') : __('auth-ui.signin') }}
                 </a>

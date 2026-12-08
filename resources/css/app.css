@@ -171,6 +171,7 @@ h4 { font-size: 15px; font-weight: 650; }
 .sidebar { position: sticky; top: 0; display: flex; flex-direction: column; height: 100dvh; padding: 33px 18px 20px; background: var(--sidebar); color: var(--sidebar-text); }
 .brand { display: flex; align-items: center; color: var(--sidebar-emphasis); text-decoration: none; font-size: 22px; font-weight: 600; letter-spacing: -.4px; }
 .brand-light { color: var(--sidebar-accent); font-weight: 400; }
+.brand-logo { display: block; height: 30px; aspect-ratio: 2778 / 528; background-color: currentColor; -webkit-mask: url('/logo.png') center / contain no-repeat; mask: url('/logo.png') center / contain no-repeat; }
 .project-switcher { position: relative; margin-top: 28px; }
 .project-switcher > summary { display: flex; align-items: center; gap: 11px; min-height: 54px; padding: 8px 12px; border: 1px solid var(--sidebar-border); border-radius: 7px; background: var(--sidebar-selected); color: var(--sidebar-emphasis); }
 .project-switcher > summary:hover, .project-switcher[open] > summary { background: var(--sidebar-control-hover); }
@@ -423,6 +424,8 @@ pre { display: block; margin: 8px 0 0; padding: 14px; white-space: pre-wrap; ove
 .auth-shell { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); min-height: 100dvh; }
 .auth-story { display: flex; flex-direction: column; justify-content: space-between; padding: 48px clamp(32px, 6vw, 90px); background: var(--sidebar); color: var(--sidebar-text); }
 .auth-story > div { margin: 80px 0; }
+.auth-brand { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.auth-story .brand-tagline { max-width: none; margin: 0; color: var(--sidebar-accent); font-size: 13px; font-weight: 600; line-height: 1.4; letter-spacing: .2px; }
 .auth-story .eyebrow { color: var(--auth-eyebrow); }
 .auth-story h1 { font-size: clamp(28px, 3vw, 36px); line-height: 1.3; letter-spacing: -.6px; color: var(--sidebar-emphasis); }
 .auth-story p { max-width: 440px; margin-top: 18px; font-size: 14px; line-height: 1.8; color: var(--auth-copy); }
