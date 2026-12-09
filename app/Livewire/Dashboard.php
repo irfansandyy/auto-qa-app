@@ -22,6 +22,7 @@ use App\Services\TargetPolicy;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -631,11 +632,9 @@ class Dashboard extends Component
 
         return hash('sha256', serialize([
             $latest?->status,
-            $latest?->updated_at?->toIso8601String(),
-            $latest?->report['progress'] ?? null,
+            is_array($latest?->report['progress'] ?? null) ? Arr::except($latest->report['progress'], ['feed', 'updated_at']) : null,
             $selected?->status,
-            $selected?->updated_at?->toIso8601String(),
-            $selected?->report['progress'] ?? null,
+            is_array($selected?->report['progress'] ?? null) ? Arr::except($selected->report['progress'], ['feed', 'updated_at']) : null,
             $lastStep,
             $stepCount,
             $findingCount,

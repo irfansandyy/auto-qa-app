@@ -491,6 +491,10 @@
                                 @include('partials.run-guided-scenarios')
                                 @include('partials.run-repair-summary')
 
+                                @if ($runFinished)
+                                    @include('partials.run-agent-activity')
+                                @endif
+
                                 @if ($run->advanced && filled($safeGuidance = \App\Services\GuidedRunInput::guidance($run->guidance)))
                                     <details class="result-details">
                                         <summary>{{ __('ui.run_guidance') }}</summary>

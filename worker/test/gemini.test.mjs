@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
 import { Readable } from 'node:stream';
@@ -20,6 +21,14 @@ const input = {
   })),
 };
 
+function sseResponse(chunks, extraHeaders = {}) {
+  const payload = chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('');
+  return new Response(payload, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream', ...extraHeaders },
+  });
+}
+
 test('the authenticated gateway sends both production tool sets to GenerateContent', async (t) => {
   const declarations = JSON.parse(execFileSync('php', ['-r', String.raw`
     require 'vendor/autoload.php';
@@ -30,13 +39,13 @@ test('the authenticated gateway sends both production tool sets to GenerateConte
   `], { cwd: fileURLToPath(new URL('../../', import.meta.url)) }));
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.match(String(url), /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-4-hydrogen:generateContent/);
+    assert.match(String(url), /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-4-hydrogen:streamGenerateContent/);
     const body = JSON.parse(init.body);
     requests.push(body);
     const name = body.tools[0].functionDeclarations.at(-1).name;
-    return Response.json({ candidates: [{ content: { role: 'model', parts: [
+    return sseResponse([{ candidates: [{ content: { role: 'model', parts: [
       { functionCall: { name, args: { summary: 'Fixture' } } },
-    ] } }] });
+    ] } }] }]);
   });
   const token = 'test-worker-token-32-characters-long';
   const server = createServer({ token, manager: {} });
@@ -46,7 +55,15 @@ test('the authenticated gateway sends both production tool sets to GenerateConte
       method: 'POST', url: '/internal/gemini-turn',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     });
-    server.emit('request', request, { writeHead() {}, end: (body) => resolve(JSON.parse(body)) });
+    const response = Object.assign(new EventEmitter(), {
+      writableEnded: false,
+      writeHead() {},
+      end(body) {
+        this.writableEnded = true;
+        resolve(JSON.parse(body));
+      },
+    });
+    server.emit('request', request, response);
   });
 
   assert.equal((await turn(declarations[0])).calls[0].name, 'finish_qa');
@@ -61,9 +78,12 @@ test('the authenticated gateway sends both production tool sets to GenerateConte
     [{ ...tool, parameters: { type: 'object', properties: [] } }],
     [{ ...tool, parameters: { ...tool.parameters, required: ['not_declared'] } }],
     [{ ...tool, parameters: { type: 'object', properties: { nested: { type: 'array' } } } }],
+    ...[{ idle_timeout: 0 }, { idle_timeout: 301 }].map((bad) => null),
   ]) {
+    if (malformed === null) continue;
     assert.deepEqual(await turn(malformed), { error: { status: 400, issue: 'invalid_gateway_request' } });
   }
+  assert.equal((await geminiTurn({ ...input, idle_timeout: 301 })).error.issue, 'invalid_gateway_request');
   assert.equal(requests.length, 2);
 });
 
@@ -75,9 +95,12 @@ test('Google SDK sends the exact original signed content before ordered function
   ] };
   let request;
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    assert.match(String(url), /generativelanguage\.googleapis\.com\/.*:generateContent/);
+    assert.match(String(url), /generativelanguage\.googleapis\.com\/.*:streamGenerateContent/);
     request = JSON.parse(init.body);
-    return Response.json({ candidates: [{ content, finishReason: 'STOP' }] });
+    return sseResponse([
+      { candidates: [{ content: { role: 'model', parts: [content.parts[0]] } }] },
+      { candidates: [{ content: { role: 'model', parts: [content.parts[1], content.parts[2]] }, finishReason: 'STOP' }] },
+    ]);
   });
   const first = await geminiTurn(input);
   assert.deepEqual(JSON.parse(first.assistant), content);
@@ -109,7 +132,7 @@ test('Google SDK sends the exact original signed content before ordered function
 
 test('Google regional precondition returns its cause without resending the invalid request', async () => {
   let attempts = 0;
-  const result = await geminiTurn(input, () => ({ models: { generateContent: async () => {
+  const result = await geminiTurn(input, () => ({ models: { generateContentStream: async () => {
     attempts++;
     throw Object.assign(new Error(`FAILED_PRECONDITION: User location is not supported. ${input.api_key}`), { status: 400 });
   } } }));
@@ -129,12 +152,11 @@ test('an upstream schema rejection and project quota include distinct causes', a
   assert.deepEqual(await geminiTurn(input), { error: { status: 429, issue: 'rate_limit', retry_after: 30 } });
 });
 
-test('configured gateway base URL and CONNECT proxy route native calls without leaking proxy credentials', async (t) => {
-  const target = http.createServer((request, response) => {
-    response.writeHead(200, { 'content-type': 'application/json', 'retry-after': '12' });
-    response.end(JSON.stringify({
-      candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'inspect_page', args: {} } }] } }],
-    }));
+test('configured gateway base URL and CONNECT proxy route streamed SSE calls without leaking proxy credentials', async (t) => {
+  const target = http.createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream', 'retry-after': '12' });
+    response.write(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'Inspecting ' }] } }] })}\n\n`);
+    response.end(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'inspect_page', args: {} } }] }, finishReason: 'STOP' }] })}\n\n`);
   });
   await new Promise((resolve) => target.listen(0, '127.0.0.1', resolve));
   const targetAddress = target.address();
@@ -170,12 +192,122 @@ test('configured gateway base URL and CONNECT proxy route native calls without l
     proxy.close();
   });
 
-  const result = await geminiTurn(input, undefined, {
+  const events = [];
+  const result = await geminiTurn({ ...input, thinking: { thinkingLevel: 'MEDIUM' } }, undefined, {
     baseUrl: `http://127.0.0.1:${targetAddress.port}/gateway`,
     proxyUrl: `http://operator:secret-pass@127.0.0.1:${proxyAddress.port}`,
+    onProgress: (event) => events.push(event),
   });
 
   assert.equal(result.calls[0].name, 'inspect_page');
+  assert.equal(result.thoughts, 'Inspecting ');
+  assert.equal(events.some((event) => event.type === 'thought' && event.text === 'Inspecting '), true);
+  assert.equal(events.some((event) => event.type === 'tool_call' && event.name === 'inspect_page'), true);
   assert.equal(sawAuthority, `127.0.0.1:${targetAddress.port}`);
   assert.equal(sawProxyAuth, `Basic ${Buffer.from('operator:secret-pass').toString('base64')}`);
+});
+
+test('long-cooking SSE stream resets idle watchdog per chunk and succeeds past idle_timeout', { timeout: 5000 }, async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        const send = (chunk) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+        setTimeout(() => send({ candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'Step 1 ' }] } }] }), 400);
+        setTimeout(() => send({ candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'Step 2 ' }] } }] }), 850);
+        setTimeout(() => {
+          send({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'inspect_page', args: { url: '/home' } } }] }, finishReason: 'STOP' }] });
+          controller.close();
+        }, 1300);
+      },
+    });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  });
+
+  const result = await geminiTurn({ ...input, timeout: 6, idle_timeout: 1 });
+  assert.equal(result.calls[0].name, 'inspect_page');
+  assert.equal(result.thoughts, 'Step 1 Step 2 ');
+  const assistant = JSON.parse(result.assistant);
+  assert.deepEqual(assistant.parts, [
+    { thought: true, text: 'Step 1 Step 2 ' },
+    { functionCall: { name: 'inspect_page', args: { url: '/home' } } },
+  ]);
+});
+
+test('stalled SSE stream aborts cleanly when silent beyond idle_timeout', { timeout: 5000 }, async (t) => {
+  t.mock.method(globalThis, 'fetch', (_url, init) => new Promise((resolve) => {
+    const stream = new ReadableStream({
+      start(controller) {
+        init.signal?.addEventListener('abort', () => {
+          controller.error(init.signal.reason ?? new DOMException('Stalled', 'TimeoutError'));
+        }, { once: true });
+      },
+    });
+    resolve(new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  }));
+
+  const result = await geminiTurn({ ...input, timeout: 8, idle_timeout: 1 });
+  assert.deepEqual(result, { error: { status: null, issue: 'timeout' } });
+});
+
+test('server.mjs NDJSON gateway streams thought, tool_call, and result events', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => sseResponse([
+    { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'Checking controller routes.' }] } }] },
+    { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'navigate', args: { url: 'https://example.test/login' } } }] }, finishReason: 'STOP' }] },
+  ]));
+
+  const token = 'test-worker-token-32-characters-long';
+  const server = createServer({ token, manager: {} });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+
+  const res = await http.request({
+    hostname: '127.0.0.1',
+    port: server.address().port,
+    path: '/internal/gemini-turn',
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      accept: 'application/x-ndjson',
+    },
+  });
+  const lines = await new Promise((resolve, reject) => {
+    res.on('error', reject);
+    res.on('response', (response) => {
+      assert.match(response.headers['content-type'], /application\/x-ndjson/);
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('end', () => {
+        resolve(Buffer.concat(chunks).toString('utf8').trim().split('\n').map((line) => JSON.parse(line)));
+      });
+    });
+    res.end(JSON.stringify(input));
+  });
+
+  assert.equal(lines.some((line) => line.type === 'thought' && line.text === 'Checking controller routes.'), true);
+  assert.equal(lines.some((line) => line.type === 'tool_call' && line.name === 'navigate' && line.target === 'https://example.test/login'), true);
+  const terminal = lines.at(-1);
+  assert.equal(terminal.type, 'result');
+  assert.equal(terminal.turn.calls[0].name, 'navigate');
+});
+
+test('geminiTurn aborts a stalled transport via its hard timeout guard', { timeout: 5000 }, async (t) => {
+  t.mock.method(globalThis, 'fetch', (_url, init) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(init.signal.reason ?? new DOMException('Aborted', 'TimeoutError')), { once: true });
+  }));
+
+  const result = await geminiTurn({ ...input, timeout: 1 }, (options) => ({
+    models: {
+      generateContentStream: async () => {
+        await options.httpOptions.fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:streamGenerateContent', {});
+        return (async function* () {})();
+      },
+    },
+  }));
+
+  assert.deepEqual(result, { error: { status: null, issue: 'timeout' } });
 });

@@ -9,6 +9,7 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Sleep;
 use RuntimeException;
 
 class ModelClient
@@ -18,6 +19,10 @@ class ModelClient
     public const SERVER_PROVIDERS = ['local', 'server_gemini'];
 
     private const SENOPATI_BASE_URL = 'https://senopati.lab-alpro.com/llm-gateway/v1';
+
+    private const MAX_TOOL_RETRY_WAIT_MS = 20_000;
+
+    private const TOOL_RATE_WINDOW_SECONDS = 61.5;
 
     private string $provider = 'local';
 
@@ -32,11 +37,17 @@ class ModelClient
     /** @var array{string, int}|null */
     private ?array $toolGemini = null;
 
+    /** @var array<string, float> */
+    private array $toolGeminiCooldowns = [];
+
+    private bool $toolGooglePermanentFailure = false;
+
     private bool $useSenopatiTools = false;
 
     private ?string $toolFailure = null;
 
-    private float $lastToolRequest = 0;
+    /** @var array<string, list<array{start: float, end: float}>> */
+    private array $toolSlotHistory = [];
 
     public function forUser(User $user): self
     {
@@ -47,9 +58,11 @@ class ModelClient
         $client->apiKey = null;
         $client->geminiPool = null;
         $client->toolGemini = null;
+        $client->toolGeminiCooldowns = [];
+        $client->toolGooglePermanentFailure = false;
         $client->useSenopatiTools = false;
         $client->toolFailure = null;
-        $client->lastToolRequest = 0;
+        $client->toolSlotHistory = [];
         if (! in_array($client->provider, self::SERVER_PROVIDERS, true)) {
             $client->name = $user->model_name;
             $client->baseUrl = $user->model_base_url;
@@ -172,6 +185,10 @@ class ModelClient
             Context::addHidden('qa_model_stage', Context::getHidden('qa_tool_stage', 'browser_tool_turn'));
         }
         $this->toolFailure = null;
+        if ($history === [] && $this->provider === 'server_gemini' && ! $this->toolGooglePermanentFailure && $this->hasAvailableToolGemini()) {
+            $this->useSenopatiTools = false;
+            $this->toolGemini = null;
+        }
         if (! in_array($this->provider, ['gemini', 'server_gemini'], true) || $this->useSenopatiTools) {
             return $this->compatibleToolTurn($system, $initial, $history, $tools, $deadline, $assertActive);
         }
@@ -179,27 +196,51 @@ class ModelClient
         $pool = $this->geminiPool();
         $models = $this->provider === 'gemini' ? [preg_replace('~^models/~', '', $this->name)] : $pool->models();
         $keys = $this->provider === 'gemini' ? [$this->apiKey] : $pool->keys();
+        $feed = $this->activityFeed();
+        [$phase, $thinkingTitle] = $this->thinkingFeedMeta($history !== []);
         $lastFailure = new RuntimeException('No Google model is configured for native tool calls.');
         foreach ($models as $model) {
             foreach ($keys as $slot => $key) {
                 if ($this->toolGemini !== null && $this->toolGemini !== [$model, $slot]) {
                     continue;
                 }
+                if ($this->toolGemini === null && $this->isToolGeminiCooledDown($model, $slot)) {
+                    continue;
+                }
+                $slotKey = $this->toolGeminiKey($model, $slot);
                 $retries = ($this->toolGemini !== null || $this->provider === 'gemini' || count($keys) * count($models) === 1) ? 2 : 0;
                 $delay = 0;
                 for ($attempt = 0; $attempt <= $retries; $attempt++) {
-                    $this->waitForToolRequest($deadline, $assertActive, $delay, google: true);
+                    $this->waitForToolRequest($deadline, $assertActive, $delay, google: true, slotKey: $slotKey);
                     $started = hrtime(true);
+                    $requestStartedAt = $this->cooldownClock();
+                    $timeout = $this->toolTimeout($deadline);
+                    $idleTimeout = $this->toolIdleTimeout($timeout);
+                    $thinkingId = $feed?->startThinking($phase, $thinkingTitle, $model);
+                    $onEvent = $feed !== null ? function (array $event) use ($feed, $thinkingId): void {
+                        if (($event['type'] ?? null) === 'thought' && is_string($event['text'] ?? null)) {
+                            if (! $this->containsCredential($event['text'])) {
+                                $feed->updateThinking($thinkingId, $event['text']);
+                            }
+                        }
+                    } : null;
                     try {
-                        $timeout = $this->toolTimeout($deadline);
                         $result = app(BrowserWorker::class)->geminiTurn([
                             'model' => $model, 'api_key' => $key, 'system' => $system, 'initial' => $initial,
                             'history' => $history, 'tools' => $tools, 'thinking' => $pool->toolThinking($model),
-                            'timeout' => $timeout,
-                        ], $timeout);
+                            'timeout' => $timeout, 'idle_timeout' => $idleTimeout,
+                        ], $timeout, $onEvent, $assertActive);
                     } catch (RuntimeException $exception) {
-                        $this->recordDecision('gateway_error', $this->provider, $model, $slot + 1, $started, null, null, null, 'worker_unavailable');
-                        throw $exception;
+                        $previous = $exception->getPrevious();
+                        if ($previous instanceof ConnectionException && preg_match('/cURL error 28|timed out|deadline/i', $previous->getMessage()) === 1) {
+                            $result = ['error' => ['status' => null, 'issue' => 'timeout']];
+                        } else {
+                            $feed?->finishThinking($thinkingId, null, 'error', 'Worker unavailable');
+                            $this->recordDecision('gateway_error', $this->provider, $model, $slot + 1, $started, null, null, null, 'worker_unavailable');
+                            throw $exception;
+                        }
+                    } finally {
+                        $this->recordToolSlotTiming($slotKey, $requestStartedAt, $this->cooldownClock());
                     }
                     $error = $result['error'] ?? null;
                     $status = $error['status'] ?? null;
@@ -207,18 +248,33 @@ class ModelClient
                     $assistant = $result['assistant'] ?? null;
                     $calls = $result['calls'] ?? [];
                     if (is_string($assistant) && $this->containsCredential($assistant)) {
+                        $feed?->finishThinking($thinkingId, null, 'error', 'Redacted output');
                         $this->recordDecision('credential_echo', $this->provider, $model, $slot + 1, $started, $status, null, null);
                         throw new RuntimeException('The model returned credential-like output. Browser actions were paused.');
                     }
                     $usable = $error === null && is_string($assistant) && $calls !== [];
-                    $this->recordDecision($usable ? 'completed' : ($error === null ? 'incomplete_response' : 'http_error'),
+                    $outcome = match (true) {
+                        $usable => 'completed',
+                        $error === null => 'incomplete_response',
+                        $issue === 'timeout' => 'timeout',
+                        default => 'http_error',
+                    };
+                    $this->recordDecision($outcome,
                         $this->provider, $model, $slot + 1, $started, $status, $result['finish_reason'] ?? null,
                         $result['response_id'] ?? null, $issue, $result['input_tokens'] ?? null);
                     if ($usable) {
+                        $rawThoughts = is_string($result['thoughts'] ?? null) ? $result['thoughts'] : null;
+                        $safeThoughts = $rawThoughts !== null && ! $this->containsCredential($rawThoughts) ? $rawThoughts : null;
+                        $feed?->finishThinking($thinkingId, $safeThoughts, 'done');
                         $this->toolGemini = [$model, $slot];
 
                         return ['assistant' => $assistant, 'calls' => $calls];
                     }
+                    $feed?->finishThinking($thinkingId, null, 'error', match ($issue) {
+                        'rate_limit' => 'Rate limited',
+                        'timeout' => 'Timed out',
+                        default => 'Unavailable',
+                    });
                     $this->toolFailure = $issue ?? 'model_returned_no_calls';
                     $lastFailure = new RuntimeException(match ($issue) {
                         'invalid_gateway_request', 'invalid_gateway_history' => 'TRACE rejected the native tool request locally.',
@@ -232,18 +288,45 @@ class ModelClient
                         default => 'Google did not return a usable native tool call.',
                     }, $status ?? ($error === null ? 460 : 0));
                     if (in_array($issue, ['region_unavailable', 'billing_required'], true)) {
+                        $this->toolGooglePermanentFailure = true;
+
                         break 3;
                     }
+                    if (in_array($status, [401, 403, 404], true) || in_array($issue, ['model_unavailable', 'failed_precondition'], true)) {
+                        $this->toolGeminiCooldowns[$slotKey] = INF;
+                    } elseif ($status === 429 || $issue === 'rate_limit') {
+                        $cooldownSeconds = max(45, min(3600, (int) ($error['retry_after'] ?? 0)));
+                        $this->toolGeminiCooldowns[$slotKey] = $this->cooldownClock() + $cooldownSeconds;
+                    } elseif (in_array($status, [500, 502, 503, 504], true) || in_array($issue, ['timeout', 'provider_error'], true)) {
+                        $cooldownSeconds = max(20, min(300, (int) ($error['retry_after'] ?? 0)));
+                        $this->toolGeminiCooldowns[$slotKey] = $this->cooldownClock() + $cooldownSeconds;
+                    }
                     $delay = max((2 ** ($attempt + 1)) * 1000, (int) ($error['retry_after'] ?? 0) * 1000);
-                    if ((! in_array($status, [429, 502, 503, 504], true) && $issue !== 'timeout')
-                        || microtime(true) + $delay / 1000 >= $deadline) {
+                    $retryableHttp = in_array($status, [429, 500, 502, 503, 504], true);
+                    $retryableTransport = $issue === 'timeout' || ($status === null && $issue === 'provider_error');
+                    if (! $retryableHttp && ! $retryableTransport) {
+                        break;
+                    }
+                    if ($issue === 'timeout' && (($this->toolGemini !== null && $this->hasAvailableToolGemini($model, $slot))
+                        || $attempt >= 1 || ($deadline - microtime(true)) < 30)) {
+                        break;
+                    }
+                    if ($this->toolGemini !== null && $status === 429 && $delay > 15_000 && $this->hasAvailableToolGemini($model, $slot)) {
+                        break;
+                    }
+                    $effectiveWaitMs = $this->plannedToolWaitMs($slotKey, $delay, google: true);
+                    if ($delay > self::MAX_TOOL_RETRY_WAIT_MS
+                        || $effectiveWaitMs > self::MAX_TOOL_RETRY_WAIT_MS
+                        || microtime(true) + ($effectiveWaitMs / 1000.0) >= $deadline) {
                         break;
                     }
                 }
                 if ($this->toolGemini !== null || $this->provider === 'gemini') {
                     break 2;
                 }
-                if (! in_array($status, [401, 403, 404, 429, 502, 503, 504], true) && ! in_array($issue, ['timeout', 'failed_precondition'], true)) {
+                if (! in_array($status, [401, 403, 404, 429, 500, 502, 503, 504], true)
+                    && ! in_array($issue, ['timeout', 'failed_precondition'], true)
+                    && ! ($status === null && $issue === 'provider_error')) {
                     throw $lastFailure;
                 }
             }
@@ -266,13 +349,70 @@ class ModelClient
     /** Start a fresh conversation after discarding provider-specific history. */
     public function switchToolFallback(): bool
     {
-        if ($this->provider !== 'server_gemini' || $this->useSenopatiTools || ! $this->senopatiReady()
+        if ($this->provider !== 'server_gemini'
             || ! in_array($this->toolFailure, ['region_unavailable', 'billing_required', 'model_unavailable', 'rate_limit', 'timeout', 'provider_error', 'failed_precondition'], true)) {
             return false;
         }
-        $this->useSenopatiTools = true;
+        if (! $this->useSenopatiTools) {
+            if ($this->toolGemini !== null) {
+                $key = $this->toolGeminiKey($this->toolGemini[0], $this->toolGemini[1]);
+                $this->toolGeminiCooldowns[$key] = max($this->toolGeminiCooldowns[$key] ?? 0.0, $this->cooldownClock() + 45);
+            }
+            $this->toolGemini = null;
+            if (! $this->toolGooglePermanentFailure && $this->hasAvailableToolGemini()) {
+                return true;
+            }
+            if ($this->senopatiReady()) {
+                $this->useSenopatiTools = true;
 
-        return true;
+                return true;
+            }
+
+            return false;
+        }
+        if (! $this->toolGooglePermanentFailure && $this->hasAvailableToolGemini()) {
+            $this->useSenopatiTools = false;
+            $this->toolGemini = null;
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private function toolGeminiKey(string $model, int $slot): string
+    {
+        return $model.'|'.$slot;
+    }
+
+    private function isToolGeminiCooledDown(string $model, int $slot): bool
+    {
+        return ($this->toolGeminiCooldowns[$this->toolGeminiKey($model, $slot)] ?? 0.0) > $this->cooldownClock();
+    }
+
+    private function cooldownClock(): float
+    {
+        return now()->getPreciseTimestamp(3) / 1000.0;
+    }
+
+    private function hasAvailableToolGemini(?string $excludeModel = null, ?int $excludeSlot = null): bool
+    {
+        if ($this->provider !== 'server_gemini' || $this->toolGooglePermanentFailure) {
+            return false;
+        }
+        $pool = $this->geminiPool();
+        foreach ($pool->models() as $model) {
+            foreach ($pool->keys() as $slot => $unusedKey) {
+                if ($excludeModel === $model && $excludeSlot === $slot) {
+                    continue;
+                }
+                if (! $this->isToolGeminiCooledDown($model, $slot)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /** @return array{assistant: array, calls: array} */
@@ -321,8 +461,10 @@ class ModelClient
         )];
         $payload += $anthropic
             ? ['system' => $system, 'max_tokens' => 4096, 'tool_choice' => ['type' => 'any']]
-            : ['tool_choice' => $this->provider === 'openai' ? 'required' : 'auto'];
+            : ['tool_choice' => $this->provider === 'openai' ? 'required' : 'auto', ...($this->useSenopatiTools ? ['max_tokens' => 4096] : [])];
         $delay = 0;
+        $feed = $this->activityFeed();
+        [$phase, $thinkingTitle] = $this->thinkingFeedMeta($history !== []);
         for ($attempt = 0; $attempt <= 2; $attempt++) {
             $this->waitForToolRequest($deadline, $assertActive, $delay);
             $timeout = $this->toolTimeout($deadline);
@@ -330,11 +472,22 @@ class ModelClient
             $provider = $this->useSenopatiTools ? 'senopati' : $this->provider;
             $request = $this->useSenopatiTools ? $this->senopatiRequest($timeout) : $this->request($timeout);
             $path = ($this->useSenopatiTools ? self::SENOPATI_BASE_URL : $this->url()).($anthropic ? '/messages' : '/chat/completions');
+            $thinkingId = $feed?->startThinking($phase, $thinkingTitle, is_string($model) ? $model : null);
             try {
                 $response = $request->post($path, $payload);
-            } catch (ConnectionException) {
-                $this->recordDecision('connection_failed', $provider, $model, null, $started, null, null, null);
-                throw new RuntimeException('The model did not respond during browser review.');
+            } catch (ConnectionException $exception) {
+                $isTimeout = preg_match('/cURL error 28|timed out|deadline/i', $exception->getMessage()) === 1;
+                $this->toolFailure = $isTimeout ? 'timeout' : 'provider_error';
+                $feed?->finishThinking($thinkingId, null, 'error', $isTimeout ? 'Timed out' : 'Connection error');
+                $this->recordDecision($isTimeout ? 'timeout' : 'connection_failed', $provider, $model, null, $started, null, null, null);
+                $delay = (2 ** ($attempt + 1)) * 1000;
+                if ($attempt < 1 && microtime(true) + ($delay / 1000) + 15 < $deadline) {
+                    continue;
+                }
+
+                throw new RuntimeException($isTimeout
+                    ? 'The model timed out before completing the tool request.'
+                    : 'The model did not respond during browser review.');
             }
             $status = $response->status();
             $this->toolFailure = match ($status) {
@@ -343,13 +496,16 @@ class ModelClient
                 429 => 'rate_limit',
                 default => $response->successful() ? null : 'provider_error',
             };
+            $feed?->finishThinking($thinkingId, null, $response->successful() ? 'done' : 'error', $response->successful() ? null : 'HTTP '.$status);
             $this->recordDecision($response->successful() ? 'completed' : 'http_error', $provider, $model, null, $started, $status,
                 $response->json($anthropic ? 'stop_reason' : 'choices.0.finish_reason'), $response->header('x-request-id'),
                 $status === 429 ? 'rate_limit' : null);
             $retryAfter = $response->header('Retry-After');
             $seconds = ctype_digit($retryAfter) ? (int) $retryAfter : (strtotime($retryAfter) ?: 0) - time();
-            $delay = max((2 ** ($attempt + 1)) * 1000, min(86400, $seconds) * 1000);
-            if (! in_array($status, [429, 502, 503, 504], true) || microtime(true) + $delay / 1000 >= $deadline) {
+            $delay = max((2 ** ($attempt + 1)) * 1000, max(0, min(86400, $seconds)) * 1000);
+            if (! in_array($status, [429, 500, 502, 503, 504], true)
+                || $delay > self::MAX_TOOL_RETRY_WAIT_MS
+                || microtime(true) + $delay / 1000 >= $deadline) {
                 break;
             }
         }
@@ -379,24 +535,120 @@ class ModelClient
         return ['assistant' => $assistant, 'calls' => $calls];
     }
 
-    private function waitForToolRequest(float $deadline, callable $assertActive, int $delay, bool $google = false): void
+    private function waitForToolRequest(float $deadline, callable $assertActive, int $delay, bool $google = false, string $slotKey = 'compatible'): void
     {
-        $pace = $google ? min(60_000, max(0, (int) config('autoqa.gemini_tool_pace_ms', 12000))) : 0;
-        $next = max(microtime(true), $this->lastToolRequest + $pace / 1000) + $delay / 1000;
-        while ($next > microtime(true) && $next < $deadline) {
-            $assertActive();
-            usleep((int) min(1_000_000, max(0, ($next - microtime(true)) * 1_000_000)));
+        $waitMs = $this->plannedToolWaitMs($slotKey, $delay, $google);
+        if ($waitMs > 0) {
+            if (microtime(true) + ($waitMs / 1000.0) >= $deadline) {
+                $assertActive();
+                throw new RuntimeException('The browser review exhausted its time budget while waiting for the model.');
+            }
+            $remainingMs = $waitMs;
+            while ($remainingMs > 0) {
+                $assertActive();
+                $chunkMs = min(250, $remainingMs);
+                Sleep::for($chunkMs)->milliseconds();
+                $remainingMs -= $chunkMs;
+                if (microtime(true) >= $deadline) {
+                    throw new RuntimeException('The browser review exhausted its time budget while waiting for the model.');
+                }
+            }
         }
         $assertActive();
-        if ($next >= $deadline || microtime(true) >= $deadline) {
+        if (microtime(true) >= $deadline) {
             throw new RuntimeException('The browser review exhausted its time budget while waiting for the model.');
         }
-        $this->lastToolRequest = microtime(true);
+    }
+
+    private function toolPaceMs(bool $google): int
+    {
+        if (! $google) {
+            return 0;
+        }
+
+        return min(60_000, max(0, (int) config('autoqa.gemini_tool_pace_ms', 12000)));
+    }
+
+    private function slotReadyAt(string $slotKey, int $paceMs): float
+    {
+        $history = $this->toolSlotHistory[$slotKey] ?? [];
+        if ($paceMs <= 0 || $history === []) {
+            return 0.0;
+        }
+        $last = $history[array_key_last($history)];
+        $startSpacingMs = $paceMs + ($paceMs >= 10_000 ? 500 : 0);
+        $readyAt = max(
+            $last['start'] + $startSpacingMs / 1000.0,
+            $last['end'] + min($paceMs, 2000) / 1000.0,
+        );
+        if ($paceMs >= 1000) {
+            $maxPerMinute = max(1, (int) floor(60_000 / $paceMs));
+            if (count($history) >= $maxPerMinute) {
+                $oldestInWindow = $history[count($history) - $maxPerMinute];
+                $readyAt = max($readyAt, $oldestInWindow['end'] + self::TOOL_RATE_WINDOW_SECONDS);
+            }
+        }
+
+        return $readyAt;
+    }
+
+    private function plannedToolWaitMs(string $slotKey, int $delayMs, bool $google): int
+    {
+        $now = $this->cooldownClock();
+        $readyAt = $this->slotReadyAt($slotKey, $this->toolPaceMs($google));
+        $target = max($now + (max(0, $delayMs) / 1000.0), $readyAt);
+
+        return max(0, (int) ceil(($target - $now) * 1000));
+    }
+
+    private function recordToolSlotTiming(string $slotKey, float $startedAt, float $endedAt): void
+    {
+        $cutoff = $endedAt - (self::TOOL_RATE_WINDOW_SECONDS + 5.0);
+        $history = array_values(array_filter(
+            $this->toolSlotHistory[$slotKey] ?? [],
+            fn (array $entry): bool => $entry['end'] >= $cutoff,
+        ));
+        $history[] = ['start' => $startedAt, 'end' => max($startedAt, $endedAt)];
+        if (count($history) > 60) {
+            $history = array_slice($history, -60);
+        }
+        $this->toolSlotHistory[$slotKey] = $history;
     }
 
     private function toolTimeout(float $deadline): int
     {
-        return min(max(1, (int) config('autoqa.model_timeout', 90)), max(1, (int) floor($deadline - microtime(true))));
+        $base = max(1, (int) config('autoqa.model_timeout', 90));
+        $limit = Context::getHidden('qa_tool_stage') === 'repair_tool_turn'
+            ? min(max($base, 480), 600)
+            : min(max($base, 120), 240);
+
+        return min($limit, max(1, (int) floor($deadline - microtime(true))));
+    }
+
+    private function toolIdleTimeout(int $timeout): int
+    {
+        $idle = Context::getHidden('qa_tool_stage') === 'repair_tool_turn' ? 120 : 90;
+
+        return min($timeout, $idle);
+    }
+
+    private function activityFeed(): ?RunActivityFeed
+    {
+        if (! Context::hasHidden('qa_run_id')) {
+            return null;
+        }
+
+        return app(RunActivityFeed::class);
+    }
+
+    /** @return array{0: string, 1: string} */
+    private function thinkingFeedMeta(bool $hasHistory): array
+    {
+        if (Context::getHidden('qa_tool_stage') === 'repair_tool_turn') {
+            return ['repair', $hasHistory ? 'Thinking through next repair step' : 'Thinking through root cause & fix'];
+        }
+
+        return ['browser', $hasHistory ? 'Thinking through next browser action' : 'Planning live website inspection'];
     }
 
     private function inspectDecision(string $provider, ?string $model, int $started, ?Response $response, ?ConnectionException $error = null, ?int $keySlot = null, bool $allowFallback = false): ?array

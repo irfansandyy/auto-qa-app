@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
@@ -63,9 +65,59 @@ class BrowserWorker
         return $this->request('DELETE', $this->sessionPath($sessionId));
     }
 
-    public function geminiTurn(#[\SensitiveParameter] array $payload, int $timeout): array
+    public function geminiTurn(#[\SensitiveParameter] array $payload, int $timeout, ?callable $onEvent = null, ?callable $assertActive = null): array
     {
-        return $this->request('POST', '/internal/gemini-turn', $payload, $timeout + 2);
+        if ($onEvent === null) {
+            return $this->request('POST', '/internal/gemini-turn', $payload, $timeout + 15);
+        }
+
+        $idleTimeout = is_int($payload['idle_timeout'] ?? null) ? $payload['idle_timeout'] : min($timeout, 120);
+        $readTimeout = min($timeout + 15, max(10, $idleTimeout + 15));
+        $response = $this->sendWorkerRequest(
+            'POST',
+            '/internal/gemini-turn',
+            $payload,
+            $timeout + 15,
+            ['stream' => true, 'read_timeout' => $readTimeout],
+            ['Accept' => 'application/x-ndjson, application/json'],
+        );
+
+        if (! str_contains(strtolower((string) $response->header('Content-Type')), 'application/x-ndjson')) {
+            return $this->validateResult($response->json());
+        }
+
+        $body = $response->toPsrResponse()->getBody();
+        $buffer = '';
+        $turn = null;
+        try {
+            while (! $body->eof()) {
+                $chunk = $body->read(8192);
+                if ($chunk === '') {
+                    continue;
+                }
+                $buffer .= $chunk;
+                while (($newline = strpos($buffer, "\n")) !== false) {
+                    $line = trim(substr($buffer, 0, $newline));
+                    $buffer = substr($buffer, $newline + 1);
+                    if ($line === '') {
+                        continue;
+                    }
+                    $turn = $this->consumeNdjsonLine($line, $onEvent, $assertActive) ?? $turn;
+                }
+            }
+            if (trim($buffer) !== '') {
+                $turn = $this->consumeNdjsonLine(trim($buffer), $onEvent, $assertActive) ?? $turn;
+            }
+        } catch (ConnectionException $exception) {
+            if (Context::has('diagnostic_id')) {
+                RunDiagnostics::write('browser_request', 'connection_failed');
+            }
+            throw new RuntimeException('The private browser worker is unavailable. Start it and check BROWSER_WORKER_URL.', previous: $exception);
+        } finally {
+            $body->close();
+        }
+
+        return $this->validateResult($turn);
     }
 
     private function sessionPath(string $sessionId): string
@@ -79,6 +131,23 @@ class BrowserWorker
 
     private function request(string $method, string $path, #[\SensitiveParameter] array $data = [], ?int $timeout = null): array
     {
+        $response = $this->sendWorkerRequest($method, $path, $data, $timeout);
+
+        return $this->validateResult($response->json());
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     * @param  array<string, string>  $headers
+     */
+    private function sendWorkerRequest(
+        string $method,
+        string $path,
+        #[\SensitiveParameter] array $data = [],
+        ?int $timeout = null,
+        array $options = [],
+        array $headers = [],
+    ): Response {
         $token = (string) config('autoqa.browser_worker_token', config('autoqa.browser_token', ''));
         if (strlen($token) < 24) {
             throw new RuntimeException('Configure BROWSER_WORKER_TOKEN with at least 24 characters before running browser QA.');
@@ -87,9 +156,10 @@ class BrowserWorker
         $baseUrl = rtrim((string) config('autoqa.browser_worker_url', config('autoqa.browser_url', 'http://127.0.0.1:3001')), '/');
 
         try {
-            $response = Http::acceptJson()
+            /** @var PendingRequest $pending */
+            $pending = Http::acceptJson()
                 ->asJson()
-                ->withOptions(['proxy' => ''])
+                ->withOptions(['proxy' => '', ...$options])
                 ->withToken($token)
                 ->withHeaders(array_filter([
                     'X-Trace-Diagnostic' => Context::get('diagnostic_id'),
@@ -97,11 +167,13 @@ class BrowserWorker
                     'X-Trace-Run-Number' => Context::get('run_number'),
                     'X-Trace-Project' => Context::get('project_slug'),
                     'X-Trace-Attempt' => Context::get('attempt'),
+                    ...$headers,
                 ], fn ($value): bool => $value !== null))
                 ->connectTimeout(3)
                 ->withoutRedirecting()
-                ->timeout($timeout ?? (int) config('autoqa.browser_worker_timeout', 45))
-                ->send($method, $baseUrl.$path, $data ? ['json' => $data] : []);
+                ->timeout($timeout ?? (int) config('autoqa.browser_worker_timeout', 45));
+
+            $response = $pending->send($method, $baseUrl.$path, $data ? ['json' => $data] : []);
         } catch (ConnectionException $exception) {
             if (Context::has('diagnostic_id')) {
                 RunDiagnostics::write('browser_request', 'connection_failed');
@@ -109,8 +181,8 @@ class BrowserWorker
             throw new RuntimeException('The private browser worker is unavailable. Start it and check BROWSER_WORKER_URL.', previous: $exception);
         }
 
-        $result = $response->json();
         if (! $response->successful()) {
+            $result = $response->json();
             if (Context::has('diagnostic_id')) {
                 RunDiagnostics::write('browser_request', 'worker_rejected', ['http_status' => $response->status()]);
             }
@@ -121,6 +193,29 @@ class BrowserWorker
             throw new RuntimeException($message);
         }
 
+        return $response;
+    }
+
+    /** @return array<string, mixed> */
+    private function consumeNdjsonLine(string $line, callable $onEvent, ?callable $assertActive): ?array
+    {
+        $decoded = json_decode($line, true);
+        if (! is_array($decoded)) {
+            return null;
+        }
+        $assertActive?->__invoke();
+        if (($decoded['type'] ?? null) === 'result' && is_array($decoded['turn'] ?? null)) {
+            return $decoded['turn'];
+        }
+        if (is_string($decoded['type'] ?? null) && $decoded['type'] !== 'heartbeat') {
+            $onEvent($decoded);
+        }
+
+        return null;
+    }
+
+    private function validateResult(mixed $result): array
+    {
         if (! is_array($result)) {
             throw new RuntimeException('The browser worker returned an invalid response.');
         }

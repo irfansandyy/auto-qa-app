@@ -162,6 +162,7 @@ return [
         'tool_gateway_rejected' => 'TRACE rejected the tool request. Share the run link with support.',
         'provider_region_unavailable' => 'The provider does not serve this deployment region. Check the configured model connection.',
         'provider_prerequisite' => 'The provider reported a project prerequisite. Check project access and billing.',
+        'provider_timeout' => 'The model timed out while drafting the repair. Start another run or choose a faster model in Settings.',
         'provider_interrupted' => 'The provider did not complete the tool request. Share the run link with support.',
         'model_returned_no_calls' => 'The provider returned without calling a repair tool.',
         'model_unavailable' => 'Configure a model that supports native function calling to propose a repair.',

@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Http\Middleware\ApplyUiPreferences;
+use App\Services\RunActivityFeed;
 use Closure;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
@@ -16,6 +17,7 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->useLangPath($this->app->resourcePath('lang'));
+        $this->app->singleton(RunActivityFeed::class);
     }
 
     /**

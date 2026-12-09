@@ -60,6 +60,203 @@ document.addEventListener('alpine:init', () => {
         },
     }));
 
+    Alpine.data('traceAgentStream', ({ endpoint, initialProgress, active, labels }) => ({
+        progress: initialProgress || {},
+        active: Boolean(active),
+        labels: labels || {},
+        nowMs: Date.now(),
+        manualToggles: {},
+        pinnedToBottom: true,
+        pollTimer: null,
+        tickTimer: null,
+        inFlight: false,
+        visibilityHandler: null,
+
+        init() {
+            if (this.active && endpoint) {
+                this.tickTimer = setInterval(() => {
+                    this.nowMs = Date.now();
+                }, 1000);
+                this.visibilityHandler = () => {
+                    if (!document.hidden && this.active) {
+                        this.poll();
+                    }
+                };
+                document.addEventListener('visibilitychange', this.visibilityHandler);
+                this.scheduleNextPoll(900);
+            }
+            this.$nextTick(() => this.scrollToLatest());
+        },
+
+        destroy() {
+            if (this.pollTimer !== null) {
+                clearTimeout(this.pollTimer);
+                this.pollTimer = null;
+            }
+            if (this.tickTimer !== null) {
+                clearInterval(this.tickTimer);
+                this.tickTimer = null;
+            }
+            if (this.visibilityHandler) {
+                document.removeEventListener('visibilitychange', this.visibilityHandler);
+                this.visibilityHandler = null;
+            }
+        },
+
+        scheduleNextPoll(delay = 1200) {
+            if (this.pollTimer !== null) {
+                clearTimeout(this.pollTimer);
+            }
+            if (!this.active || !endpoint) {
+                return;
+            }
+            this.pollTimer = setTimeout(() => this.poll(), delay);
+        },
+
+        async poll() {
+            if (!this.active || !endpoint || this.inFlight) {
+                return;
+            }
+            if (document.hidden) {
+                this.scheduleNextPoll(1500);
+                return;
+            }
+            this.inFlight = true;
+            try {
+                const response = await fetch(endpoint, {
+                    headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                    credentials: 'same-origin',
+                    cache: 'no-store',
+                });
+                if (response.ok) {
+                    const data = await response.json();
+                    if (data?.progress && typeof data.progress === 'object') {
+                        this.progress = data.progress;
+                        this.nowMs = Date.now();
+                        this.$nextTick(() => this.scrollToLatest());
+                    }
+                    if (data?.finished) {
+                        this.active = false;
+                        this.$wire?.refreshRunStatus();
+                        return;
+                    }
+                }
+            } catch {
+                // Retry on next cadence without disrupting the UI.
+            } finally {
+                this.inFlight = false;
+                if (this.active) {
+                    this.scheduleNextPoll(1200);
+                }
+            }
+        },
+
+        feed() {
+            return Array.isArray(this.progress?.feed) ? this.progress.feed : [];
+        },
+
+        activeModel() {
+            const items = this.feed();
+            for (let i = items.length - 1; i >= 0; i--) {
+                if (items[i]?.status === 'running' && items[i]?.model) {
+                    return items[i].model;
+                }
+            }
+            for (let i = items.length - 1; i >= 0; i--) {
+                if (items[i]?.model) {
+                    return items[i].model;
+                }
+            }
+            return null;
+        },
+
+        isExpanded(item) {
+            if (!item || item.kind !== 'thinking') {
+                return false;
+            }
+            if (Object.hasOwn(this.manualToggles, item.id)) {
+                return Boolean(this.manualToggles[item.id]);
+            }
+            return item.status === 'running' && Boolean(item.thought);
+        },
+
+        toggleThought(item) {
+            if (!item || item.kind !== 'thinking') {
+                return;
+            }
+            this.manualToggles = {
+                ...this.manualToggles,
+                [item.id]: !this.isExpanded(item),
+            };
+        },
+
+        thoughtHeading(item) {
+            if (!item) {
+                return '';
+            }
+            if (item.status === 'running') {
+                return item.title || this.labels.thinking || 'Thinking';
+            }
+            const duration = this.formatDuration(item);
+            if (!duration) {
+                return item.title || this.labels.thinking || 'Thinking';
+            }
+            return (this.labels.thoughtFor || 'Thought for :duration').replace(':duration', duration);
+        },
+
+        formatDuration(item) {
+            if (!item) {
+                return '';
+            }
+            let ms = typeof item.duration_ms === 'number' ? item.duration_ms : null;
+            if (ms === null && item.status === 'running' && item.started_at) {
+                const parsed = Date.parse(item.started_at);
+                if (Number.isFinite(parsed)) {
+                    ms = Math.max(0, this.nowMs - parsed);
+                }
+            }
+            if (ms === null) {
+                return '';
+            }
+            if (ms < 1000 && item.status !== 'running') {
+                return `${(ms / 1000).toFixed(1)}s`;
+            }
+            const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+            const minutes = Math.floor(totalSeconds / 60);
+            const seconds = totalSeconds % 60;
+            if (minutes > 0) {
+                return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+            }
+            return `${totalSeconds}s`;
+        },
+
+        metricLabel(type, count) {
+            if (!count || count <= 0) {
+                return '';
+            }
+            const pair = this.labels[type] || '';
+            const parts = pair.split('|');
+            const template = count === 1 ? parts[0] : (parts[1] || parts[0]);
+            return template.replace(':count', String(count));
+        },
+
+        onListScroll(event) {
+            const el = event?.target;
+            if (!el) {
+                return;
+            }
+            this.pinnedToBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 32;
+        },
+
+        scrollToLatest() {
+            const el = this.$refs.streamList;
+            if (!el || !this.pinnedToBottom) {
+                return;
+            }
+            el.scrollTop = el.scrollHeight;
+        },
+    }));
+
     Alpine.data('traceRunSetup', (operator, project, version) => ({
         fields: [],
         nextFieldId: 0,

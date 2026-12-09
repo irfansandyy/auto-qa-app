@@ -18,7 +18,7 @@ const manager = new BrowserManager({
   evidenceDir: process.env.BROWSER_EVIDENCE_DIR ?? process.env.EVIDENCE_DIR ?? fileURLToPath(new URL('../storage/app/private/evidence/', import.meta.url)),
 });
 const server = createServer({ token: process.env.BROWSER_WORKER_TOKEN, manager });
-server.requestTimeout = 180000;
+server.requestTimeout = 660000;
 server.headersTimeout = 10000;
 server.listen(port, host, () => console.log(`Private Auto QA browser worker ready on ${host}:${port}.`));
 

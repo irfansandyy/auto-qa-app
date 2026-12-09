@@ -9,6 +9,23 @@ use Symfony\Component\HttpFoundation\ResponseHeaderBag;
 
 class EvidenceController extends Controller
 {
+    public function liveActivity(QaRun $run): JsonResponse
+    {
+        abort_unless($run->project?->user_id === auth()->id(), 404);
+
+        $run->loadMissing(['steps:id,run_id,sequence,summary', 'findings:id,run_id']);
+
+        return response()->json([
+            'run_id' => $run->id,
+            'status' => $run->status,
+            'finished' => $run->isFinished(),
+            'progress' => $run->progressSummary(),
+        ], headers: [
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
     public function guidedTrace(QaRun $run): JsonResponse
     {
         abort_unless($run->project?->user_id === auth()->id(), 404);

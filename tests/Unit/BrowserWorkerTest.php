@@ -122,4 +122,54 @@ class BrowserWorkerTest extends TestCase
 
         (new BrowserWorker)->start('http://localhost:8080/', 'local', true);
     }
+
+    public function test_gemini_turn_gives_worker_fifteen_extra_seconds_to_serialize_timeouts(): void
+    {
+        $observedTimeout = null;
+        Http::fake(['http://127.0.0.1:3001/internal/gemini-turn' => function ($request, array $options) use (&$observedTimeout) {
+            $observedTimeout = $options['timeout'];
+
+            return Http::response(['assistant' => null, 'calls' => []]);
+        }]);
+
+        (new BrowserWorker)->geminiTurn(['model' => 'gemini-4-hydrogen'], 180);
+
+        $this->assertSame(195, $observedTimeout);
+    }
+
+    public function test_gemini_turn_streams_ndjson_events_and_returns_final_result(): void
+    {
+        $ndjson = implode("\n", [
+            json_encode(['type' => 'heartbeat'], JSON_THROW_ON_ERROR),
+            json_encode(['type' => 'thought', 'text' => 'Inspecting route sorting logic.'], JSON_THROW_ON_ERROR),
+            json_encode(['type' => 'tool_call', 'name' => 'read_source', 'target' => 'app/Http/Controllers/HomeController.php'], JSON_THROW_ON_ERROR),
+            json_encode(['type' => 'result', 'turn' => [
+                'assistant' => '{"role":"model","parts":[{"functionCall":{"name":"read_source","args":{"path":"app/Http/Controllers/HomeController.php"}}}]}',
+                'calls' => [['name' => 'read_source', 'id' => null, 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php']]],
+                'thoughts' => 'Inspecting route sorting logic.',
+            ]], JSON_THROW_ON_ERROR),
+        ])."\n";
+
+        Http::fake(['http://127.0.0.1:3001/internal/gemini-turn' => Http::response($ndjson, 200, ['Content-Type' => 'application/x-ndjson'])]);
+
+        $events = [];
+        $activeChecks = 0;
+        $turn = (new BrowserWorker)->geminiTurn(
+            ['model' => 'gemini-4-hydrogen', 'idle_timeout' => 120],
+            480,
+            function (array $event) use (&$events): void {
+                $events[] = $event;
+            },
+            function () use (&$activeChecks): void {
+                $activeChecks++;
+            },
+        );
+
+        $this->assertSame('read_source', $turn['calls'][0]['name']);
+        $this->assertSame(4, $activeChecks);
+        $this->assertSame([
+            ['type' => 'thought', 'text' => 'Inspecting route sorting logic.'],
+            ['type' => 'tool_call', 'name' => 'read_source', 'target' => 'app/Http/Controllers/HomeController.php'],
+        ], $events);
+    }
 }

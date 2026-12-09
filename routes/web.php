@@ -50,6 +50,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/projects/{projectSlug}/{section}/{runId?}', Dashboard::class)
         ->where('projectSlug', '[a-z0-9-]+')->where('runId', 'run-[1-9][0-9]{0,18}')->whereIn('section', ['runs', 'rules', 'files', 'changes', 'git', 'pull-requests'])
         ->name('projects.workspace');
+    Route::get('/runs/{run}/activity', [EvidenceController::class, 'liveActivity'])->name('runs.activity');
     Route::get('/runs/{run}/guided-trace', [EvidenceController::class, 'guidedTrace'])->name('runs.guided-trace');
     Route::get('/runs/{run}/evidence/{filename}', EvidenceController::class)
         ->where('filename', 'browser-[a-zA-Z0-9-]+\.(png|zip)')

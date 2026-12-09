@@ -66,6 +66,7 @@ final class NativeRepair
             ->filter(fn ($finding): bool => ($finding->evidence['category'] ?? null) !== 'dependency')
             ->sortBy(fn ($finding): array => [
                 $statusOrder[$finding->status] ?? 9,
+                ($finding->evidence['rule'] ?? null) === 'model_observed_defect' ? 0 : 1,
                 $severityOrder[$finding->severity] ?? 9,
                 $finding->id,
             ]);
@@ -73,13 +74,17 @@ final class NativeRepair
             ->filter(fn ($finding): bool => ($finding->evidence['category'] ?? null) === 'dependency')
             ->sortBy(fn ($finding): array => [$severityOrder[$finding->severity] ?? 9, $finding->id])
             ->take(4);
-        $this->findings = $codeRepairable->concat($advisories)->take(24)->keyBy('id')->all();
+        $selectedFindings = $codeRepairable->isNotEmpty()
+            ? $codeRepairable->take(12)
+            : $advisories;
+        $this->findings = $selectedFindings->keyBy('id')->all();
         $details = array_map(fn ($finding): array => [
             'id' => $finding->id, 'title' => $finding->title, 'severity' => $finding->severity,
             'expected' => $finding->expected, 'observed' => $finding->actual,
             'evidence' => array_intersect_key($finding->evidence ?? [], array_flip([
                 'sector', 'category', 'rule', 'code', 'path', 'line', 'url', 'viewport',
-                'document_status', 'reproduction_steps', 'remediation', 'suggested_change',
+                'document_status', 'reproduction_steps', 'root_cause_analysis', 'suggested_code_fix',
+                'remediation', 'suggested_change',
             ])),
         ], array_values($this->findings));
         if ($this->tree === []) {
@@ -88,11 +93,11 @@ final class NativeRepair
 
         $initial = json_encode([
             'revision' => $run->base_sha, 'expected_behavior' => $run->expected_behavior, 'findings' => $details,
-            'repository_paths' => array_slice(array_keys($this->tree), 0, 120),
+            'repository_paths' => array_slice(array_keys($this->tree), 0, 80),
             'guidance' => GuidedRunInput::guidance($run->guidance),
             'reserved_paths' => array_slice($reserved, 0, 24), 'verification' => $this->verificationCapability($run),
         ], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
-        $deadline = Context::getHidden('qa_repair_deadline', microtime(true) + 240);
+        $deadline = Context::getHidden('qa_repair_deadline', microtime(true) + max(10, min(600, (int) config('autoqa.model_repair_timeout', 600))));
         $calls = 0;
         $history = [];
         $responses = [];
@@ -109,6 +114,7 @@ final class NativeRepair
                     $initial = json_encode([...json_decode($initial, true, flags: JSON_THROW_ON_ERROR),
                         'retained_candidate' => ['paths' => array_keys($this->files), 'digest' => $this->digest(),
                             'attempted_findings' => array_values($this->attempted)],
+                        'already_read_paths' => array_keys($this->read),
                     ], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
                     RunDiagnostics::event($run, 'repair_model', 'fallback_started', ['calls' => $calls]);
 
@@ -121,6 +127,7 @@ final class NativeRepair
                     'billing_required', 'failed_precondition' => 'provider_prerequisite',
                     'model_unavailable' => 'model_unavailable',
                     'rate_limit' => 'provider_rate_limited',
+                    'timeout' => 'provider_timeout',
                     default => match ($exception->getCode()) {
                         400, 422 => 'provider_rejected_tools',
                         429 => 'provider_rate_limited',
@@ -146,6 +153,9 @@ final class NativeRepair
                 $output = ['error' => 'The tool budget has ended.', 'code' => 'budget_exhausted'];
                 if ($this->decision === null && $calls < self::MAX_CALLS && microtime(true) < $deadline) {
                     $calls++;
+                    $feed = app(RunActivityFeed::class);
+                    [$toolTitle, $toolTarget] = $this->activityToolMeta(is_string($name) ? $name : null, is_array($arguments) ? $arguments : []);
+                    $toolEntryId = $feed->startTool('repair', $toolTitle, $toolTarget);
                     try {
                         if (($id !== null && ! is_string($id)) || ! is_string($name) || ! is_array($arguments)) {
                             throw new InvalidArgumentException('malformed_call');
@@ -164,6 +174,11 @@ final class NativeRepair
                         if ($id !== null) {
                             $responses[$id][$key] = $output;
                         }
+                        $feed->finishTool(
+                            $toolEntryId,
+                            isset($output['error']) ? 'error' : 'done',
+                            $this->activityToolDetail($name, $output),
+                        );
                         RunDiagnostics::event($run, 'repair_tool', isset($output['error']) ? 'rejected' : 'completed', [
                             'tool' => $name, 'tool_call' => $calls,
                         ]);
@@ -171,17 +186,22 @@ final class NativeRepair
                         $reason = $exception->getMessage();
                         $output = $this->toolError($reason, is_string($arguments['path'] ?? null) ? $arguments['path'] : null);
                         $this->lastReason = $output['code'];
+                        $feed->finishTool($toolEntryId, 'error', $output['code']);
                         RunDiagnostics::event($run, 'repair_tool', $output['code'], ['tool' => in_array($name, array_column(self::tools(), 'name'), true) ? $name : 'unknown', 'tool_call' => $calls]);
                     } catch (RuntimeException $exception) {
                         $assertActive();
                         $this->lastReason = 'source_unavailable';
                         $output = $this->toolError($this->lastReason);
+                        $feed->finishTool($toolEntryId, 'error', $this->lastReason);
                         RunDiagnostics::event($run, 'repair_tool', $this->lastReason, ['tool_call' => $calls]);
                     }
                 }
                 $results[] = ['id' => $id, 'name' => $name, 'output' => $output];
             }
             $history[] = ['assistant' => $turn['assistant'], 'results' => $results];
+        }
+        if ($this->files === [] && $this->decision === null && microtime(true) >= $deadline && $this->lastReason === 'no_edit_staged') {
+            $this->lastReason = 'repair_budget';
         }
 
         return [
@@ -190,6 +210,57 @@ final class NativeRepair
             'addressed' => $this->decision['finding_ids'] ?? [],
             'reason' => $this->files !== [] ? 'candidate_retained' : $this->lastReason,
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $arguments
+     * @return array{0: string, 1: ?string}
+     */
+    private function activityToolMeta(?string $name, array $arguments): array
+    {
+        $path = is_string($arguments['path'] ?? null) ? $arguments['path'] : null;
+
+        return match ($name) {
+            'search_source' => ['Search source', is_string($arguments['query'] ?? null) && trim($arguments['query']) !== '' ? $arguments['query'] : ($arguments['prefix'] ?? null)],
+            'read_source' => ['Read file', $path],
+            'stage_edit' => ['Staged code edit', $path],
+            'candidate_diff' => ['Inspect candidate diff', null],
+            'verification_capability' => ['Check test environment', null],
+            'stage_regression' => ['Stage regression test', $path],
+            'verify_candidate' => ['Verify repair in sandbox', null],
+            'finish_repair' => ['Finalize repair proposal', null],
+            default => ['Run repair tool', is_string($name) ? $name : null],
+        };
+    }
+
+    /** @param  array<string, mixed>  $output */
+    private function activityToolDetail(string $name, array $output): ?string
+    {
+        if (isset($output['error'])) {
+            return is_string($output['code'] ?? null) ? $output['code'] : 'Rejected';
+        }
+
+        return match ($name) {
+            'search_source' => match (true) {
+                is_array($output['matches'] ?? null) => count($output['matches']).' match(es)',
+                is_int($output['count'] ?? null) => $output['count'].' file(s)',
+                default => null,
+            },
+            'read_source' => 'L'.($output['start'] ?? 1).' · '.($output['total_lines'] ?? '?').' lines',
+            'stage_edit' => 'Staged',
+            'candidate_diff' => count($output['changes'] ?? []).' file(s)',
+            'verification_capability' => is_string($output['blocker'] ?? null)
+                ? 'Blocked: '.$output['blocker']
+                : (is_string($output['method'] ?? null) ? strtoupper($output['method']) : null),
+            'stage_regression' => 'Test staged',
+            'verify_candidate' => match ($output['status'] ?? null) {
+                'passed' => 'Passed',
+                'regression_passed' => 'Regression passed',
+                default => is_string($output['status'] ?? null) ? ucfirst($output['status']) : 'Checked',
+            },
+            'finish_repair' => 'Ready',
+            default => null,
+        };
     }
 
     private static function tools(): array

@@ -276,6 +276,12 @@ class TraceWorkflowImprovementsTest extends TestCase
             ['title' => 'Advisory 1', 'severity' => 'high', 'status' => 'needs_review', 'expected' => 'Update dep', 'actual' => 'Old lockfile', 'evidence' => ['category' => 'dependency', 'sector' => 'security']],
             ['title' => 'Hard-coded debug true', 'severity' => 'high', 'status' => 'needs_review', 'expected' => 'Debug off', 'actual' => 'debug=true', 'evidence' => ['category' => 'security', 'sector' => 'security', 'path' => 'config/app.php', 'rule' => 'debug_default']],
             ['title' => 'Horizontal overflow on mobile', 'severity' => 'medium', 'status' => 'observed', 'expected' => 'Fits 390px', 'actual' => '24 px overflow', 'evidence' => ['category' => 'frontend', 'sector' => 'ui', 'code' => 'horizontal_overflow']],
+            ['title' => 'Progress bar discrepancy', 'severity' => 'medium', 'status' => 'observed', 'expected' => 'Matches completed tasks', 'actual' => 'Stays at 0%', 'evidence' => [
+                'sector' => 'backend',
+                'rule' => 'model_observed_defect',
+                'root_cause_analysis' => 'Progress counter uses stale computed array.',
+                'suggested_code_fix' => 'Recalculate completedCount after status update.',
+            ]],
         ]);
 
         $github = $this->mock(GitHubAppClient::class);
@@ -287,8 +293,12 @@ class TraceWorkflowImprovementsTest extends TestCase
         $model->shouldReceive('toolTurn')->once()->ordered()->andReturnUsing(function (string $system, string $initial): array {
             $decoded = json_decode($initial, true, flags: JSON_THROW_ON_ERROR);
             $titles = array_column($decoded['findings'], 'title');
-            $this->assertSame('Horizontal overflow on mobile', $titles[0]);
-            $this->assertSame('Hard-coded debug true', $titles[1]);
+            $this->assertSame('Progress bar discrepancy', $titles[0]);
+            $this->assertSame('Horizontal overflow on mobile', $titles[1]);
+            $this->assertSame('Hard-coded debug true', $titles[2]);
+            $this->assertNotContains('Advisory 1', $titles);
+            $this->assertSame('Progress counter uses stale computed array.', $decoded['findings'][0]['evidence']['root_cause_analysis']);
+            $this->assertSame('Recalculate completedCount after status update.', $decoded['findings'][0]['evidence']['suggested_code_fix']);
             $this->assertContains('resources/views/home.blade.php', $decoded['repository_paths']);
             $this->assertContains('app/Http/Controllers/HomeController.php', $decoded['repository_paths']);
 
@@ -303,5 +313,47 @@ class TraceWorkflowImprovementsTest extends TestCase
         });
 
         app(NativeRepair::class)->propose($run, $model, $tree, [], fn () => null, fn () => ['status' => 'pending']);
+    }
+
+    public function test_native_repair_preserves_already_read_paths_on_fallback_and_reports_provider_timeout(): void
+    {
+        $owner = User::factory()->create(['model_provider' => 'server_gemini']);
+        $project = Project::factory()->for($owner)->local()->publishing()->create([
+            'repository_url' => self::REPOSITORY,
+            'deployed_sha' => self::SHA,
+        ]);
+        $run = QaRun::factory()->for($project)->create(['base_sha' => self::SHA, 'run_mode' => QaRun::CHECK_AND_FIX]);
+        $run->findings()->create([
+            'title' => 'Progress bar defect',
+            'severity' => 'medium',
+            'status' => 'observed',
+            'expected' => 'Updates cleanly',
+            'actual' => 'Stays stale',
+            'evidence' => ['sector' => 'backend', 'rule' => 'model_observed_defect'],
+        ]);
+
+        $github = $this->mock(GitHubAppClient::class);
+        $github->shouldReceive('readFiles')->once()->andReturn(['app/Http/Controllers/HomeController.php' => "<?php\nclass HomeController {}\n"]);
+        $tree = [['path' => 'app/Http/Controllers/HomeController.php', 'size' => 30]];
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturn([
+            'assistant' => 'a1',
+            'calls' => [['id' => 'c1', 'name' => 'read_source', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php']]],
+        ]);
+        $model->shouldReceive('toolTurn')->once()->ordered()->andThrow(new \RuntimeException('Model timed out', 0));
+        $model->shouldReceive('switchToolFallback')->once()->andReturnTrue();
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturnUsing(function (string $system, string $initial): array {
+            $decoded = json_decode($initial, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertSame(['app/Http/Controllers/HomeController.php'], $decoded['already_read_paths']);
+
+            throw new \RuntimeException('Senopati timed out');
+        });
+        $model->shouldReceive('toolFailure')->once()->andReturn('timeout');
+
+        $result = app(NativeRepair::class)->propose($run, $model, $tree, [], fn () => null, fn () => ['status' => 'pending']);
+
+        $this->assertSame([], $result['files']);
+        $this->assertSame('provider_timeout', $result['reason']);
     }
 }

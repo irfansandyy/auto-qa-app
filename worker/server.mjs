@@ -53,9 +53,42 @@ export function createServer({ token, manager }) {
       if (request.method === 'POST' && path === '/internal/gemini-turn') {
         stage = 'gemini_turn';
         const { geminiTurn } = await import('./gemini.mjs');
-        const turn = await geminiTurn(await readJson(request, 8 * 1024 * 1024));
-        log(turn.error?.issue ?? 'completed', turn.error?.status ?? 200);
-        return send(200, turn);
+        const payload = await readJson(request, 8 * 1024 * 1024);
+        const clientAbort = new AbortController();
+        const onClose = () => {
+          if (!response.writableEnded) {
+            clientAbort.abort();
+          }
+        };
+        response.on('close', onClose);
+        try {
+          if (/\bapplication\/x-ndjson\b/i.test(request.headers.accept ?? '')) {
+            response.writeHead(200, {
+              'content-type': 'application/x-ndjson; charset=utf-8',
+              'cache-control': 'no-store',
+              'x-content-type-options': 'nosniff',
+              'x-accel-buffering': 'no',
+            });
+            const turn = await geminiTurn(payload, undefined, {
+              signal: clientAbort.signal,
+              onProgress: (event) => {
+                if (!response.writableEnded) {
+                  response.write(`${JSON.stringify(event)}\n`);
+                }
+              },
+            });
+            log(turn.error?.issue ?? 'completed', turn.error?.status ?? 200);
+            if (!response.writableEnded) {
+              response.end(`${JSON.stringify({ type: 'result', turn })}\n`);
+            }
+            return;
+          }
+          const turn = await geminiTurn(payload, undefined, { signal: clientAbort.signal });
+          log(turn.error?.issue ?? 'completed', turn.error?.status ?? 200);
+          return send(200, turn);
+        } finally {
+          response.off('close', onClose);
+        }
       }
       if (request.method === 'GET' && path === '/health') return send(200, await manager.health());
       if (request.method === 'POST' && path === '/sessions') {

@@ -65,6 +65,7 @@ class QaAgent
         if ($run->status !== 'queued') {
             return;
         }
+        app(RunActivityFeed::class)->reset();
         $session = null;
         try {
             $identity = $run->automatic ? [] : $this->makeQaIdentity($run);
@@ -595,6 +596,7 @@ class QaAgent
         $filesReviewed = (int) ($review['coverage']['files_reviewed'] ?? 0)
             + (int) ($review['coverage']['migrations_reviewed'] ?? 0)
             + (int) ($review['coverage']['readability_files_reviewed'] ?? 0);
+        app(RunActivityFeed::class)->recordStage('audit', 'Audited source code and dependencies', null, $filesReviewed.' files');
         $this->recordProgress($run, 'auditing_source', 'Completed source and dependency audit.', 64, ['files_audited' => $filesReviewed]);
 
         return $review['coverage'];
@@ -770,6 +772,7 @@ class QaAgent
             $run->findings()->create([...$finding, 'evidence' => [...$finding['evidence'], 'url' => $url]]);
         }
         if ($review['frontend']['status'] === 'reviewed') {
+            app(RunActivityFeed::class)->recordStage('audit', 'Audited desktop & mobile layout, accessibility, and security', $url, 'Frontend & hardening');
             $this->step($run, 'observe', 'Checked desktop and mobile layout and accessibility signals.', [
                 'message' => 'frontend_scan', ...$this->browserStepData($observation), 'viewports' => $review['frontend']['viewports'],
             ]);
@@ -1089,7 +1092,7 @@ class QaAgent
         $timeout = (int) config('autoqa.model_repair_timeout', 600);
         if ($guidedFailure) {
             try {
-                $patch = $this->requestGuidedRepairEdits($project, $repairContext, min($timeout, 120));
+                $patch = $this->requestGuidedRepairEdits($project, $repairContext, min($timeout, 210));
             } catch (RuntimeException|InvalidArgumentException $exception) {
                 $this->assertActive($run);
                 if ($exception->getCode() === 400 || count($repairContext['source']) <= 2) {
@@ -1097,7 +1100,7 @@ class QaAgent
                 }
                 $this->step($run, 'diagnosis', 'Retrying the model with a smaller source context.');
                 $repairContext['source'] = array_slice($repairContext['source'], 0, 2, preserve_keys: true);
-                $patch = $this->requestGuidedRepairEdits($project, $repairContext, min($timeout, 90));
+                $patch = $this->requestGuidedRepairEdits($project, $repairContext, min($timeout, 150));
             }
         } else {
             $patch = $this->userModel($project)->decide($patchInstruction, $repairContext, $timeout, QaDecisionSchemas::repair());
@@ -1231,7 +1234,7 @@ class QaAgent
         $hasPhpunit = in_array('composer.json', array_column($tree, 'path'), true)
             && array_intersect(['phpunit.xml', 'phpunit.xml.dist'], array_column($tree, 'path')) !== [];
         $remainingChecks = 2;
-        $deadline = microtime(true) + max(10, min(300, (int) config('autoqa.model_repair_timeout', 240)));
+        $deadline = microtime(true) + max(10, min(600, (int) config('autoqa.model_repair_timeout', 600)));
         Context::addHidden('qa_repair_deadline', $deadline);
 
         $retain = function (array $files, ?string $test, array $findings, bool $verify) use ($run, $sha, $origin, $hasPhpunit, $actions, $fullReplay, $deadline, &$remainingChecks): array {
@@ -1735,6 +1738,16 @@ class QaAgent
     {
         $this->assertActive($run);
         $report = $this->includeModelAttempts($report);
+        $latestFeed = $run->fresh()?->report['progress']['feed'] ?? app(RunActivityFeed::class)->entries();
+        if (is_array($latestFeed) && $latestFeed !== []) {
+            $finishedAt = now()->toIso8601String();
+            $report['agent_feed'] = array_map(
+                static fn (array $entry): array => ($entry['status'] ?? null) === 'running'
+                    ? [...$entry, 'status' => 'done', 'finished_at' => $entry['finished_at'] ?? $finishedAt]
+                    : $entry,
+                array_slice(array_values(array_filter($latestFeed, 'is_array')), -40),
+            );
+        }
         if (isset($run->report['rule_results'])) {
             $report['rule_results'] = app(RuleExecution::class)->finalize($run, ($report['checked_pages'] ?? []) !== []);
         }

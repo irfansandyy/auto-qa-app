@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\QaRun;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Str;
 use RuntimeException;
 
@@ -64,6 +65,7 @@ PROMPT;
         $sourceConflict = false;
         $signingIn = false;
         $state = [];
+        Context::addHidden('qa_redacted_secrets', $secrets);
 
         try {
             $assertActive();
@@ -133,6 +135,9 @@ PROMPT;
                     $output = ['error' => 'The action budget was reached.'];
                     if ($summary === null && $steps < $limit && microtime(true) < $deadline) {
                         $steps++;
+                        $feed = app(RunActivityFeed::class);
+                        [$toolTitle, $toolTarget] = $this->activityToolMeta(is_string($name) ? $name : null, is_array($arguments) ? $arguments : []);
+                        $toolEntryId = $feed->startTool('browser', $toolTitle, $toolTarget);
                         try {
                             if (! is_array($arguments) || ! is_string($name)) {
                                 throw new RuntimeException('Malformed tool call.');
@@ -140,6 +145,7 @@ PROMPT;
                             if ($name === 'finish_qa') {
                                 $summary = $this->requiredText($arguments, 'summary', 1600);
                                 $output = ['completed' => true, 'passive_errors' => $this->browser->guidedEvents($session)];
+                                $feed->finishTool($toolEntryId, 'done', 'Summary ready');
                             } elseif ($name === 'report_bug') {
                                 if ($observations === 0) {
                                     throw new RuntimeException('Observe or interact with the page before recording a defect.');
@@ -155,6 +161,7 @@ PROMPT;
                                 }
                                 $scenarios[] = $this->clean($report, $secrets);
                                 $output = ['recorded' => true, 'passive_errors' => $events];
+                                $feed->finishTool($toolEntryId, 'done', 'Defect saved');
                                 $progress('Recorded a browser finding.', $preview ? ['preview_artifact' => $preview] : []);
                             } else {
                                 $action = $this->browserAction($name, $arguments, $turnStart['snapshot'], $state['snapshot']);
@@ -172,6 +179,7 @@ PROMPT;
                                     }
                                 }
                                 $output = $this->observation($state);
+                                $feed->finishTool($toolEntryId, 'done', $name === 'navigate' && is_string($currentUrl) ? 'Loaded' : null);
                                 $progress(match ($name) {
                                     'navigate' => 'Opened a page.',
                                     'inspect_page' => 'Inspected the page at desktop and mobile widths.',
@@ -179,6 +187,7 @@ PROMPT;
                                 }, $state);
                             }
                         } catch (RuntimeException $exception) {
+                            $feed->finishTool($toolEntryId, 'error', $this->clean($exception->getMessage(), $secrets));
                             if ($sourceConflict) {
                                 throw $exception;
                             }
@@ -216,6 +225,7 @@ PROMPT;
             $detail = $signingIn ? 'Sign-in was not confirmed. Check the disposable test account and its form fields.' : $exception->getMessage();
             $diagnostics[] = ['event' => 'tool_review_interrupted', 'detail' => $this->clean($detail, $secrets)];
         } finally {
+            Context::forgetHidden(['qa_redacted_secrets']);
             if (is_string($session)) {
                 try {
                     $closed = $this->browser->close($session);
@@ -239,6 +249,32 @@ PROMPT;
             'summary' => $this->clean($summary, $secrets), 'observed' => $observations > 0, 'checked_pages' => array_keys($pages),
             'budget' => ['steps' => $steps, 'limit' => $limit, 'model_decisions' => count($history), 'time_limit_seconds' => $timeLimit,
                 'exhausted' => $summary === null && ($steps >= $limit || microtime(true) >= $deadline), 'rules_considered' => count($rules), 'surface_pages' => array_keys($pages), 'source_files_read' => array_keys($source['excerpts'] ?? [])]];
+    }
+
+    /**
+     * @param  array<string, mixed>  $arguments
+     * @return array{0: string, 1: ?string}
+     */
+    private function activityToolMeta(?string $name, array $arguments): array
+    {
+        return match ($name) {
+            'navigate' => ['Open page', is_string($arguments['url'] ?? null) ? $arguments['url'] : null],
+            'inspect_page' => ['Inspect layout & accessibility', null],
+            'interact' => [
+                match ($arguments['action'] ?? null) {
+                    'click' => 'Click element',
+                    'fill' => 'Fill input',
+                    'hover' => 'Hover element',
+                    'scroll' => 'Scroll page',
+                    'press' => 'Press key',
+                    default => 'Interact with page',
+                },
+                is_string($arguments['role_or_selector'] ?? null) ? $arguments['role_or_selector'] : null,
+            ],
+            'report_bug' => ['Record browser finding', is_string($arguments['title'] ?? null) ? $arguments['title'] : null],
+            'finish_qa' => ['Complete browser review', null],
+            default => ['Run browser step', is_string($name) ? $name : null],
+        };
     }
 
     private function observeRevision(array $state, ?string $sourceSha, bool &$conflict): ?string

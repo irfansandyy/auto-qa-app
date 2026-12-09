@@ -25,7 +25,25 @@ class QaRun extends Model
 
     public const PUBLICATION_MODES = ['draft', 'review_first', 'auto_merge'];
 
+    public const TERMINAL_STATUSES = [
+        'completed',
+        'blocked',
+        'failed',
+        'cancelled',
+        'report_ready',
+        'suggestion_ready',
+        'ready_to_publish',
+        'ready_for_review',
+        'verification_failed',
+        'needs_configuration',
+    ];
+
     public const REVIEW_DEPTHS = ['standard', 'extended'];
+
+    public function isFinished(): bool
+    {
+        return in_array($this->status, self::TERMINAL_STATUSES, true);
+    }
 
     protected $guarded = ['id', 'number', 'diagnostic_id'];
 
@@ -110,6 +128,7 @@ class QaRun extends Model
      *     findings_count: int,
      *     started_at_iso: ?string,
      *     estimate_key: string,
+     *     feed: list<array<string, mixed>>,
      * }
      */
     public function progressSummary(): array
@@ -191,6 +210,9 @@ class QaRun extends Model
         $filesAudited = (int) ($progress['files_audited'] ?? ($this->report['audit']['repository']['files_reviewed'] ?? 0));
         $findingsCount = $this->findings->count();
 
+        $rawFeed = $progress['feed'] ?? $this->report['agent_feed'] ?? [];
+        $feed = is_array($rawFeed) ? array_values(array_filter($rawFeed, 'is_array')) : [];
+
         return [
             'stages' => $stages,
             'current_stage' => $currentStage,
@@ -204,6 +226,7 @@ class QaRun extends Model
             'estimate_key' => $this->run_mode === self::CHECK_AND_FIX
                 ? 'check_and_fix'
                 : ($this->review_depth === 'extended' ? 'extended' : 'standard'),
+            'feed' => $feed,
         ];
     }
 }

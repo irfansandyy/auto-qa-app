@@ -162,6 +162,7 @@ return [
         'tool_gateway_rejected' => 'TRACE menolak permintaan alat. Bagikan tautan pengujian ke dukungan.',
         'provider_region_unavailable' => 'Penyedia tidak melayani wilayah ini. Periksa koneksi model.',
         'provider_prerequisite' => 'Penyedia melaporkan prasyarat proyek. Periksa akses dan penagihan proyek.',
+        'provider_timeout' => 'Model kehabisan waktu saat menyusun perbaikan. Mulai ulang jalankan atau pilih model yang lebih cepat di Pengaturan.',
         'provider_interrupted' => 'Penyedia tidak menyelesaikan permintaan alat. Lihat tautan pengujian untuk hasil dari penyedia.',
         'model_returned_no_calls' => 'Penyedia selesai tanpa memanggil alat perbaikan.',
         'model_unavailable' => 'Atur model yang mendukung pemanggilan fungsi untuk membuat usulan perbaikan.',

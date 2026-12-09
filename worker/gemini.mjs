@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import http from 'node:http';
 import https from 'node:https';
+import { Readable } from 'node:stream';
 import tls from 'node:tls';
 
 const functionName = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
@@ -84,7 +85,7 @@ function briefError(error, retryAfter) {
           : /FAILED_PRECONDITION/i.test(body) ? 'failed_precondition'
             : status === 400 && /schema|functionDeclaration|functionResponse|thought.?signature/i.test(body) ? 'upstream_tool_schema'
               : status === 400 ? 'invalid_request'
-                : /timeout|timed out|abort/i.test(body) ? 'timeout' : 'provider_error';
+                : (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timeout|timed out|abort/i.test(body)) ? 'timeout' : 'provider_error';
   const headerDelay = /^\d+$/.test(retryAfter ?? '') ? Number(retryAfter) : (Date.parse(retryAfter) - Date.now()) / 1000;
   const bodyDelay = Number(body.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/)?.[1]);
   const delay = Math.ceil(Math.min(86400, Math.max(0, headerDelay || 0, bodyDelay || 0)));
@@ -135,6 +136,7 @@ function createProxyFetch(proxy) {
     const fail = (error) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', onAbort);
       activeRequest?.destroy();
       activeSocket?.destroy();
       reject(error);
@@ -150,8 +152,10 @@ function createProxyFetch(proxy) {
       headers: { host: authority, ...(proxyAuth ? { 'proxy-authorization': proxyAuth } : {}) },
     });
     activeRequest = connectRequest;
+    connectRequest.setTimeout(10_000, () => fail(new Error('Proxy connection timed out.')));
 
     connectRequest.on('connect', (connectResponse, socket) => {
+      connectRequest.setTimeout(0);
       activeSocket = socket;
       if (connectResponse.statusCode !== 200) {
         fail(new Error(`Proxy tunnel failed with HTTP ${connectResponse.statusCode}.`));
@@ -174,24 +178,48 @@ function createProxyFetch(proxy) {
         agent: false,
         createConnection: () => tunnel,
       }, (response) => {
-        const chunks = [];
-        response.on('data', (chunk) => chunks.push(chunk));
-        response.on('end', () => {
-          signal?.removeEventListener('abort', onAbort);
-          if (settled) return;
-          settled = true;
-          const responseHeaders = new Headers();
-          for (const [key, value] of Object.entries(response.headers)) {
-            if (Array.isArray(value)) {
-              for (const item of value) responseHeaders.append(key, item);
-            } else if (typeof value === 'string') {
-              responseHeaders.set(key, value);
-            }
-          }
-          const body = [204, 304].includes(response.statusCode ?? 200) ? null : Buffer.concat(chunks);
+        signal?.removeEventListener('abort', onAbort);
+        if (settled) return;
+        settled = true;
+        if (signal?.aborted) {
+          response.destroy();
           activeSocket?.destroy();
-          resolve(new Response(body, { status: response.statusCode ?? 200, statusText: response.statusMessage ?? '', headers: responseHeaders }));
-        });
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+          return;
+        }
+        const responseHeaders = new Headers();
+        for (const [key, value] of Object.entries(response.headers)) {
+          if (Array.isArray(value)) {
+            for (const item of value) responseHeaders.append(key, item);
+          } else if (typeof value === 'string') {
+            responseHeaders.set(key, value);
+          }
+        }
+        if ([204, 304].includes(response.statusCode ?? 200)) {
+          response.resume();
+          activeSocket?.destroy();
+          resolve(new Response(null, { status: response.statusCode ?? 200, statusText: response.statusMessage ?? '', headers: responseHeaders }));
+          return;
+        }
+        const onStreamAbort = () => {
+          const abortError = signal?.reason instanceof Error
+            ? signal.reason
+            : new DOMException('The operation was aborted.', 'AbortError');
+          response.destroy(abortError);
+          activeRequest?.destroy();
+          activeSocket?.destroy();
+        };
+        signal?.addEventListener('abort', onStreamAbort, { once: true });
+        let cleaned = false;
+        const cleanupStream = () => {
+          if (cleaned) return;
+          cleaned = true;
+          signal?.removeEventListener('abort', onStreamAbort);
+          activeSocket?.destroy();
+        };
+        response.once('close', cleanupStream);
+        response.once('end', () => signal?.removeEventListener('abort', onStreamAbort));
+        resolve(new Response(Readable.toWeb(response), { status: response.statusCode ?? 200, statusText: response.statusMessage ?? '', headers: responseHeaders }));
       });
       activeRequest = request;
       request.on('error', () => fail(new Error('Upstream proxy request failed.')));
@@ -207,13 +235,43 @@ function createProxyFetch(proxy) {
   });
 }
 
+function isPlainThoughtPart(part) {
+  if (!object(part) || part.thought !== true || typeof part.text !== 'string' || part.thoughtSignature !== undefined) {
+    return false;
+  }
+  return Object.keys(part).every((key) => key === 'thought' || key === 'text');
+}
+
+function appendPart(parts, part) {
+  if (!object(part)) return;
+  const prev = parts.at(-1);
+  if (isPlainThoughtPart(prev) && isPlainThoughtPart(part)) {
+    prev.text += part.text;
+    return;
+  }
+  parts.push(part);
+}
+
+function safeToolTarget(call) {
+  const args = object(call?.args) ? call.args : {};
+  for (const key of ['path', 'url', 'query', 'action', 'title']) {
+    const value = args[key];
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim().replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 120);
+    }
+  }
+  return null;
+}
+
 export async function geminiTurn(input, createClient = (options) => new GoogleGenAI(options), options = {}) {
-  const { api_key: apiKey, model, system, initial, history, tools, timeout } = input;
+  const { api_key: apiKey, model, system, initial, history, tools, timeout, idle_timeout: rawIdleTimeout } = input;
+  const idleTimeout = rawIdleTimeout === undefined ? Math.min(timeout, 120) : rawIdleTimeout;
   if (typeof apiKey !== 'string' || !/^[^\s\x00-\x1f]{8,512}$/.test(apiKey)
     || typeof model !== 'string' || !/^(?:gemini|gemma)-[a-z0-9][a-z0-9.-]{0,100}$/.test(model)
     || typeof system !== 'string' || typeof initial !== 'string' || !Array.isArray(history)
     || !validTools(tools) || history.length > 180
-    || !Number.isInteger(timeout) || timeout < 1 || timeout > 900) {
+    || !Number.isInteger(timeout) || timeout < 1 || timeout > 900
+    || !Number.isInteger(idleTimeout) || idleTimeout < 1 || idleTimeout > 300) {
     return { error: { status: 400, issue: 'invalid_gateway_request' } };
   }
   const visionTools = /^gemini-(?:3[.-]|4-)/.test(model);
@@ -228,18 +286,52 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
   const baseUrl = safeBaseUrl(options.baseUrl ?? process.env.GEMINI_BASE_URL);
   const proxy = safeProxyUrl(options.proxyUrl ?? process.env.GEMINI_PROXY_URL);
   const transportFetch = proxy ? createProxyFetch(proxy) : fetch;
+  const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
   let retryAfter;
+  const streamController = new AbortController();
+  let hardTimer = null;
+  let idleTimer = null;
+  let heartbeatTimer = null;
+  const abortWith = (reason) => {
+    if (!streamController.signal.aborted) {
+      streamController.abort(reason);
+    }
+  };
+  const touchIdle = () => {
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    idleTimer = setTimeout(
+      () => abortWith(new DOMException('The Gemini stream stalled without progress.', 'TimeoutError')),
+      idleTimeout * 1000,
+    );
+  };
+  const onExternalAbort = () => abortWith(new DOMException('Client disconnected.', 'AbortError'));
+  if (options.signal) {
+    if (options.signal.aborted) {
+      return { error: { status: null, issue: 'timeout' } };
+    }
+    options.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  hardTimer = setTimeout(
+    () => abortWith(new DOMException('The Gemini gateway request timed out.', 'TimeoutError')),
+    timeout * 1000 + Math.min(2000, timeout * 500),
+  );
+  touchIdle();
+  if (onProgress) {
+    heartbeatTimer = setInterval(() => onProgress({ type: 'heartbeat' }), 5000);
+  }
   try {
     const ai = createClient({ apiKey, apiVersion: 'v1beta', httpOptions: {
       ...(baseUrl ? { baseUrl } : {}),
       timeout: timeout * 1000, retryOptions: { attempts: 1 },
-      fetch: async (...args) => {
-        const response = await transportFetch(...args);
+      fetch: async (resource, init = {}) => {
+        const signal = init?.signal ? AbortSignal.any([init.signal, streamController.signal]) : streamController.signal;
+        const response = await transportFetch(resource, { ...init, signal });
+        touchIdle();
         retryAfter = response.headers.get('retry-after');
         return response;
       },
     } });
-    const response = await ai.models.generateContent({
+    const runStream = async (thinkingConfig) => ai.models.generateContentStream({
       model, contents,
       config: {
         systemInstruction: system,
@@ -247,21 +339,79 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
           name, description, parametersJsonSchema: parameters,
         })) }],
         toolConfig: { functionCallingConfig: { mode: 'ANY' } },
-        ...(input.thinking ? { thinkingConfig: input.thinking } : {}),
+        ...(thinkingConfig ? { thinkingConfig } : {}),
       },
     });
-    const candidate = response.candidates?.[0];
-    const content = candidate?.content;
-    const calls = (content?.parts ?? []).flatMap(({ functionCall: call }) => call ? [{
-      name: call.name, id: call.id ?? null, arguments: call.args ?? {},
-    }] : []);
+    const baseThinking = object(input.thinking) ? input.thinking : null;
+    let stream;
+    try {
+      stream = await runStream(baseThinking ? { includeThoughts: true, ...baseThinking } : undefined);
+    } catch (error) {
+      if (baseThinking && Number(error?.status) === 400 && /include_?thoughts/i.test(error?.message ?? '')) {
+        stream = await runStream(baseThinking);
+      } else {
+        throw error;
+      }
+    }
+
+    const parts = [];
+    const calls = [];
+    let thoughtText = '';
+    let lastThoughtEmit = 0;
+    let emittedThoughtLength = 0;
+    let responseId;
+    let finishReason;
+    let inputTokens;
+
+    const flushThought = () => {
+      if (onProgress && thoughtText.length > emittedThoughtLength) {
+        emittedThoughtLength = thoughtText.length;
+        lastThoughtEmit = Date.now();
+        onProgress({ type: 'thought', text: thoughtText.slice(-2400) });
+      }
+    };
+
+    for await (const chunk of stream) {
+      touchIdle();
+      if (chunk?.responseId) responseId = chunk.responseId;
+      if (chunk?.usageMetadata?.promptTokenCount !== undefined) {
+        inputTokens = chunk.usageMetadata.promptTokenCount;
+      }
+      const candidate = chunk?.candidates?.[0];
+      if (candidate?.finishReason) finishReason = candidate.finishReason;
+      for (const part of candidate?.content?.parts ?? []) {
+        appendPart(parts, part);
+        if (part?.thought === true && typeof part.text === 'string' && part.text.length > 0) {
+          if (thoughtText.length < 16_000) {
+            thoughtText += part.text.slice(0, 16_000 - thoughtText.length);
+          }
+          if (onProgress && Date.now() - lastThoughtEmit >= 400) {
+            flushThought();
+          }
+        }
+        if (part?.functionCall) {
+          flushThought();
+          const call = part.functionCall;
+          calls.push({ name: call.name, id: call.id ?? null, arguments: call.args ?? {} });
+          onProgress?.({ type: 'tool_call', name: call.name, target: safeToolTarget(call) });
+        }
+      }
+    }
+    flushThought();
+
     return {
-      assistant: content ? JSON.stringify(content) : null, calls,
-      response_id: response.responseId, finish_reason: candidate?.finishReason,
-      input_tokens: response.usageMetadata?.promptTokenCount,
+      assistant: parts.length ? JSON.stringify({ role: 'model', parts }) : null, calls,
+      thoughts: thoughtText ? thoughtText.slice(0, 4000) : null,
+      response_id: responseId, finish_reason: finishReason,
+      input_tokens: inputTokens,
     };
   } catch (error) {
     const failure = briefError(error, retryAfter);
     return { error: failure };
+  } finally {
+    clearTimeout(hardTimer);
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    if (heartbeatTimer !== null) clearInterval(heartbeatTimer);
+    options.signal?.removeEventListener('abort', onExternalAbort);
   }
 }
