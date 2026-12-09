@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
@@ -89,16 +90,29 @@ class BrowserWorker
             $response = Http::acceptJson()
                 ->asJson()
                 ->withToken($token)
+                ->withHeaders(array_filter([
+                    'X-Trace-Diagnostic' => Context::get('diagnostic_id'),
+                    'X-Trace-Run' => Context::get('run_id'),
+                    'X-Trace-Run-Number' => Context::get('run_number'),
+                    'X-Trace-Project' => Context::get('project_slug'),
+                    'X-Trace-Attempt' => Context::get('attempt'),
+                ], fn ($value): bool => $value !== null))
                 ->connectTimeout(3)
                 ->withoutRedirecting()
                 ->timeout($timeout ?? (int) config('autoqa.browser_worker_timeout', 45))
                 ->send($method, $baseUrl.$path, $data ? ['json' => $data] : []);
         } catch (ConnectionException $exception) {
+            if (Context::has('diagnostic_id')) {
+                RunDiagnostics::write('browser_request', 'connection_failed');
+            }
             throw new RuntimeException('The private browser worker is unavailable. Start it and check BROWSER_WORKER_URL.', previous: $exception);
         }
 
         $result = $response->json();
         if (! $response->successful()) {
+            if (Context::has('diagnostic_id')) {
+                RunDiagnostics::write('browser_request', 'worker_rejected', ['http_status' => $response->status()]);
+            }
             $message = is_array($result) && is_string($result['error'] ?? null)
                 ? $result['error']
                 : 'The browser worker request failed (HTTP '.$response->status().').';

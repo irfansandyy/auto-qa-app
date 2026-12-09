@@ -4,9 +4,11 @@ namespace App\Jobs;
 
 use App\Models\QaRun;
 use App\Services\QaAgent;
+use App\Services\RunDiagnostics;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
 
 class ExecuteQaRun implements ShouldQueue
@@ -28,14 +30,28 @@ class ExecuteQaRun implements ShouldQueue
 
     public function handle(QaAgent $agent): void
     {
-        $agent->run($this->runId);
+        $run = QaRun::with('project')->find($this->runId);
+        if ($run === null) {
+            return;
+        }
+        $attempt = $this->attempts();
+        $startedAt = hrtime(true);
+        Context::scope(function () use ($run, $agent, $attempt, $startedAt): void {
+            RunDiagnostics::event($run, 'queue', $attempt > 1 ? 'retry' : 'started');
+            $agent->run($this->runId);
+            RunDiagnostics::event($run, 'queue', $run->refresh()->status, ['duration_ms' => (int) ((hrtime(true) - $startedAt) / 1_000_000)]);
+        }, [...RunDiagnostics::context($run), 'attempt' => $attempt]);
     }
 
     public function failed(?\Throwable $exception): void
     {
         DB::transaction(function (): void {
             $run = QaRun::query()->whereKey($this->runId)->lockForUpdate()->first();
-            if ($run?->getRawOriginal('target_credentials') !== null) {
+            if ($run === null) {
+                return;
+            }
+            RunDiagnostics::event($run, 'queue', 'worker_failed', ['attempt' => $this->attempts(), 'candidate_retained' => ! empty($run->patch_files)]);
+            if ($run->getRawOriginal('target_credentials') !== null) {
                 $run->update(['target_credentials' => null]);
             }
             if (in_array($run?->status, ['publication_queued', 'publishing'], true)) {

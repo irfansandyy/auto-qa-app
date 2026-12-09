@@ -22,6 +22,11 @@ class ApplyUiPreferences
         app()->setLocale(in_array($locale, ['en', 'id'], true) ? $locale : 'en');
         View::share('theme', in_array($theme, ['light', 'dark'], true) ? $theme : 'dark');
 
-        return $next($request);
+        $response = $next($request);
+        if ($request->user() !== null && ! $response->headers->hasCacheControlDirective('no-store')) {
+            $response->headers->set('Cache-Control', 'private, no-store');
+        }
+
+        return $response;
     }
 }

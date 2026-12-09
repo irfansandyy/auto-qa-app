@@ -33,12 +33,20 @@ class QaAgent
 
     public function run(int $id): void
     {
-        Context::scope(fn () => $this->execute($id), hidden: ['qa_run_id' => $id, 'qa_model_attempts' => []]);
+        $run = QaRun::with('project.user')->findOrFail($id);
+        $locale = app()->getLocale();
+        if (in_array($run->project->user->locale, ['en', 'id'], true)) {
+            app()->setLocale($run->project->user->locale);
+        }
+        try {
+            Context::scope(fn () => $this->execute($run), RunDiagnostics::context($run), ['qa_run_id' => $id, 'qa_model_attempts' => []]);
+        } finally {
+            app()->setLocale($locale);
+        }
     }
 
-    private function execute(int $id): void
+    private function execute(QaRun $run): void
     {
-        $run = QaRun::with('project')->findOrFail($id);
         if ($run->status === 'publication_queued') {
             $this->publishReviewedRepair($run);
 
@@ -187,9 +195,18 @@ class QaAgent
             DB::transaction(function () use ($run, $e) {
                 $current = QaRun::query()->whereKey($run->id)->lockForUpdate()->firstOrFail();
                 if ($current->status !== 'cancelled') {
-                    $current->update(['status' => 'failed', 'error' => $this->redactIdentityData($e->getMessage()),
-                        'report' => $this->includeModelAttempts($current->report ?? []), 'finished_at' => now()]);
-                    $this->step($run, 'error', $e->getMessage());
+                    $modern = isset($current->report['setup']);
+                    $message = $modern ? __('qa-workflow.run_interrupted') : $this->redactIdentityData($e->getMessage());
+                    RunDiagnostics::event($current, $current->status, 'exception', [
+                        'exception_type' => $e::class, 'candidate_retained' => ! empty($current->patch_files),
+                        'frames' => RunDiagnostics::frames($e),
+                    ]);
+                    $report = $this->includeModelAttempts($current->report ?? []);
+                    if ($modern) {
+                        $report['rule_results'] = app(RuleExecution::class)->finalize($current, false);
+                    }
+                    $current->update(['status' => 'failed', 'error' => $message, 'report' => $report, 'finished_at' => now()]);
+                    $this->step($run, 'error', $message);
                 }
             });
         } finally {
@@ -210,7 +227,8 @@ class QaAgent
     {
         $sectors = $run->qaSectors();
         $needsBrowser = QaSectors::needsBrowser($sectors);
-        $usesNativeBrowser = $needsBrowser && $run->review_depth !== null;
+        $usesNativeBrowser = $needsBrowser && $run->review_depth !== null
+            && (! isset($run->report['setup']) || filled($run->guidance) || $run->getRawOriginal('target_credentials') !== null);
         [$journey, $artifacts] = $needsBrowser && ! $usesNativeBrowser ? $this->runBrowserReview($run) : [null, []];
         $sourceSha = $journey['snapshot']['source_sha'] ?? null;
         $guided = null;
@@ -227,7 +245,16 @@ class QaAgent
                     }
 
                     return $planningReference = $this->resolveSourceReference($run, $guidedSha ?? $sourceSha) ?? [];
-                });
+                }, isset($run->report['setup']) ? function (string $session, array $snapshot) use ($run, $sectors): array {
+                    app(RuleExecution::class)->document($run, $snapshot);
+                    $selected = array_values(array_intersect($sectors, ['ui', 'ux', 'security', 'performance']));
+                    if ($selected !== [] && is_string($snapshot['url'] ?? null)
+                        && is_int($snapshot['document_status'] ?? null) && $snapshot['document_status'] >= 200 && $snapshot['document_status'] < 300) {
+                        return $this->inspectPage($run, $session, $snapshot['url'], $selected)['snapshot'] ?? $snapshot;
+                    }
+
+                    return $snapshot;
+                } : null);
             $this->updateActive($run, ['target_credentials' => null]);
             if (($guided['source_conflict'] ?? false) || (! empty($guided['source_sha']) && $sourceSha && $sourceSha !== $guided['source_sha'])) {
                 $sourceSha = 'changed-during-review';
@@ -304,6 +331,11 @@ class QaAgent
         $failed = array_values(array_filter($guided['scenarios'], fn (array $result): bool => $result['status'] === 'failed'));
         $passed = count(array_filter($guided['scenarios'], fn (array $result): bool => $result['status'] === 'passed'));
         $incomplete = count($guided['scenarios']) - $passed - count($failed);
+        if ($failed === [] && isset($run->report['setup'])) {
+            $failed = $run->findings()->where('status', 'observed')->where('evidence->category', 'frontend')->limit(6)->get()
+                ->map(fn ($finding): array => ['title' => $finding->title, 'expected' => $finding->expected, 'observed' => $finding->actual,
+                    'severity' => $finding->severity, 'url' => $finding->evidence['url'] ?? null])->all();
+        }
         $summary = $guided['summary'] ?? sprintf('Browser review recorded %d passing, %d failing and %d unverified results.', $passed, count($failed), $incomplete);
         $report = [...$sourceReport, 'summary' => $summary, 'audit' => $audit, 'artifacts' => $artifacts,
             'actions' => $journey['actions'] ?? [], 'checked_pages' => $guided['checked_pages'] ?? $journey['checked_pages'] ?? [], 'coverage' => self::ADVANCED_COVERAGE];
@@ -327,6 +359,15 @@ class QaAgent
             $this->repair($run, [], $journey['snapshot'] ?? [], [], []);
         } catch (RuntimeException|InvalidArgumentException $exception) {
             $this->assertActive($run);
+            if (isset($run->report['setup'])) {
+                RunDiagnostics::event($run, $run->status, 'repair_interrupted', [
+                    'exception_type' => $exception::class, 'candidate_retained' => ! empty($run->patch_files),
+                ]);
+                $this->finish($run, $run->patch_files ? 'suggestion_ready' : 'report_ready', [...$run->report,
+                    'repair_outcome' => ['code' => 'repair_interrupted', 'detail' => __('qa-workflow.repair_interrupted')]]);
+
+                return;
+            }
             $detail = match (true) {
                 $exception instanceof InvalidArgumentException => 'The proposed changes failed repair validation. No code was published.',
                 str_starts_with($exception->getMessage(), 'GitHub API request failed') => $exception->getMessage(),
@@ -432,6 +473,7 @@ class QaAgent
         }
         $this->assertActive($run);
         $run->findings()->createMany($review['findings']);
+        app(RuleExecution::class)->readability($run, $review['coverage']['readability_files_reviewed'] ?? 0, $review['findings']);
         if ($reference['origin'] === 'github_latest') {
             $review['coverage']['source_matches_deployment'] = false;
         }
@@ -522,7 +564,33 @@ class QaAgent
             $visited[] = $link['url'];
             $navigation = ['tool' => 'navigate', 'url' => $link['url']];
             $this->assertActive($run);
-            $state = $this->browser->act($session, $navigation);
+            if (isset($run->report['rule_results']['ux.visible-link-destination'], $link['target']['id'])) {
+                $navigation = ['tool' => 'follow_link', 'url' => $link['url'], 'target' => array_diff_key($link['target'], ['id' => true])];
+                try {
+                    $state = $this->browser->act($session, ['tool' => 'follow_link', 'url' => $link['url'], 'id' => $link['target']['id']]);
+                } catch (RuntimeException) {
+                    RunDiagnostics::event($run, 'visible_link', 'unavailable');
+                    break;
+                }
+                if (($state['assertion']['type'] ?? null) === 'link') {
+                    $success = ($state['assertion']['passed'] ?? false) === true;
+                    app(RuleExecution::class)->link($run, $state['snapshot'], $link['url'], $success);
+                    if (! $success && (($state['assertion']['navigated'] ?? false) === false || ($state['snapshot']['document_status'] ?? 500) < 400)) {
+                        $run->findings()->create([
+                            'title' => 'A visible link did not open its page', 'severity' => 'medium', 'status' => 'observed',
+                            'expected' => 'Activating the link opens an ordinary page with visible content.',
+                            'actual' => 'The browser did not observe the expected page after activating the link.',
+                            'evidence' => ['sector' => 'ux', 'rule' => 'ux.visible-link-destination', 'category' => 'frontend',
+                                'url' => $link['url'], 'artifact' => $this->previewArtifact($state)],
+                        ]);
+                        $actions[] = $navigation;
+                        $snapshot = $state['snapshot'];
+                        break;
+                    }
+                }
+            } else {
+                $state = $this->browser->act($session, $navigation);
+            }
             $this->assertActive($run);
             if (isset($knownRegressions[$link['url']]) && ($state['snapshot']['url'] ?? null) === $link['url']) {
                 $memoryRevisits++;
@@ -567,6 +635,7 @@ class QaAgent
         if (($observation['snapshot']['url'] ?? null) !== $url) {
             $observation = [];
         }
+        app(RuleExecution::class)->frontend($run, $observation['frontend'] ?? [], $url);
         $review = app(WebsiteReview::class)->summarize($observation, $run->project->target_mode, $this->previewArtifact($observation), $sectors);
         foreach ($review['findings'] as $finding) {
             $run->findings()->create([...$finding, 'evidence' => [...$finding['evidence'], 'url' => $url]]);
@@ -592,7 +661,7 @@ class QaAgent
 
     /**
      * @param  array<string, true>  $knownRegressions
-     * @return array{url: string, label: string}|null
+     * @return array{url: string, label: string, target: array}|null
      */
     private function nextAutomaticLink(array $snapshot, string $origin, array $visited, ?string $guidance, array $knownRegressions): ?array
     {
@@ -616,11 +685,11 @@ class QaAgent
             $label = mb_substr(trim((string) (($element['label'] ?? '') ?: ($element['text'] ?? ''))), 0, 100);
             $text = mb_strtolower($label.' '.rawurldecode($parts['path'] ?? ''));
             if (isset($knownRegressions[$url])) {
-                return ['url' => $url, 'label' => $label];
+                return ['url' => $url, 'label' => $label, 'target' => array_intersect_key($element, array_flip(['id', 'tag', 'role', 'label', 'text', 'type']))];
             }
             $score = count(array_filter($terms, fn (string $term): bool => str_contains($text, $term)));
             if ($score > $bestScore) {
-                $bestLink = ['url' => $url, 'label' => $label];
+                $bestLink = ['url' => $url, 'label' => $label, 'target' => array_intersect_key($element, array_flip(['id', 'tag', 'role', 'label', 'text', 'type']))];
                 $bestScore = $score;
             }
             if ($terms === [] && $knownRegressions === []) {
@@ -638,6 +707,7 @@ class QaAgent
     {
         $snapshot = $state['snapshot'];
         $status = $snapshot['document_status'] ?? null;
+        app(RuleExecution::class)->document($run, $snapshot);
         if (! is_int($status) || (! in_array($status, [404, 410], true) && ($status < 500 || $status > 599))) {
             return null;
         }
@@ -651,7 +721,9 @@ class QaAgent
                 'title' => $serverError ? 'A server error interrupted the browser check' : ($followedLink ? 'A link led to a missing page' : 'The starting page could not be found'),
                 'severity' => $serverError ? 'high' : 'medium', 'status' => 'observed', 'expected' => $run->expected_behavior,
                 'actual' => 'The page responded with HTTP '.$status.'.', 'evidence' => [...$failure, 'sector' => $sector,
-                    'rule' => $serverError ? 'document_server_error' : 'missing_document',
+                    'rule' => isset($run->report['setup'])
+                        ? ($serverError || ! $followedLink ? 'backend.page-http-response' : 'ux.visible-link-destination')
+                        : ($serverError ? 'document_server_error' : 'missing_document'),
                     'remediation' => $serverError ? 'Review sanitized server logs for this route and verify a fix in staging.' : 'Review the route and the displayed navigation link, then check that the intended page loads.'],
             ]);
         }
@@ -668,6 +740,18 @@ class QaAgent
             'artifacts' => $artifacts, 'coverage' => $audit === null ? self::AUTOMATIC_COVERAGE : self::ADVANCED_COVERAGE,
             ...($journey['memory_revisits'] > 0 ? ['project_memory' => ['revisited_pages' => $journey['memory_revisits']]] : []),
             ...($audit !== null ? ['audit' => $audit, 'rule_guide' => $run->report['rule_guide'] ?? []] : []), ...$sourceReport];
+        if ($failure === null && isset($run->report['setup']) && $run->run_mode === QaRun::CHECK_AND_FIX && filled($run->project->repository_url)) {
+            $frontend = $run->findings()->where('status', 'observed')->where('evidence->category', 'frontend')->oldest('id')->first();
+            if ($frontend !== null) {
+                $this->updateActive($run, ['report' => [...$report, 'failure' => [
+                    'kind' => 'guided_behavior', 'url' => $frontend->evidence['url'] ?? $run->project->website_url,
+                    'title' => $frontend->title, 'expected' => $frontend->expected, 'observed' => $frontend->actual,
+                ]]]);
+                $this->repair($run, [], $snapshot, [], []);
+
+                return;
+            }
+        }
         if ($failure === null) {
             if ($audit !== null) {
                 $reportReady = $run->findings()->exists() || ! $journey['passed'] || ! $this->completeSectorCoverage($audit);
@@ -771,6 +855,7 @@ class QaAgent
             $this->model = $this->model->forUser($project->user);
             if (! $this->model->ready()) {
                 $this->finish($run, 'needs_configuration', array_merge($run->report, [
+                    'repair_outcome' => ['code' => 'model_unavailable', 'detail' => __('qa-workflow.repair_reasons.model_unavailable')],
                     'summary' => 'The finding is saved. Choose a model connection in Settings to propose a source repair.',
                 ]));
 
@@ -781,6 +866,12 @@ class QaAgent
         if ($run->automatic) {
             $this->step($run, 'diagnosis', 'Looking for the source of the observed page error.', ['message' => 'source_review']);
         }
+        if (isset($run->report['setup'])) {
+            $this->repairWithTools($run, $sha, $reference, $actions, $automaticControl, $reserved);
+
+            return;
+        }
+
         $repository = $origin === 'github_latest' ? null : $this->github->inspectRepository($project->repository_url);
         $tree = $this->github->repositoryTree($project->repository_url, $sha);
         $fileLimit = $guidedFailure ? 24000 : 6000;
@@ -992,6 +1083,136 @@ class QaAgent
         }
     }
 
+    private function repairWithTools(QaRun $run, string $sha, ?array $reference, array $actions, array $control, array $reserved): void
+    {
+        $project = $run->project;
+        $origin = $reference['origin'] ?? null;
+        $tree = $this->github->repositoryTree($project->repository_url, $sha);
+        $fullReplay = $control !== [] && is_string($run->report['failure']['url'] ?? null);
+        if ($fullReplay && (end($actions)['tool'] ?? null) !== 'assert_page') {
+            $actions[] = ['tool' => 'assert_page', 'url' => $run->report['failure']['url']];
+        }
+        $this->updateActive($run, ['report' => [...$run->report, 'patch_repository' => $project->repository_url,
+            'control_actions' => $this->redactActions($control),
+            'replay_actions' => $this->redactActions($actions),
+            'verification_scope' => $fullReplay ? 'full' : 'regression',
+        ]]);
+        $hasPhpunit = in_array('composer.json', array_column($tree, 'path'), true)
+            && array_intersect(['phpunit.xml', 'phpunit.xml.dist'], array_column($tree, 'path')) !== [];
+        $remainingChecks = 2;
+        $deadline = microtime(true) + max(10, min(300, (int) config('autoqa.model_repair_timeout', 240)));
+        Context::addHidden('qa_repair_deadline', $deadline);
+
+        $retain = function (array $files, ?string $test, array $findings, bool $verify) use ($run, $sha, $origin, $hasPhpunit, $actions, $fullReplay, $deadline, &$remainingChecks): array {
+            $this->assertActive($run);
+            $digest = hash('sha256', json_encode($files, JSON_THROW_ON_ERROR));
+            $candidate = DB::transaction(function () use ($run, $files, $test, $sha, $digest, $findings) {
+                $current = QaRun::query()->whereKey($run->id)->lockForUpdate()->firstOrFail();
+                $this->assertActive($current);
+                $candidate = $current->repairCandidates()->firstOrCreate(['digest' => $digest], [
+                    'source_sha' => $sha, 'files' => $files, 'finding_ids' => $findings, 'verification' => ['status' => 'pending'],
+                ]);
+                $this->updateActive($run, ['patch_files' => $files, 'verification' => $candidate->verification,
+                    'report' => [...$current->report, 'candidate_digest' => $digest, 'candidate_id' => $candidate->id, 'patch_added_test' => $test, 'attempted_findings' => $findings]]);
+                if ($candidate->wasRecentlyCreated) {
+                    RunDiagnostics::event($run, 'proposal', 'retained', ['candidate_digest' => $digest, 'finding_count' => count($findings)]);
+                }
+
+                return $candidate;
+            });
+            $verification = $candidate->verification;
+            if ($verify && $verification['status'] === 'pending') {
+                $code = match (true) {
+                    $origin === 'github_latest' => 'source_unconfirmed',
+                    ! $hasPhpunit => 'no_supported_regression',
+                    $test === null => 'regression_required',
+                    ! $this->sandbox->ready() => 'runner_unavailable',
+                    $remainingChecks <= 0 || $deadline - microtime(true) < 10 => 'verification_budget',
+                    default => null,
+                };
+                if ($code === null) {
+                    $remainingChecks--;
+                    $this->updateActive($run, ['status' => 'repairing']);
+                    try {
+                        $verification = $this->sandbox->verify($run, $files, $test, $fullReplay ? $actions : []);
+                    } catch (RuntimeException|InvalidArgumentException) {
+                        $verification = ['passed' => false, 'message' => __('qa-workflow.verification_interrupted')];
+                    }
+                    $this->assertActive($run);
+                    $verification['status'] = match (true) {
+                        ($verification['passed'] ?? false) === true => 'passed',
+                        ($verification['regression_passed'] ?? false) === true => 'regression_passed',
+                        default => 'failed',
+                    };
+                } else {
+                    $verification = ['status' => 'unavailable', 'code' => $code, 'message' => __('qa-workflow.repair_reasons.'.$code)];
+                }
+                $candidate->update(['verification' => $verification]);
+                $this->updateActive($run, ['verification' => $verification]);
+                RunDiagnostics::event($run, 'verification', $verification['status'], [
+                    'reason' => $verification['code'] ?? null,
+                    'gate' => $verification['failure_stage'] ?? null,
+                    'candidate_digest' => $digest,
+                    'gates' => array_intersect_key($verification, array_flip(['baseline_suite', 'baseline_regression_assertion',
+                        'patched_regression', 'patched_suite', 'original_replay', 'control_replay'])),
+                ]);
+            }
+
+            return array_intersect_key($verification, array_flip(['status', 'code', 'failure_stage', 'baseline_suite', 'baseline_regression_assertion',
+                'patched_regression', 'patched_suite', 'original_replay', 'control_replay', 'regression_passed']))
+                + (empty($verification['checks']) ? [] : [
+                    'checks' => array_map(fn (array $check): array => array_intersect_key($check, array_flip(['tests', 'failures', 'errors', 'skipped', 'assertions'])), $verification['checks']),
+                ]);
+        };
+        $result = app(NativeRepair::class)->propose($run, $this->model, $tree, $reserved, fn () => $this->assertActive($run), $retain);
+        if ($result['files'] === []) {
+            $reason = $result['reason'];
+            $this->finish($run, 'report_ready', [...$run->report, 'diagnosis' => $result['diagnosis'],
+                'repair_outcome' => ['code' => $reason, 'detail' => __('qa-workflow.repair_reasons.'.$reason)]]);
+
+            return;
+        }
+
+        $state = $retain($result['files'], $result['test'], $result['attempted'], true);
+        $findings = $run->findings()->get(['id', 'evidence']);
+        $verified = $this->verifiedPatch($run, $sha);
+        $failure = $run->report['failure'] ?? [];
+        $verifiedFindings = $verified && is_int($failure['document_status'] ?? null)
+            ? $findings->filter(fn ($finding): bool => ($finding->evidence['url'] ?? null) === ($failure['url'] ?? null)
+                && ($finding->evidence['document_status'] ?? null) === $failure['document_status'])->pluck('id')->all()
+            : [];
+        $report = [...$run->report,
+            'diagnosis' => $result['diagnosis'],
+            'attempted_findings' => $result['attempted'],
+            'proposal_targets' => $result['addressed'],
+            'verified_findings' => $verifiedFindings,
+            'remaining_findings' => array_values(array_diff($findings->pluck('id')->all(), $verifiedFindings)),
+            'repair_outcome' => ['code' => $state['code'] ?? $state['status'], 'detail' => $run->verification['message'] ?? __('qa-workflow.verification_interrupted')],
+        ];
+        $this->updateActive($run, ['report' => $report]);
+        if (! $verified || $project->repair_policy !== 'verified_pr') {
+            $this->finish($run, $state['status'] === 'failed' ? 'verification_failed' : 'suggestion_ready', $report);
+
+            return;
+        }
+
+        $base = $reference['branch'] ?? $project->base_branch ?? $this->github->inspectRepository($project->repository_url)['default_branch'];
+        if ($run->publication_mode === 'review_first') {
+            $this->finish($run, 'ready_to_publish', [...$report, 'base_branch' => $base, 'summary' => __('qa-workflow.review_verified_repair')]);
+
+            return;
+        }
+
+        $this->updateActive($run, ['status' => 'publishing', 'report' => [...$report, 'base_branch' => $base]]);
+        try {
+            $this->publishVerifiedRepair($run, $sha, $base);
+        } catch (RuntimeException|InvalidArgumentException|AuthorizationException) {
+            $this->assertActive($run);
+            $this->finish($run, $run->pr_url ? 'ready_for_review' : 'ready_to_publish',
+                [...$run->report, 'publication_notice' => __('qa-workflow.publish_retry')]);
+        }
+    }
+
     /** @return array{paths: array<string, int>, incomplete: bool} */
     private function pendingRepairPaths(QaRun $run, ?string $branch): array
     {
@@ -1140,10 +1361,12 @@ class QaAgent
     {
         $project = $run->project;
         $this->assertActive($run);
+        RunDiagnostics::event($run, 'publication', 'requested');
         try {
             app(RepositoryAccess::class)->assertCanWrite($project->user->fresh(), $project->repository_url);
             $this->github->assertPublicationAllowed($project->repository_url, $baseBranch, $sha);
         } catch (RuntimeException|InvalidArgumentException|AuthorizationException $exception) {
+            RunDiagnostics::event($run, 'publication', 'gate_rejected');
             if ($run->status === 'publishing') {
                 $this->finish($run, 'ready_to_publish', [...$run->report, 'base_branch' => $baseBranch,
                     'summary' => __('qa-workflow.review_verified_repair'), 'publication_notice' => $exception->getMessage()]);
@@ -1349,6 +1572,9 @@ class QaAgent
 
     private function updateActive(QaRun $run, array $attributes): void
     {
+        if (isset($attributes['report'])) {
+            $attributes['report'] += array_intersect_key($run->report ?? [], array_flip(['setup', 'rule_results', 'rule_guide']));
+        }
         foreach (['report', 'verification', 'error'] as $key) {
             if (array_key_exists($key, $attributes)) {
                 $attributes[$key] = $this->redactIdentityData($attributes[$key]);
@@ -1373,6 +1599,9 @@ class QaAgent
     {
         $this->assertActive($run);
         $report = $this->includeModelAttempts($report);
+        if (isset($run->report['rule_results'])) {
+            $report['rule_results'] = app(RuleExecution::class)->finalize($run, ($report['checked_pages'] ?? []) !== []);
+        }
         if ($run->advanced && isset($run->report['rule_guide'])) {
             $report['rule_guide'] ??= $run->report['rule_guide'];
         }
@@ -1384,6 +1613,13 @@ class QaAgent
             $this->updateActive($run, ['status' => $status, 'report' => $report, 'finished_at' => now()]);
             $this->step($run, 'result', $report['summary'] ?? 'Run finished.', $data);
         });
+        RunDiagnostics::event($run, 'finished', $status, [
+            'candidate_retained' => ! empty($run->patch_files),
+            'reason' => $report['repair_outcome']['code'] ?? $report['message'] ?? null,
+            'document_status' => $report['failure']['document_status'] ?? null,
+            'failed_rule_count' => count(array_filter($report['rule_results'] ?? [], fn (array $rule): bool => $rule['status'] === 'failed')),
+            'duration_ms' => $run->started_at ? (int) $run->started_at->diffInMilliseconds(now()) : null,
+        ]);
     }
 
     private function includeModelAttempts(array $report): array

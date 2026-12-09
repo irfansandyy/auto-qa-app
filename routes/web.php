@@ -6,8 +6,10 @@ use App\Http\Controllers\ModelSettingsController;
 use App\Http\Controllers\PreferencesController;
 use App\Http\Controllers\ProfilePhotoController;
 use App\Livewire\Dashboard;
+use App\Models\Project;
 use App\Services\GitHub\GitHubAccount;
 use App\Services\GitHub\GitHubAppClient;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\View\View;
 
@@ -27,8 +29,19 @@ Route::middleware('auth')->group(function () {
     Route::get('/settings/github/callback', [GitHubConnectionController::class, 'callback'])->name('settings.github.callback');
     Route::delete('/settings/github', [GitHubConnectionController::class, 'disconnect'])->name('settings.github.disconnect');
     Route::get('/dashboard', Dashboard::class)->name('dashboard');
-    Route::get('/projects/{projectId}/{section}/{runId?}', Dashboard::class)
-        ->whereNumber(['projectId', 'runId'])->whereIn('section', ['runs', 'rules', 'files', 'changes', 'git', 'pull-requests'])
+    Route::get('/projects/{projectId}/{section}/{runId?}', function (Request $request, int $projectId, string $section, ?int $runId = null) {
+        $project = Project::query()->where('user_id', $request->user()->id)->findOrFail($projectId);
+        $selected = $runId ?? ($request->integer('run') ?: null);
+        if ($selected !== null) {
+            abort_unless(in_array($section, ['runs', 'changes'], true), 404);
+            $project->runs()->findOrFail($selected);
+        }
+
+        return redirect()->route('projects.workspace', [...array_diff_key($request->query(), array_flip(['projectSlug', 'section', 'runId'])), 'projectSlug' => $project->slug, 'section' => $section, 'runId' => $runId]);
+    })->whereNumber(['projectId', 'runId'])->whereIn('section', ['runs', 'rules', 'files', 'changes', 'git', 'pull-requests'])
+        ->name('projects.legacy');
+    Route::get('/projects/{projectSlug}/{section}/{runId?}', Dashboard::class)
+        ->where('projectSlug', '[a-z0-9-]+')->whereNumber('runId')->whereIn('section', ['runs', 'rules', 'files', 'changes', 'git', 'pull-requests'])
         ->name('projects.workspace');
     Route::get('/runs/{run}/guided-trace', [EvidenceController::class, 'guidedTrace'])->name('runs.guided-trace');
     Route::get('/runs/{run}/evidence/{filename}', EvidenceController::class)

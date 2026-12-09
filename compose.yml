@@ -27,6 +27,12 @@ x-php: &php
     - browser_evidence:/var/www/html/storage/app/private/evidence:ro
     - ${AUTOQA_SECRETS_DIR:-./secrets}:/run/autoqa-secrets:ro
 
+x-logging: &trace-logging
+  driver: local
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   migrate:
     <<: *php
@@ -42,6 +48,7 @@ services:
 
   app:
     <<: *php
+    logging: *trace-logging
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -54,6 +61,7 @@ services:
       retries: 6
 
   browser:
+    logging: *trace-logging
     image: autoqa-browser:local
     build:
       context: .
@@ -99,6 +107,7 @@ services:
 
   queue:
     <<: *php
+    logging: *trace-logging
     network_mode: service:app
     depends_on:
       app:

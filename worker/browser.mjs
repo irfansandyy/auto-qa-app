@@ -8,7 +8,7 @@ const actionTimeout = 12000;
 const maxLogs = 120;
 const maxPreviews = 26;
 const countedResources = new Set(['stylesheet', 'image', 'media', 'font', 'script', 'xhr', 'fetch', 'manifest']);
-const passiveActions = new Set(['navigate', 'assert_page', 'assert_text', 'assert_url', 'inspect_frontend', 'inspect_qa', 'screenshot', 'finish']);
+const passiveActions = new Set(['navigate', 'follow_link', 'assert_page', 'assert_text', 'assert_url', 'inspect_frontend', 'inspect_qa', 'screenshot', 'finish']);
 const passiveMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
 const testWriteMethods = new Set(['POST', 'PUT', 'PATCH']);
 const guidedViewport = { width: 375, height: 812 };
@@ -143,7 +143,7 @@ export class BrowserManager {
             mainDocument = true;
             session.documentStatus = response.status();
             session.documentUrl = response.url();
-            if (session.guided) session.documentResponse = response;
+            if (session.guided || session.readOnly) session.documentResponse = response;
           } else if ((session.readOnly || session.guided) && response.status() >= 400 && response.status() < 600
             && !request.isNavigationRequest() && request.frame() === page.mainFrame() && !request.redirectedFrom()
             && responseUrl.origin === session.origin && responseUrl.pathname !== '/favicon.ico'
@@ -283,6 +283,10 @@ export class BrowserManager {
         await page.setViewportSize(desktopViewport);
       }
       frontend = summarizeFrontEnd(desktop, mobile);
+      if (ux && options.extended) {
+        frontend.controls_without_labels = Math.max(...[desktop, mobile].map((measurement) =>
+          measurement.unlabeled_controls + measurement.unnamed_buttons + measurement.placeholder_only_controls));
+      }
       if (ui && session.javascriptErrors > 0) frontend.findings.push({ code: 'javascript_error', count: session.javascriptErrors });
       if (ui && session.failedResources > 0) frontend.findings.push({ code: 'failed_resource', count: session.failedResources });
     }
@@ -531,7 +535,30 @@ export class BrowserManager {
       let artifact;
       let frontendInspection;
       let images;
-      if (action.tool === 'navigate') {
+      let linkDestination;
+      if (action.tool === 'follow_link') {
+        if (!session.readOnly || !session.links.has(action.url)) throw new PolicyError('Link checks require an approved read-only destination.');
+        const link = await locator.evaluate((element) => ({
+          href: element instanceof HTMLAnchorElement ? element.href : null,
+          label: element.getAttribute('aria-label') || element.innerText,
+          target: element.getAttribute('target'),
+          blocked: element.hasAttribute('download') || !!element.closest('form, [inert], [hidden], [aria-hidden="true"]'),
+        }));
+        if (link.blocked || (link.target && link.target !== '_self') || readOnlyLink(link.href, link.label, session.origin) !== action.url) {
+          throw new PolicyError('The visible link changed or cannot be checked safely.');
+        }
+        const originalUrl = session.page.url();
+        await this.policy.check(action.url, session.mode);
+        session.javascriptErrors = 0;
+        session.failedResources = 0;
+        try {
+          await locator.click({ timeout: 2500 });
+          await session.page.waitForURL((url) => url.href !== originalUrl, { timeout: 2500, waitUntil: 'domcontentloaded' });
+        } catch (error) {
+          if (error.name !== 'TimeoutError') throw error;
+        }
+        linkDestination = { expected: action.url, navigated: session.page.url() !== originalUrl };
+      } else if (action.tool === 'navigate') {
         const url = assertSameOrigin(action.url, session.origin);
         if ((session.readOnly || session.guided) && !session.links.has(url.href) && !(session.guided && session.visited.has(url.href))) {
           throw new PolicyError(session.guided
@@ -559,7 +586,10 @@ export class BrowserManager {
       }
       if (action.tool === 'finish') { await this.stopTrace(session); session.finished = true; }
       const snapshot = await this.observe(session);
-      if (action.tool === 'assert_page') {
+      if (linkDestination) {
+        assertion = { type: 'link', expected: linkDestination.expected, navigated: linkDestination.navigated,
+          passed: linkDestination.navigated && snapshot.has_visible_content && snapshot.document_status >= 200 && snapshot.document_status < 300 };
+      } else if (action.tool === 'assert_page') {
         const matchesUrl = expectedPageUrl === null || session.page.url() === expectedPageUrl;
         assertion = {
           type: 'page',

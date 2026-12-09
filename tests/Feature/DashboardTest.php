@@ -101,6 +101,7 @@ class DashboardTest extends TestCase
         $owner = User::factory()->create();
         $project = Project::factory()->for($owner)->local()->publishing()->create();
         $reportOnly = Project::factory()->for($owner)->local()->create(['repository_url' => null, 'repair_policy' => 'report_only']);
+        config(['repository-access.grants' => [$owner->id => ['example/laravel-demo']]]);
         Queue::fake([ExecuteQaRun::class]);
 
         $component = Livewire::actingAs($owner)->test(Dashboard::class)

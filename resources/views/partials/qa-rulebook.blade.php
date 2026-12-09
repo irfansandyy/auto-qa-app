@@ -5,8 +5,47 @@
     </div>
 </div>
 
-@if ($project)
-    <form class="card preferences-card rule-focus-card" wire:submit="saveRuleSelection" aria-labelledby="rule-focus-title">
+<section class="card qa-rulebook" aria-label="{{ __('dashboard-panels.nav.rules') }}">
+    <div class="qa-rule-filters">
+        <label class="field" for="qa-rule-search">
+            <span>{{ __('dashboard-panels.rules.search') }}</span>
+            <input id="qa-rule-search" type="search" value="{{ $ruleSearch }}" wire:model.live.debounce.300ms="ruleSearch" maxlength="100" placeholder="{{ __('dashboard-panels.rules.search_example') }}">
+        </label>
+        <label class="field" for="qa-rule-sector">
+            <span>{{ __('qa-sectors.filter_sector') }}</span>
+            <select id="qa-rule-sector" wire:model.live="ruleSector">
+                <option value="all" @selected($ruleSector === 'all')>{{ __('qa-sectors.all_sectors') }}</option>
+                @foreach ($ruleCategories as $sector => $category)
+                    <option value="{{ $sector }}" @selected($ruleSector === $sector)>{{ $category['label'] }}</option>
+                @endforeach
+            </select>
+        </label>
+        <label class="field" for="qa-rule-severity">
+            <span>{{ __('qa-workflow.rule_severity') }}</span>
+            <select id="qa-rule-severity" wire:model.live="ruleSeverity">
+                <option value="all">{{ __('qa-workflow.any_severity') }}</option>
+                @foreach (['high', 'medium', 'low'] as $severity)
+                    <option value="{{ $severity }}" @selected($ruleSeverity === $severity)>{{ __('ui.severity.'.$severity) }}</option>
+                @endforeach
+            </select>
+        </label>
+        <label class="field" for="qa-rule-execution">
+            <span>{{ __('qa-workflow.rule_execution') }}</span>
+            <select id="qa-rule-execution" wire:model.live="ruleExecution">
+                <option value="all">{{ __('qa-workflow.any_execution') }}</option>
+                <option value="executable" @selected($ruleExecution === 'executable')>{{ __('qa-workflow.rule_executable') }}</option>
+                <option value="guidance" @selected($ruleExecution === 'guidance')>{{ __('qa-workflow.rule_status.guidance_only') }}</option>
+            </select>
+        </label>
+    </div>
+    <p class="qa-rule-result-count field-hint" role="status">
+        {{ __('dashboard-panels.rules.count', ['matches' => number_format($ruleTotal), 'total' => number_format($ruleCatalogTotal)]) }}
+    </p>
+
+    @if ($project)
+    <details class="card rule-focus-disclosure" wire:ignore.self>
+        <summary>{{ __('dashboard-panels.runs.focus') }} <span class="field-hint">{{ trans_choice('qa-workflow.focus_count', count($runSectors)) }}</span></summary>
+        <form class="preferences-card rule-focus-card" wire:submit="saveRuleSelection" aria-labelledby="rule-focus-title">
         <fieldset class="run-focus" aria-describedby="run-focus-help @error('runSectors') run-focus-error @enderror">
             <legend id="rule-focus-title">{{ __('dashboard-panels.runs.focus') }}</legend>
             <p id="run-focus-help" class="field-hint">{{ __('qa-workflow.focus_help', ['project' => $project->name]) }}</p>
@@ -30,31 +69,22 @@
             @error('runSectors') <p id="run-focus-error" class="field-error" role="alert">{{ $message }}</p> @enderror
             @error('runSectors.*') <p class="field-error" role="alert">{{ $message }}</p> @enderror
         </fieldset>
+        <p class="field-hint">{{ __('qa-workflow.rule_focus_capabilities') }}</p>
+        <ul class="rule-capability-list">
+            @foreach (\App\Services\RuleExecution::CHECKS as $id => $check)
+                <li>
+                    <code>{{ $id }}</code>
+                    <span class="badge badge-neutral">{{ __(! in_array($check['sector'], $runSectors, true) ? 'qa-workflow.rule_status.skipped' : (($check['prerequisite'] === 'php_source' ? $ruleSourceReady : $browserReady) ? 'qa-workflow.rule_executable' : 'qa-workflow.rule_status.unavailable')) }}</span>
+                </li>
+            @endforeach
+        </ul>
+        @error('runSetup') <p class="notice notice-warning" role="alert">{{ $message }}</p> @enderror
         <div class="form-actions">
             <button class="button button-primary" type="submit" wire:loading.attr="disabled" wire:target="saveRuleSelection">{{ __('qa-workflow.save_focus') }}</button>
         </div>
-    </form>
+        </form>
+    </details>
 @endif
-
-<section class="card qa-rulebook" aria-label="{{ __('dashboard-panels.nav.rules') }}">
-    <div class="qa-rule-filters">
-        <label class="field" for="qa-rule-search">
-            <span>{{ __('dashboard-panels.rules.search') }}</span>
-            <input id="qa-rule-search" type="search" wire:model.live.debounce.300ms="ruleSearch" maxlength="100" placeholder="{{ __('dashboard-panels.rules.search_example') }}">
-        </label>
-        <label class="field" for="qa-rule-sector">
-            <span>{{ __('qa-sectors.filter_sector') }}</span>
-            <select id="qa-rule-sector" wire:model.live="ruleSector">
-                <option value="all">{{ __('qa-sectors.all_sectors') }}</option>
-                @foreach ($ruleCategories as $sector => $category)
-                    <option value="{{ $sector }}">{{ $category['label'] }}</option>
-                @endforeach
-            </select>
-        </label>
-    </div>
-    <p class="qa-rule-result-count field-hint" role="status">
-        {{ __('dashboard-panels.rules.count', ['matches' => number_format($ruleTotal), 'total' => number_format($ruleCatalogTotal)]) }}
-    </p>
 
     <ul class="qa-rule-list">
         @forelse ($ruleEntries as $rule)
@@ -73,9 +103,12 @@
                     </summary>
                     <div class="qa-rule-content">
                         <div>
-                            <span class="badge badge-neutral">{{ __('dashboard-panels.rules.mode.'.$rule['mode']) }}</span>
+                            <span class="badge badge-neutral">{{ __(isset(\App\Services\RuleExecution::CHECKS[$rule['id']]) ? 'qa-workflow.rule_executable' : 'qa-workflow.rule_status.guidance_only') }}</span>
                             <span class="field-hint qa-rule-scope">{{ __('dashboard-panels.rules.scope.'.$rule['scope']) }}</span>
                         </div>
+                        @if ($check = \App\Services\RuleExecution::CHECKS[$rule['id']] ?? null)
+                            <p class="field-hint">{{ __('qa-workflow.prerequisites.'.$check['prerequisite']) }}</p>
+                        @endif
                         <dl>
                             <div>
                                 <dt>{{ __('dashboard-panels.rules.check') }}</dt>

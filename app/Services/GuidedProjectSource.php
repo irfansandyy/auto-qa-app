@@ -72,6 +72,6 @@ class GuidedProjectSource
 
     public static function supportsFrameworkFile(string $path): bool
     {
-        return preg_match('~^(?:src/)?(?:app|pages|server|routes|backend)/[A-Za-z0-9_./-]+\.(?:[cm]?[jt]s|[jt]sx)$~D', $path) === 1;
+        return preg_match('~^(?:src/)?(?:app|pages|server|routes|backend|components|client|frontend|lib)/[A-Za-z0-9_./-]+\.(?:[cm]?[jt]s|[jt]sx)$~D', $path) === 1;
     }
 }

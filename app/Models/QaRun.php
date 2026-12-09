@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Str;
 
 class QaRun extends Model
 {
@@ -26,7 +27,23 @@ class QaRun extends Model
 
     public const REVIEW_DEPTHS = ['standard', 'extended'];
 
-    protected $guarded = ['id'];
+    protected $guarded = ['id', 'number', 'diagnostic_id'];
+
+    public function save(array $options = []): bool
+    {
+        if ($this->exists) {
+            return parent::save($options);
+        }
+
+        return $this->getConnection()->transaction(function () use ($options): bool {
+            $project = $this->project()->getQuery();
+            $project->increment('run_sequence');
+            $this->number = $project->value('run_sequence');
+            $this->diagnostic_id ??= (string) Str::uuid();
+
+            return parent::save($options);
+        }, attempts: 5);
+    }
 
     protected $hidden = ['target_credentials'];
 
@@ -50,6 +67,11 @@ class QaRun extends Model
     public function steps(): HasMany
     {
         return $this->hasMany(RunStep::class, 'run_id')->orderBy('sequence');
+    }
+
+    public function repairCandidates(): HasMany
+    {
+        return $this->hasMany(RepairCandidate::class);
     }
 
     public function findings(): HasMany

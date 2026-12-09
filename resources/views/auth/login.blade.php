@@ -1,7 +1,7 @@
 @extends('auth.shell', ['headingId' => 'signin-heading'])
 
 @section('auth-card')
-    <h2 id="signin-heading">{{ __('auth-ui.signin_heading') }}</h2>
+    <h1 id="signin-heading">{{ __('auth-ui.signin_heading') }}</h1>
     <p class="muted">{{ __('auth-ui.signin_description') }}</p>
     @if (session('password_reset_success'))
         <p class="notice notice-success" role="status">{{ __('auth-ui.reset_success') }}</p>

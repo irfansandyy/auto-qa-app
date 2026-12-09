@@ -1,7 +1,7 @@
 @extends('auth.shell', ['headingId' => 'signup-heading'])
 
 @section('auth-card')
-    <h2 id="signup-heading">{{ __('auth-ui.signup_heading') }}</h2>
+    <h1 id="signup-heading">{{ __('auth-ui.signup_heading') }}</h1>
     <p class="muted">{{ __('auth-ui.signup_description') }}</p>
     @include('auth.feedback')
     <form method="POST" action="{{ route('register') }}" class="form-stack">

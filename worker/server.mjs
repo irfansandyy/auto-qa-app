@@ -32,14 +32,32 @@ export function createServer({ token, manager }) {
       response.end(JSON.stringify(body));
     };
     if (!authorized(request.headers.authorization, token)) return send(401, { error: 'Browser worker authentication failed.' });
+    const reference = request.headers['x-trace-diagnostic'];
+    const safeNumber = (value) => typeof value === 'string' && /^[0-9]{1,16}$/.test(value) ? Number(value) : undefined;
+    const trace = typeof reference === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(reference) ? {
+      diagnostic_id: reference,
+      project_slug: /^[a-z0-9-]{1,120}$/.test(request.headers['x-trace-project'] ?? '') ? request.headers['x-trace-project'] : undefined,
+      run_id: safeNumber(request.headers['x-trace-run']),
+      run_number: safeNumber(request.headers['x-trace-run-number']),
+      attempt: safeNumber(request.headers['x-trace-attempt']),
+    } : null;
+    const started = performance.now();
+    let stage = 'request';
+    const log = (outcome, status) => {
+      if (trace || status >= 500) console[outcome === 'rejected' ? 'error' : 'log'](JSON.stringify({
+        event: 'trace.browser', ...trace, stage, outcome, http_status: status, duration_ms: Math.round(performance.now() - started),
+      }));
+    };
     try {
       const path = new URL(request.url, 'http://worker.invalid').pathname;
       if (request.method === 'POST' && path === '/internal/gemini-turn') {
+        stage = 'gemini_turn';
         const { geminiTurn } = await import('./gemini.mjs');
         return send(200, await geminiTurn(await readJson(request, 8 * 1024 * 1024)));
       }
       if (request.method === 'GET' && path === '/health') return send(200, await manager.health());
       if (request.method === 'POST' && path === '/sessions') {
+        stage = 'session_start';
         const settings = await readJson(request);
         if ('read_only' in settings && typeof settings.read_only !== 'boolean') throw new PolicyError('Read-only mode must be a boolean.', 400);
         if ('profile' in settings && (settings.profile !== 'guided' || settings.read_only === true)) {
@@ -48,19 +66,27 @@ export function createServer({ token, manager }) {
         if ('allow_test_writes' in settings && (settings.profile !== 'guided' || typeof settings.allow_test_writes !== 'boolean')) {
           throw new PolicyError('Test writes must be a boolean option for the guided profile.', 400);
         }
-        return send(201, await manager.start(settings));
+        const session = await manager.start(settings);
+        log('started', 201);
+        return send(201, session);
       }
       const match = path.match(/^\/sessions\/([a-zA-Z0-9-]+)(\/action)?$/);
       if (!match) return send(404, { error: 'Browser worker endpoint was not found.' });
       const id = match[1];
       if (request.method === 'GET' && !match[2]) return send(200, { snapshot: await manager.snapshot(id) });
-      if (request.method === 'DELETE' && !match[2]) return send(200, await manager.close(id));
-      if (request.method === 'POST' && match[2]) return send(200, await manager.act(id, await readJson(request)));
+      if (request.method === 'DELETE' && !match[2]) {
+        stage = 'session_close';
+        const result = await manager.close(id);
+        log('finished', 200);
+        return send(200, result);
+      }
+      if (request.method === 'POST' && match[2]) {
+        stage = 'session_action';
+        return send(200, await manager.act(id, await readJson(request)));
+      }
       return send(405, { error: 'This method is not supported.' });
     } catch (error) {
-      // Browser exceptions may include page-supplied content and credentials.
-      // Policy errors are curated; all other details stay in private worker logs.
-      if (!(error instanceof PolicyError)) console.error('Browser worker operation failed:', error.name);
+      log('rejected', error.status ?? 500);
       return send(error.status ?? 500, { error: error instanceof PolicyError ? error.message : 'The browser operation failed. Check the private worker log.' });
     }
   });

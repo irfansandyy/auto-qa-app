@@ -1,7 +1,7 @@
 @extends('auth.shell', ['headingId' => 'reset-password-heading'])
 
 @section('auth-card')
-    <h2 id="reset-password-heading">{{ __('auth-ui.reset_heading') }}</h2>
+    <h1 id="reset-password-heading">{{ __('auth-ui.reset_heading') }}</h1>
     <p class="muted wrap-anywhere">{{ __('auth-ui.reset_code_notice', ['email' => $email]) }}</p>
     @include('auth.feedback')
     <form method="POST" action="{{ route('password.update') }}" class="form-stack">

@@ -1714,7 +1714,7 @@ class GitHubAppClient
     private function sourceCandidate(string $path): bool
     {
         return preg_match('~^(app|resources|routes|tests|config)/~', $path) === 1
-            || preg_match('~^(?:src/)?(?:pages|app/api|server|routes|backend)/[A-Za-z0-9_./-]+\.(?:[cm]?[jt]s|[jt]sx)$~D', $path) === 1
+            || preg_match('~^(?:src/)?(?:pages|app|server|routes|backend|components|client|frontend|lib)/[A-Za-z0-9_./-]+\.(?:[cm]?[jt]s|[jt]sx)$~D', $path) === 1
             || $this->directlyServedAsset($path)
             || in_array($path, ['composer.json', 'composer.lock', 'package.json', 'phpunit.xml', 'phpunit.xml.dist'], true);
     }

@@ -47,9 +47,9 @@
                     </div>
                 </div>
                 <div class="managed-project-actions">
-                    <button class="button button-secondary" type="button" wire:click="selectProject({{ $item->id }})" aria-label="{{ __('dashboard-panels.project.open_runs_for', ['project' => $item->name]) }}">
+                    <a class="button button-secondary" href="{{ route('projects.workspace', [$item, 'runs']) }}" aria-label="{{ __('dashboard-panels.project.open_runs_for', ['project' => $item->name]) }}">
                         {{ __('dashboard-panels.project.open_runs') }}
-                    </button>
+                    </a>
                     <button class="button button-secondary" type="button" wire:click="editProject({{ $item->id }})" aria-label="{{ __('dashboard-panels.project.edit_named', ['project' => $item->name]) }}">
                         {{ __('ui.edit_project') }}
                     </button>

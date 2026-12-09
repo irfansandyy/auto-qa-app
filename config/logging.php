@@ -65,6 +65,15 @@ return [
             'replace_placeholders' => true,
         ],
 
+        'trace' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/trace.log'),
+            'level' => 'info',
+            'days' => 14,
+            'permission' => 0640,
+            'locking' => true,
+        ],
+
         'daily' => [
             'driver' => 'daily',
             'path' => storage_path('logs/laravel.log'),

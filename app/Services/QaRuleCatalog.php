@@ -37,17 +37,17 @@ final class QaRuleCatalog
      * @param  list<string>|null  $sectors
      * @return list<array{id: string, sector: string, title: string, check: string, remediation: string, scope: string, severity: string, mode: string}>
      */
-    public function search(?array $sectors = null, ?string $query = null, int $limit = 24, int $offset = 0): array
+    public function search(?array $sectors = null, ?string $query = null, int $limit = 24, int $offset = 0, ?string $severity = null, ?array $ids = null, bool $excludeIds = false): array
     {
-        return $this->query($sectors, $query)->orderBy('sector')->orderBy('id')
+        return $this->query($sectors, $query, $severity, $ids, $excludeIds)->orderBy('sector')->orderBy('id')
             ->offset(max(0, $offset))->limit(max(1, min($limit, 100)))->get()
             ->map(static fn (object $rule): array => (array) $rule)->all();
     }
 
     /** @param list<string>|null $sectors */
-    public function count(?array $sectors = null, ?string $query = null): int
+    public function count(?array $sectors = null, ?string $query = null, ?string $severity = null, ?array $ids = null, bool $excludeIds = false): int
     {
-        return $this->query($sectors, $query)->count();
+        return $this->query($sectors, $query, $severity, $ids, $excludeIds)->count();
     }
 
     /** @return array{id: string, sector: string, title: string, check: string, remediation: string, scope: string, severity: string, mode: string}|null */
@@ -130,11 +130,18 @@ final class QaRuleCatalog
     }
 
     /** @param list<string>|null $sectors */
-    private function query(?array $sectors, ?string $query): Builder
+    private function query(?array $sectors, ?string $query, ?string $severity = null, ?array $ids = null, bool $excludeIds = false): Builder
     {
         $builder = DB::table('qa_rules');
         if ($sectors !== null) {
             $builder->whereIn('sector', array_values(array_intersect(self::SECTORS, $sectors)));
+        }
+
+        if ($severity !== null) {
+            $builder->where('severity', $severity);
+        }
+        if ($ids !== null) {
+            $builder->whereIn('id', $ids, not: $excludeIds);
         }
 
         $terms = $this->terms($query);

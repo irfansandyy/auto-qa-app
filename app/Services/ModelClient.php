@@ -166,7 +166,7 @@ class ModelClient
             throw new RuntimeException(__('model-settings.configuration_needed'));
         }
         if (Context::hasHidden('qa_run_id')) {
-            Context::addHidden('qa_model_stage', 'browser_tool_turn');
+            Context::addHidden('qa_model_stage', Context::getHidden('qa_tool_stage', 'browser_tool_turn'));
         }
         if (! in_array($this->provider, ['gemini', 'server_gemini'], true) || $this->useSenopatiTools) {
             return $this->compatibleToolTurn($system, $initial, $history, $tools, $deadline, $assertActive);
@@ -315,7 +315,7 @@ class ModelClient
             $this->recordDecision($response->successful() ? 'completed' : 'http_error', $provider, $model, null, $started, $status,
                 $response->json($anthropic ? 'stop_reason' : 'choices.0.finish_reason'), $response->header('x-request-id'),
                 $status === 429 ? 'rate_limit' : null);
-            if ($status !== 429 || $attempt === 2) {
+            if (! in_array($status, [429, 502, 503, 504], true) || $attempt === 2) {
                 break;
             }
         }
@@ -339,7 +339,7 @@ class ModelClient
                 ? (isset($function['input']) && is_object($function['input']) ? (array) $function['input'] : null) : json_decode(is_string($function['arguments'] ?? null) ? $function['arguments'] : '', true)];
         }
         if ($calls === []) {
-            throw new RuntimeException('The model returned no native browser tool calls.');
+            throw new RuntimeException('The model returned no native browser tool calls.', 460);
         }
 
         return ['assistant' => $assistant, 'calls' => $calls];
@@ -448,7 +448,12 @@ class ModelClient
             }
         }
         if ($reason !== 'completed') {
-            Log::notice('Model attempt failed.', [...$event, 'run_id' => Context::getHidden('qa_run_id')]);
+            if (Context::hasHidden('qa_run_id')) {
+                RunDiagnostics::write($event['stage'] ?? 'model', $reason,
+                    array_intersect_key($event, array_flip(['provider', 'elapsed_ms', 'http_status', 'request_issue', 'key_slot'])));
+            } else {
+                Log::notice('Model attempt failed.', array_intersect_key($event, array_flip(['provider', 'elapsed_ms', 'http_status', 'request_issue'])));
+            }
         }
     }
 

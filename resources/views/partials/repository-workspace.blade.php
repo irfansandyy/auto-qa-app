@@ -52,7 +52,13 @@
             <x-icon name="folder" />
             <p>{{ __('repository-workspace.'.($project ? 'connect_repository' : 'select_project')) }}</p>
             @if ($project)
-                <a class="text-link" href="{{ route('docs.github-app') }}">{{ __('repository-workspace.connection_guide') }}</a>
+                <div class="action-row">
+                    <a class="button button-primary" href="{{ route('projects.workspace', [$project, 'runs', 'setup' => 'repository']) }}">{{ __('qa-workflow.repository_setup') }}</a>
+                    <a class="text-link" href="{{ route('docs.github-app') }}">{{ __('repository-workspace.connection_guide') }}</a>
+                </div>
+                @if ($section === 'changes' && $repositoryChangeRunId)
+                    <a class="text-link" href="{{ route('projects.workspace', [$project, 'runs', $repositoryChangeRunId]) }}">{{ __('run-results.view_run') }}</a>
+                @endif
             @endif
         </div>
     @elseif (! $repositoryAccessDenied)

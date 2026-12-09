@@ -277,11 +277,15 @@ test('read-only Chromium sessions record bounded previews and report a broken pa
     assert.equal(passed.assertion.passed, true);
     assert.notEqual(passed.preview_artifact, opened.preview_artifact);
     assert.equal((await manager.act(opened.session_id, { tool: 'assert_page', url: origin+'/' })).assertion.passed, true);
-    assert.equal((await manager.act(opened.session_id, { tool: 'assert_page', url: origin+'/broken' })).assertion.passed, false);
+    const wrongPage = await manager.act(opened.session_id, { tool: 'assert_page', url: origin+'/broken' });
+    assert.equal(wrongPage.assertion.passed, false);
     await assert.rejects(manager.act(opened.session_id, { tool: 'assert_page', url: 'https://outside.example/' }), /selected target/);
 
-    const broken = await manager.act(opened.session_id, { tool: 'navigate', url: links[0] });
+    const link = wrongPage.snapshot.elements.find((element) => element.read_only_url === links[0]);
+    await assert.rejects(manager.act(opened.session_id, { tool: 'follow_link', id: link.id, url: origin+'/unobserved' }), /approved read-only destination/);
+    const broken = await manager.act(opened.session_id, { tool: 'follow_link', id: link.id, url: links[0] });
     assert.equal(broken.snapshot.document_status, 404);
+    assert.deepEqual(broken.assertion, { type: 'link', expected: links[0], navigated: true, passed: false });
     assert.ok(broken.network_errors.some((error) => error.status === 404 && error.main_document));
     const failed = await manager.act(opened.session_id, { tool: 'assert_page' });
     assert.equal(failed.assertion.passed, false);

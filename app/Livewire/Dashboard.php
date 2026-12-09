@@ -14,9 +14,13 @@ use App\Services\ModelClient;
 use App\Services\QaRuleCatalog;
 use App\Services\QaSectors;
 use App\Services\RepositoryAccess;
+use App\Services\RuleExecution;
+use App\Services\RunDiagnostics;
 use App\Services\TargetPolicy;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
@@ -25,6 +29,7 @@ use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use InvalidArgumentException;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\Url;
 use Livewire\Component;
 use SensitiveParameter;
 
@@ -56,6 +61,9 @@ class Dashboard extends Component
     #[Locked]
     public ?int $repositoryPullNumber = null;
 
+    #[Locked]
+    public ?int $repositoryCandidateId = null;
+
     public bool $showingProjectForm = false;
 
     public string $name = '';
@@ -74,6 +82,9 @@ class Dashboard extends Component
 
     public array $runSectors = QaRuleCatalog::SECTORS;
 
+    #[Locked]
+    public array $focusRuleIds = [];
+
     public string $runMode = QaRun::CHECKS_ONLY;
 
     public string $publicationMode = 'draft';
@@ -88,21 +99,51 @@ class Dashboard extends Component
 
     public string $findingSeverity = 'all';
 
-    public string $ruleSearch = '';
-
-    public string $ruleSector = 'all';
+    #[Locked]
+    public int $operatorId;
 
     #[Locked]
+    public int $runPreferencesVersion = 0;
+
+    #[Locked]
+    public string $runRequestId;
+
+    #[Locked]
+    public bool $historicalRun = false;
+
+    #[Locked]
+    public ?string $runStatusVersion = null;
+
+    #[Url(as: 'history', history: true)]
+    public int $historyPage = 1;
+
+    #[Url(as: 'q', history: true, except: '')]
+    public string $ruleSearch = '';
+
+    #[Url(as: 'sector', history: true, except: 'all')]
+    public string $ruleSector = 'all';
+
+    #[Url(as: 'severity', history: true, except: 'all')]
+    public string $ruleSeverity = 'all';
+
+    #[Url(as: 'execution', history: true, except: 'all')]
+    public string $ruleExecution = 'all';
+
+    #[Url(as: 'rule-page', history: true, except: 1)]
     public int $rulePage = 1;
 
     public ?string $notice = null;
 
     public ?array $connection = null;
 
-    public function mount(?int $projectId = null, ?string $section = null, ?int $runId = null): void
+    public function mount(?string $projectSlug = null, ?string $section = null, ?int $runId = null): void
     {
-        $requested = $projectId ?? request()->integer('project');
-        $first = $requested > 0 ? $this->projects()->findOrFail($requested) : $this->projects()->first();
+        $this->operatorId = auth()->id();
+        $this->runRequestId = (string) Str::uuid();
+        $requested = request()->integer('project');
+        $first = $projectSlug !== null
+            ? $this->projects()->where('slug', $projectSlug)->firstOrFail()
+            : ($requested > 0 ? $this->projects()->findOrFail($requested) : $this->projects()->first());
         if ($first) {
             $this->selectProject($first->id);
         } else {
@@ -115,14 +156,27 @@ class Dashboard extends Component
             if ($id !== null && in_array($panel, ['workspace', 'changes'], true)) {
                 $this->selectRun($id);
             }
+            $this->historicalRun = $id !== null && $panel === 'workspace';
+            $this->historyPage = max(1, min(5000, request()->integer('history', 1)));
             $this->setPanel($panel);
             $this->repositoryRunId = $panel === 'changes' ? $id : null;
+            if ($this->repositoryRunId !== null && request()->integer('candidate') > 0) {
+                $this->repositoryCandidateId = $this->selectedProject()->runs()->findOrFail($id)
+                    ->repairCandidates()->findOrFail(request()->integer('candidate'))->id;
+            }
             $this->repositoryPullNumber = $panel === 'pull-requests' ? (request()->integer('pull') ?: null) : null;
+            if ($panel === 'rules') {
+                $this->restoreRuleBrowseState();
+            }
+        }
+        if ($first && $section === 'runs' && request()->query('setup') === 'repository') {
+            $this->editProject($first->id);
         }
     }
 
     public function hydrate(): void
     {
+        abort_unless(auth()->id() === $this->operatorId, 404);
         $locale = auth()->user()?->locale;
         app()->setLocale(in_array($locale, ['en', 'id'], true) ? $locale : 'en');
     }
@@ -131,7 +185,7 @@ class Dashboard extends Component
     {
         abort_unless(in_array($panel, self::PANELS, true), 404);
         $this->panel = $panel;
-        $this->reset(['repositoryPullNumber', 'notice']);
+        $this->reset(['repositoryPullNumber', 'repositoryCandidateId', 'notice']);
         $this->repositoryRunId = $panel === 'changes' ? $this->selectedRunId : null;
     }
 
@@ -262,11 +316,13 @@ class Dashboard extends Component
         $this->showingProjectForm = false;
         $this->editingProjectId = null;
         $this->connection = null;
-        $this->runGuidance = '';
+        $this->historicalRun = false;
+        $this->historyPage = 1;
+        $this->runRequestId = (string) Str::uuid();
         $this->notice = null;
         $this->panel = 'workspace';
-        $this->runSectors = $project->qa_sectors === null ? QaRuleCatalog::SECTORS : $project->qaSectors();
-        $this->reset(['runMode', 'publicationMode', 'reviewDepth', 'allowTestWrites', 'findingSector', 'findingSeverity']);
+        $this->restoreRunSetup($project);
+        $this->reset(['allowTestWrites', 'findingSector', 'findingSeverity']);
         $this->resetValidation();
     }
 
@@ -274,6 +330,7 @@ class Dashboard extends Component
     {
         $run = $this->selectedProject()->runs()->findOrFail($id);
         $this->selectedRunId = $run->id;
+        $this->historicalRun = true;
         $this->reset(['findingSector', 'findingSeverity']);
     }
 
@@ -325,8 +382,160 @@ class Dashboard extends Component
         }
     }
 
+    private function restoreRunSetup(Project $project): void
+    {
+        $saved = $project->run_preferences ?? [];
+        $this->runPreferencesVersion = $project->run_preferences_version;
+        $this->runMode = $saved['mode'] ?? QaRun::CHECKS_ONLY;
+        $this->publicationMode = $saved['publication'] ?? 'draft';
+        $this->reviewDepth = $saved['depth'] ?? 'extended';
+        $this->runGuidance = GuidedRunInput::guidance($saved['guidance'] ?? null);
+        $this->runSectors = QaSectors::selected($project->qa_sectors ?? QaRuleCatalog::SECTORS);
+        $this->focusRuleIds = $saved['rules'] ?? [];
+    }
+
+    private function runSetup(): array
+    {
+        return [
+            'mode' => $this->runMode,
+            'publication' => $this->publicationMode,
+            'depth' => $this->reviewDepth,
+            'guidance' => $this->runGuidance,
+            'rules' => $this->focusRuleIds,
+            'focus' => QaSectors::selected($this->runSectors),
+        ];
+    }
+
+    public function saveRunSetup(#[SensitiveParameter] array $credentialValues = []): void
+    {
+        $project = $this->selectedProject();
+        $this->runGuidance = GuidedRunInput::redact(GuidedRunInput::guidance($this->runGuidance),
+            array_values(array_filter(array_slice($credentialValues, 0, 8), fn ($value): bool => is_string($value) && $value !== '' && strlen($value) <= 2048)));
+        $this->validate([
+            'runMode' => ['required', Rule::in([QaRun::CHECKS_ONLY, QaRun::CHECK_AND_FIX])],
+            'publicationMode' => ['required', Rule::in(QaRun::PUBLICATION_MODES)],
+            'reviewDepth' => ['required', Rule::in(QaRun::REVIEW_DEPTHS)],
+            'runGuidance' => ['nullable', 'string', 'max:1000'],
+            'runSectors' => ['required', 'array', 'list', 'min:1', 'max:'.count(QaRuleCatalog::SECTORS)],
+            'runSectors.*' => ['string', 'distinct', Rule::in(QaRuleCatalog::SECTORS)],
+        ]);
+        if ($this->persistRunSetup($project)) {
+            $this->resetErrorBag('runSetup');
+            $this->dispatch('run-setup-saved');
+        }
+    }
+
+    public function importRunSetup(array $legacy): void
+    {
+        if ($this->runPreferencesVersion !== 0 || $legacy === []) {
+            return;
+        }
+        foreach (['runMode' => [QaRun::CHECKS_ONLY, QaRun::CHECK_AND_FIX], 'publicationMode' => QaRun::PUBLICATION_MODES, 'reviewDepth' => QaRun::REVIEW_DEPTHS] as $key => $choices) {
+            if (in_array($legacy[$key] ?? null, $choices, true)) {
+                $this->{$key} = $legacy[$key];
+            }
+        }
+        $this->saveRunSetup();
+    }
+
+    public function resetRunSetup(): void
+    {
+        $this->reset(['runMode', 'publicationMode', 'reviewDepth', 'runGuidance', 'allowTestWrites', 'runSectors', 'focusRuleIds']);
+        $this->saveRunSetup();
+    }
+
+    private function persistRunSetup(Project $project): bool
+    {
+        $settings = $this->runSetup();
+        try {
+            $updated = $this->projects()->whereKey($project->id)
+                ->where('run_preferences_version', $this->runPreferencesVersion)->update([
+                    'run_preferences' => json_encode(array_diff_key($settings, ['focus' => true]), JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE),
+                    'qa_sectors' => json_encode($settings['focus'], JSON_THROW_ON_ERROR),
+                    'run_preferences_version' => DB::raw('run_preferences_version + 1'),
+                ]);
+        } catch (QueryException) {
+            RunDiagnostics::workspace('settings_persistence_failed', $project);
+            $this->addError('runSetup', __('qa-workflow.setup_save_failed'));
+
+            return false;
+        }
+        if ($updated === 0) {
+            RunDiagnostics::workspace('settings_conflict', $project);
+            $this->restoreRunSetup($project->refresh());
+            $this->addError('runSetup', __('qa-workflow.setup_changed_elsewhere'));
+
+            return false;
+        }
+
+        $this->runPreferencesVersion++;
+
+        return true;
+    }
+
+    public function refreshRunStatus(): void
+    {
+        $project = $this->selectedProject();
+        $version = $this->runStatusVersion($project);
+        if ($version === $this->runStatusVersion) {
+            $this->skipRender();
+        }
+    }
+
+    private function runStatusVersion(Project $project): string
+    {
+        $latest = $project->runs()->first(['id', 'status', 'updated_at']);
+        $selected = $this->historicalRun && $this->selectedRunId
+            ? $project->runs()->find($this->selectedRunId, ['id', 'status', 'updated_at']) : $latest;
+        $lastStep = $selected?->steps()->reorder()->max('id');
+
+        return hash('sha256', serialize([$latest?->getAttributes(), $selected?->getAttributes(), $lastStep]));
+    }
+
+    public function changeHistoryPage(int $page): void
+    {
+        $this->historyPage = max(1, min(5000, $page));
+    }
+
+    private function ruleBrowseKey(): string
+    {
+        return 'trace.rules.'.$this->operatorId.'.'.$this->selectedProjectId;
+    }
+
+    private function restoreRuleBrowseState(): void
+    {
+        $stored = Cache::get($this->ruleBrowseKey(), []);
+        $query = request()->query();
+        $filter = fn (string $name, string $key, string $default): string => is_string($query[$name] ?? null)
+            ? $query[$name]
+            : ($stored[$key] ?? $default);
+        $this->ruleSearch = mb_substr($filter('q', 'search', ''), 0, 100);
+        $this->ruleSector = $filter('sector', 'sector', 'all');
+        $this->ruleSeverity = $filter('severity', 'severity', 'all');
+        $this->ruleExecution = $filter('execution', 'execution', 'all');
+        $page = $query['rule-page'] ?? $stored['page'] ?? 1;
+        $this->rulePage = max(1, min(500, is_numeric($page) ? (int) $page : 1));
+    }
+
+    private function rememberRuleBrowseState(): void
+    {
+        if ($this->panel !== 'rules' || $this->selectedProjectId === null) {
+            return;
+        }
+        Cache::put($this->ruleBrowseKey(), [
+            'search' => mb_substr($this->ruleSearch, 0, 100), 'sector' => $this->ruleSector,
+            'severity' => $this->ruleSeverity, 'execution' => $this->ruleExecution, 'page' => $this->rulePage,
+        ], now()->addDays(30));
+    }
+
     public function startRun(QaRuleCatalog $catalog, #[SensitiveParameter] string $testEmail = '', #[SensitiveParameter] string $testPassword = '', #[SensitiveParameter] array $testFields = []): void
     {
+        $project = $this->selectedProject();
+        if ($duplicate = $project->runs()->where('request_id', $this->runRequestId)->first()) {
+            RunDiagnostics::event($duplicate, 'requested', 'duplicate_suppressed');
+
+            return;
+        }
         $this->runGuidance = GuidedRunInput::guidance($this->runGuidance);
         $validated = $this->validate([
             'runGuidance' => ['nullable', 'string', 'max:1000'],
@@ -368,9 +577,8 @@ class Dashboard extends Component
         if ($credentials !== null && array_intersect(GuidedRunInput::BROWSER_SECTORS, $sectors) === []) {
             throw ValidationException::withMessages(['testEmail' => __('qa-workflow.test_account_needs_browser')]);
         }
-        $project = $this->selectedProject();
         $mode = $validated['runMode'];
-        $publicationMode = $mode === QaRun::CHECK_AND_FIX ? $validated['publicationMode'] : null;
+        $publicationMode = $mode === QaRun::CHECK_AND_FIX && $project->repair_policy === 'verified_pr' ? $validated['publicationMode'] : null;
 
         if ($issue = $this->runConfigurationIssue($project, $sectors, $mode)) {
             $this->addError('run', $issue);
@@ -378,18 +586,43 @@ class Dashboard extends Component
             return;
         }
 
-        $guide = $catalog->recommend($sectors, $guidance, $depth === 'extended' ? 24 : 8);
-        $run = DB::transaction(function () use ($project, $guidance, $sectors, $guide, $mode, $publicationMode, $credentials, $allowWrites, $depth): QaRun {
-            $project = $this->projects()->whereKey($project->id)->lockForUpdate()->firstOrFail();
+        if ($mode === QaRun::CHECK_AND_FIX) {
+            $grant = app(RepositoryAccess::class)->workspaceGrants(auth()->user(), $project->repository_url, refresh: true);
+            if (! $grant['read']) {
+                throw ValidationException::withMessages(['run' => __('repository-access.denied')]);
+            }
+            if ($publicationMode !== null && ! $grant['write']) {
+                $publicationMode = 'review_first';
+            }
+        }
+        $pinned = array_filter(array_map($catalog->find(...), $this->focusRuleIds),
+            fn (?array $rule): bool => $rule !== null && in_array($rule['sector'], $sectors, true));
+        $guide = array_values(array_column([...$catalog->recommend($sectors, $guidance, $depth === 'extended' ? 24 : 8), ...$pinned], null, 'id'));
+        $run = DB::transaction(function () use ($project, $guidance, $sectors, $guide, $mode, $publicationMode, $credentials, $allowWrites, $depth): ?QaRun {
+            $requestedProject = $project;
+            $project = $this->projects()->whereKey($requestedProject->id)->lockForUpdate()->firstOrFail();
+            if ($mode === QaRun::CHECK_AND_FIX && ($project->repository_url !== $requestedProject->repository_url || $project->repair_policy !== $requestedProject->repair_policy)) {
+                throw ValidationException::withMessages(['run' => __('qa-workflow.setup_changed_elsewhere')]);
+            }
             if ($issue = $this->runConfigurationIssue($project, $sectors, $mode)) {
                 throw ValidationException::withMessages(['run' => $issue]);
             }
-            if ($project->runs()->whereNotIn('status', self::TERMINAL_STATUSES)->exists()) {
+            if ($duplicate = $project->runs()->where('request_id', $this->runRequestId)->first()) {
+                RunDiagnostics::event($duplicate, 'requested', 'duplicate_suppressed');
+
+                return null;
+            }
+            if ($active = $project->runs()->whereNotIn('status', self::TERMINAL_STATUSES)->first()) {
+                RunDiagnostics::event($active, 'requested', 'already_active');
                 throw ValidationException::withMessages(['run' => __('messages.run_active')]);
             }
+            if ([...($project->run_preferences ?? []), 'focus' => $project->qa_sectors] !== $this->runSetup() && ! $this->persistRunSetup($project)) {
+                return null;
+            }
 
-            return $project->runs()->create([
+            $run = $project->runs()->create([
                 'status' => 'queued',
+                'request_id' => $this->runRequestId,
                 'automatic' => true,
                 'advanced' => true,
                 'guidance' => $guidance === '' ? null : $guidance,
@@ -402,16 +635,32 @@ class Dashboard extends Component
                 'target_credentials' => $credentials,
                 'allow_test_writes' => $allowWrites,
                 'review_depth' => $depth,
-                'report' => ['rule_guide' => $guide],
+                'report' => ['rule_guide' => $guide, 'setup' => [...$this->runSetup(), 'publication' => $publicationMode], 'rule_results' => app(RuleExecution::class)->snapshot($sectors, $guide)],
             ]);
+            RunDiagnostics::event($run, 'requested', 'queued');
+            if (config('queue.default') === 'database'
+                && config('queue.connections.database.connection') === null
+                && ! config('queue.connections.database.after_commit')) {
+                ExecuteQaRun::dispatch($run->id);
+            } else {
+                ExecuteQaRun::dispatch($run->id)->afterCommit();
+            }
+
+            return $run;
         });
 
-        $this->selectedRunId = $run->id;
+        if ($run === null) {
+            return;
+        }
+        $this->allowTestWrites = false;
+        $this->runRequestId = (string) Str::uuid();
+        if (! $this->historicalRun) {
+            $this->selectedRunId = $run->id;
+            $this->historyPage = 1;
+            $this->reset(['findingSector', 'findingSeverity']);
+        }
         $this->panel = 'workspace';
-        $this->runGuidance = '';
-        $this->reset(['findingSector', 'findingSeverity']);
-        ExecuteQaRun::dispatch($run->id);
-        $this->dispatch('qa-run-queued', url: route('projects.workspace', ['projectId' => $run->project_id, 'section' => 'runs', 'runId' => $run->id]));
+        $this->dispatch('qa-run-queued', url: $this->historicalRun ? null : route('projects.workspace', [$project, 'runs', $run->id]));
         $this->notice = __('messages.run_queued');
         $this->resetValidation('run');
     }
@@ -423,8 +672,10 @@ class Dashboard extends Component
             'runSectors' => ['required', 'array', 'list', 'min:1', 'max:'.count(QaRuleCatalog::SECTORS)],
             'runSectors.*' => ['string', 'distinct', Rule::in(QaRuleCatalog::SECTORS)],
         ], ['runSectors.required' => __('qa-sectors.select_one')], ['runSectors' => __('qa-sectors.title')]);
-        $project->update(['qa_sectors' => QaSectors::selected($validated['runSectors'])]);
-        $this->notice = __('qa-workflow.focus_saved');
+        $this->runSectors = QaSectors::selected($validated['runSectors']);
+        if ($this->persistRunSetup($project)) {
+            $this->notice = __('qa-workflow.focus_saved');
+        }
     }
 
     public function reviewedRepair(int $id, bool $autoMerge): void
@@ -433,7 +684,7 @@ class Dashboard extends Component
             $project = $this->projects()->whereKey($this->selectedProjectId)->lockForUpdate()->firstOrFail();
             $run = $project->runs()->whereKey($id)->lockForUpdate()->firstOrFail();
             if ($run->status !== 'ready_to_publish' || $run->run_mode !== QaRun::CHECK_AND_FIX
-                || ! $this->canFixProject($project) || $project->runs()->whereKeyNot($run->id)->whereNotIn('status', self::TERMINAL_STATUSES)->exists()) {
+                || $project->repair_policy !== 'verified_pr' || ! $this->canFixProject($project) || $project->runs()->whereKeyNot($run->id)->whereNotIn('status', self::TERMINAL_STATUSES)->exists()) {
                 throw ValidationException::withMessages(['publication' => __('qa-workflow.review_publish_unavailable')]);
             }
 
@@ -466,21 +717,23 @@ class Dashboard extends Component
             __($project->repository_url ? 'workspace.guidance_code' : 'workspace.guidance_site'),
         ]));
         $this->resetValidation(['runGuidance', 'runSectors']);
+        $this->saveRunSetup();
     }
 
-    public function updatedRuleSearch(): void
+    public function updated(string $property): void
     {
-        $this->rulePage = 1;
-    }
-
-    public function updatedRuleSector(): void
-    {
-        $this->rulePage = 1;
+        if (in_array($property, ['ruleSearch', 'ruleSector', 'ruleSeverity', 'ruleExecution'], true)) {
+            $this->rulePage = 1;
+            $this->rememberRuleBrowseState();
+        } elseif ($property === 'rulePage') {
+            $this->rememberRuleBrowseState();
+        }
     }
 
     public function changeRulePage(int $page): void
     {
         $this->rulePage = max(1, min(500, $page));
+        $this->rememberRuleBrowseState();
     }
 
     public function useRuleForGuidance(string $ruleId, QaRuleCatalog $catalog): void
@@ -492,6 +745,8 @@ class Dashboard extends Component
         $this->setPanel('workspace');
         if ($this->appendGuidance($rule['id'].' '.Str::squish($rule['check']))) {
             $this->runSectors = QaSectors::selected([...$this->runSectors, $rule['sector']]);
+            $this->focusRuleIds = array_slice(array_values(array_unique([...$this->focusRuleIds, $rule['id']])), -24);
+            $this->saveRunSetup();
         }
     }
 
@@ -514,7 +769,9 @@ class Dashboard extends Component
         if (is_string($remediation)) {
             $line .= ' '.Str::limit(Str::squish($remediation), 260);
         }
-        $this->appendGuidance($line);
+        if ($this->appendGuidance($line)) {
+            $this->saveRunSetup();
+        }
     }
 
     private function appendGuidance(string $line): bool
@@ -552,6 +809,7 @@ class Dashboard extends Component
                 $run->update(['status' => 'cancelled', 'target_credentials' => null, 'finished_at' => now()]);
             }
         });
+        RunDiagnostics::event($run, 'cancel', 'requested');
         $this->notice = __('messages.cancelled');
     }
 
@@ -567,7 +825,7 @@ class Dashboard extends Component
 
     private function canFixProject(Project $project): bool
     {
-        return filled($project->repository_url) && $project->repair_policy === 'verified_pr';
+        return filled($project->repository_url) && in_array($project->repair_policy, ['suggest_only', 'verified_pr'], true);
     }
 
     private function runConfigurationIssue(Project $project, array $sectors, string $mode): ?string
@@ -575,7 +833,9 @@ class Dashboard extends Component
         return match (true) {
             $sectors === [] => __('qa-sectors.select_one'),
             $mode === QaRun::CHECK_AND_FIX && ! $this->canFixProject($project) => __('qa-workflow.repair_requires_project'),
-            $mode === QaRun::CHECK_AND_FIX && array_intersect($sectors, ['ux', 'backend']) === [] => __('qa-workflow.repair_requires_focus'),
+            $mode === QaRun::CHECK_AND_FIX && array_intersect($sectors, ['ui', 'ux', 'backend']) === [] => __('qa-workflow.repair_requires_focus'),
+            $mode === QaRun::CHECK_AND_FIX && ! app(ModelClient::class)->forUser(auth()->user())->ready() => __('qa-workflow.repair_reasons.model_unavailable'),
+            $mode === QaRun::CHECK_AND_FIX && ! app(RepositoryAccess::class)->workspaceGrants(auth()->user(), $project->repository_url)['read'] => __('repository-access.denied'),
             ! QaSectors::needsBrowser($sectors) && QaSectors::needsRepository($sectors) && ! $project->repository_url => __('qa-workflow.focus_requires_repository'),
             QaSectors::needsBrowser($sectors) && ! app(BrowserWorker::class)->ready() => __('ui.configure_browser_hint'),
             default => null,
@@ -604,7 +864,17 @@ class Dashboard extends Component
         $projects = $this->projects()->get();
         $project = $this->selectedProjectId ? $this->selectedProject() : null;
         $showRuns = $this->panel === 'workspace';
-        $runs = $showRuns ? ($project?->runs()->latest('id')->limit(20)->get() ?? collect()) : collect();
+        $runs = $showRuns && $project
+            ? $project->runs()->forPage(max(1, $this->historyPage), 20)->limit(21)
+                ->get(['id', 'number', 'created_at', 'advanced', 'guidance', 'status'])
+            : collect();
+        $hasMoreRuns = $runs->count() > 20;
+        $runs = $runs->take(20);
+        $pollRuns = $showRuns && $project && $project->runs()->whereNotIn('status', self::TERMINAL_STATUSES)->exists();
+        $this->runStatusVersion = $showRuns && $project ? $this->runStatusVersion($project) : null;
+        if ($pollRuns && ! $this->historicalRun) {
+            $this->selectedRunId = $project->runs()->value('id');
+        }
         $run = $showRuns && $this->selectedRunId && $project
             ? $project->runs()->with(['steps', 'findings'])->findOrFail($this->selectedRunId)
             : null;
@@ -617,16 +887,25 @@ class Dashboard extends Component
             $catalog = app(QaRuleCatalog::class);
             $sector = in_array($this->ruleSector, QaRuleCatalog::SECTORS, true) ? [$this->ruleSector] : null;
             $search = Str::limit(trim($this->ruleSearch), 120, '');
-            $total = $catalog->count($sector, $search);
+            $ruleIds = match ($this->ruleExecution) {
+                'executable' => array_keys(RuleExecution::CHECKS),
+                'guidance' => array_keys(RuleExecution::CHECKS),
+                default => null,
+            };
+            $excludeIds = $this->ruleExecution === 'guidance';
+            $severity = in_array($this->ruleSeverity, ['low', 'medium', 'high', 'critical'], true) ? $this->ruleSeverity : null;
+            $total = $catalog->count($sector, $search, $severity, $ruleIds, $excludeIds);
             $pages = max(1, (int) ceil($total / self::RULES_PER_PAGE));
-            $page = min($this->rulePage, $pages);
+            $page = max(1, min($this->rulePage, $pages));
             $catalogs = [
-                'ruleEntries' => $catalog->search($sector, $search, self::RULES_PER_PAGE, ($page - 1) * self::RULES_PER_PAGE),
+                'ruleEntries' => $catalog->search($sector, $search, self::RULES_PER_PAGE, ($page - 1) * self::RULES_PER_PAGE, $severity, $ruleIds, $excludeIds),
                 'ruleTotal' => $total,
                 'ruleTotalPages' => $pages,
                 'ruleCurrentPage' => $page,
                 'ruleCatalogTotal' => $catalog->count(),
                 'ruleCategories' => $catalog->categories(),
+                'ruleSourceReady' => $project?->repository_url
+                    && app(RepositoryAccess::class)->workspaceGrants(auth()->user(), $project->repository_url)['read'],
             ];
         }
 
@@ -634,6 +913,8 @@ class Dashboard extends Component
             'projects' => $projects,
             'project' => $project,
             'runs' => $runs,
+            'hasMoreRuns' => $hasMoreRuns,
+            'pollRuns' => $pollRuns,
             'run' => $run,
             'runPullNumber' => $this->runPullNumber($run, $project),
             'repositorySections' => RepositoryWorkspace::SECTIONS,
@@ -644,6 +925,9 @@ class Dashboard extends Component
             'browserReady' => app(BrowserWorker::class)->ready(),
             'canStartRun' => $runConfigurationIssue === null,
             'canFixProject' => $project && $this->canFixProject($project),
+            'needsPublicationGrant' => $project?->repository_url && $this->runMode === QaRun::CHECK_AND_FIX
+                && $project->repair_policy === 'verified_pr'
+                && ! app(RepositoryAccess::class)->workspaceGrants(auth()->user(), $project->repository_url)['write'],
             'runConfigurationIssue' => $runConfigurationIssue,
             'availableQaSectors' => QaSectors::ALL,
             'runFocusGroups' => ['checks' => QaSectors::ALL, 'reference' => array_values(array_diff(QaRuleCatalog::SECTORS, QaSectors::ALL))],

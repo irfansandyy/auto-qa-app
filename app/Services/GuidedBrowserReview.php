@@ -50,7 +50,7 @@ PROMPT;
         ];
     }
 
-    public function review(QaRun $run, callable $assertActive, callable $progress, ?callable $sourceReference = null): array
+    public function review(QaRun $run, callable $assertActive, callable $progress, ?callable $sourceReference = null, ?callable $observeRules = null): array
     {
         $credentials = $run->target_credentials ?? [];
         $secrets = GuidedRunInput::secrets($credentials);
@@ -85,6 +85,10 @@ PROMPT;
             $preview = $state['preview_artifact'] ?? null;
             if (isset($state['snapshot']['url'])) {
                 $pages[$state['snapshot']['url']] = true;
+            }
+            if ($observeRules !== null) {
+                $state['snapshot'] = $observeRules($session, $state['snapshot']);
+                $sourceSha = $this->observeRevision($state, $sourceSha, $sourceConflict);
             }
             $guidance = $this->clean(GuidedRunInput::guidance($run->guidance), $secrets);
             $rules = array_map(fn (array $rule): array => array_intersect_key($rule, array_flip(['id', 'sector', 'check'])),

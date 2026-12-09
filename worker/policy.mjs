@@ -104,7 +104,7 @@ export function assertSameOrigin(value, origin) {
 
 export function validateAction(action, refs = new Set()) {
   if (!action || typeof action !== 'object' || Array.isArray(action)) throw new PolicyError('A browser action object is required.');
-  const tools = ['click', 'fill', 'select', 'press', 'hover', 'scroll', 'navigate', 'assert_text', 'assert_url', 'assert_page', 'inspect_frontend', 'inspect_qa', 'inspect_page', 'collect_events', 'report_evidence', 'screenshot', 'finish'];
+  const tools = ['click', 'fill', 'select', 'press', 'hover', 'scroll', 'navigate', 'follow_link', 'assert_text', 'assert_url', 'assert_page', 'inspect_frontend', 'inspect_qa', 'inspect_page', 'collect_events', 'report_evidence', 'screenshot', 'finish'];
   if (!tools.includes(action.tool)) throw new PolicyError(`Unknown browser tool. Allowed tools: ${tools.join(', ')}.`);
   if (['inspect_frontend', 'inspect_page', 'collect_events', 'report_evidence'].includes(action.tool) && Object.keys(action).length !== 1) {
     throw new PolicyError('Page inspection only accepts its tool name.');
@@ -114,7 +114,7 @@ export function validateAction(action, refs = new Set()) {
     || !action.sectors.every((sector) => ['ui', 'ux', 'performance', 'security'].includes(sector)))) {
     throw new PolicyError('The passive review only accepts selected browser sectors.');
   }
-  if (['click', 'fill', 'select', 'hover', 'scroll'].includes(action.tool) || (action.tool === 'press' && action.id !== undefined)) {
+  if (['click', 'fill', 'select', 'hover', 'scroll', 'follow_link'].includes(action.tool) || (action.tool === 'press' && action.id !== undefined)) {
     if (typeof action.id !== 'string' || !refs.has(action.id)) throw new PolicyError('The element reference is missing or stale. Read a fresh snapshot.');
   }
   if (['fill', 'select'].includes(action.tool) && (typeof action.value !== 'string' || action.value.length > 4096)) {
@@ -126,7 +126,7 @@ export function validateAction(action, refs = new Set()) {
   if (action.tool === 'press' && !['Enter', 'Tab', 'Escape', 'Space', 'ArrowDown', 'ArrowUp'].includes(action.key)) {
     throw new PolicyError('Only Enter, Tab, Escape, Space, ArrowDown, and ArrowUp keys are allowed.');
   }
-  if (action.tool === 'navigate' || action.tool === 'assert_url' || (action.tool === 'assert_page' && action.url !== undefined)) {
+  if (action.tool === 'navigate' || action.tool === 'follow_link' || action.tool === 'assert_url' || (action.tool === 'assert_page' && action.url !== undefined)) {
     parseHttpUrl(action.url);
   }
   if (action.tool === 'assert_text' && (typeof action.text !== 'string' || !action.text.trim() || action.text.length > 1000)) {

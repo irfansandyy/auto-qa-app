@@ -19,7 +19,24 @@
             <p>{{ $repairOutcome }}</p>
         @endif
         @if (is_string($diagnosis))
-            <p>{{ $diagnosis }}</p>
+            <p><strong>{{ __('qa-workflow.model_diagnosis') }}</strong> {{ $diagnosis }}</p>
+        @endif
+
+        @if (isset($run->report['attempted_findings']))
+            <dl class="repair-evidence-links">
+                @foreach (['attempted_findings', 'proposal_targets', 'verified_findings', 'remaining_findings'] as $group)
+                    <div>
+                        <dt>{{ __('qa-workflow.'.$group) }}</dt>
+                        <dd>
+                            @forelse ($run->report[$group] ?? [] as $findingId)
+                                <a class="inline-link" href="#finding-{{ $findingId }}">#{{ $findingId }}</a>
+                            @empty
+                                <span class="field-hint">{{ __('qa-workflow.no_linked_findings') }}</span>
+                            @endforelse
+                        </dd>
+                    </div>
+                @endforeach
+            </dl>
         @endif
 
         @if ($repairPaths)
@@ -32,7 +49,7 @@
                     <li><code>{{ $path }}</code></li>
                 @endforeach
             </ul>
-            <a class="button button-secondary run-changes-link" href="{{ route('projects.workspace', [$project->id, 'changes', $run->id]) }}">
+            <a class="button button-secondary run-changes-link" href="{{ route('projects.workspace', [$project, 'changes', $run->id, 'candidate' => $run->report['candidate_id'] ?? null]) }}">
                 <x-icon name="code" /> {{ __('run-results.review_changes') }}
             </a>
         @endif

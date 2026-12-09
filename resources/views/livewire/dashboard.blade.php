@@ -1,11 +1,6 @@
-<div class="workspace" x-data="traceWorkspace({{ auth()->id() }}, @js($selectedProjectId), @js([
-    'runMode' => $canFixProject ? ['checks_only', 'check_and_fix'] : ['checks_only'],
-    'publicationMode' => \App\Models\QaRun::PUBLICATION_MODES,
-    'reviewDepth' => \App\Models\QaRun::REVIEW_DEPTHS,
-    'allowTestWrites' => [false, true],
-]))" x-on:qa-run-queued.window="useRunUrl($event.detail.url)">
-    @if ($panel === 'workspace' && $runs->contains(fn ($item) => ! in_array($item->status, $terminalStatuses, true)))
-        <span wire:key="active-run-poller" wire:poll.2s hidden></span>
+<div class="workspace" x-data="traceWorkspace" x-on:qa-run-queued.window="useRunUrl($event.detail.url)">
+    @if ($pollRuns)
+        <span wire:key="active-run-poller" wire:poll.5s="refreshRunStatus" hidden></span>
     @endif
 
     <aside class="sidebar" aria-label="{{ __('ui.workspace_navigation') }}">
@@ -32,7 +27,7 @@
                 @if ($projects->isNotEmpty())
                     <div class="project-switcher-list">
                         @foreach ($projects as $item)
-                            <a class="sidebar-menu-item" href="{{ route('projects.workspace', [$item->id, in_array($panel, ['rules', ...$repositorySections], true) ? $panel : 'runs']) }}"
+                            <a class="sidebar-menu-item" href="{{ route('projects.workspace', [$item, in_array($panel, ['rules', ...$repositorySections], true) ? $panel : 'runs']) }}"
                                 @if ($selectedProjectId === $item->id && ! $creatingProject) aria-current="true" @endif>
                                 <x-icon name="folder" />
                                 <span>{{ $item->name }}</span>
@@ -58,7 +53,7 @@
         <nav class="main-nav" aria-label="{{ __('ui.main_navigation') }}">
             @foreach (['workspace' => 'dashboard', 'rules' => 'assignment', 'files' => 'description', 'changes' => 'code', 'git' => 'commit', 'pull-requests' => 'merge'] as $destination => $icon)
                 <a wire:key="workspace-nav-{{ $destination }}"
-                    href="{{ $project ? route('projects.workspace', [$project->id, $destination === 'workspace' ? 'runs' : $destination]) : route('dashboard', ['panel' => $destination]) }}"
+                    href="{{ $project ? route('projects.workspace', [$project, $destination === 'workspace' ? 'runs' : $destination]) : route('dashboard', ['panel' => $destination]) }}"
                     class="nav-item {{ $panel === $destination ? 'is-active' : '' }}" @if ($panel === $destination) aria-current="page" @endif>
                     <x-icon :name="$icon" />
                     {{ $destination === 'rules' ? __('dashboard-panels.nav.rules') : __('workspace.nav.'.$destination) }}
@@ -254,6 +249,7 @@
                     :project-id="$project?->id"
                     :run-id="$repositoryRunId"
                     :pull-number="$repositoryPullNumber"
+                    :candidate-id="$repositoryCandidateId"
                     :key="'repository-'.$panel.'-'.$selectedProjectId.'-'.$repositoryRunId.'-'.$repositoryPullNumber"
                 />
             @elseif ($panel === 'projects')
@@ -264,19 +260,55 @@
                 <div class="page-heading">
                     <div>
                         <h1>{{ __('workspace.nav.workspace') }}</h1>
+                        @if ($project)<p class="workspace-project-name">{{ $project->name }}</p>@endif
                     </div>
                     @if ($project)
-                        <button class="button button-secondary" type="button" wire:click="editProject({{ $project->id }})">
-                            {{ __('dashboard-panels.project.settings') }}
-                        </button>
+                        <div class="action-row run-primary-actions">
+                            <a class="button button-secondary" href="{{ route('projects.workspace', [$project, 'runs', 'setup' => 'repository']) }}">
+                                {{ __('dashboard-panels.project.settings') }}
+                            </a>
+                            <button class="button button-primary" type="submit" form="qa-run-setup" wire:loading.attr="disabled" wire:target="startRun" @disabled(! $canStartRun)>
+                                <x-icon name="play" />
+                                <span wire:loading.remove wire:target="startRun">{{ __($runMode === 'check_and_fix' ? 'qa-workflow.start_fix' : 'qa-workflow.start_checks') }}</span>
+                                <span wire:loading wire:target="startRun">{{ __('ui.queueing') }}</span>
+                            </button>
+                        </div>
                     @endif
                 </div>
 
                 @if ($project)
+                    @error('run')
+                        <div id="run" class="notice notice-error" role="alert">{{ $message }}</div>
+                    @enderror
+                    @if (! $canStartRun)
+                        <div class="notice notice-warning">
+                            {{ $runConfigurationIssue }}
+                            @if ($runConfigurationIssue === __('ui.configure_browser_hint'))
+                                <a class="inline-link" href="{{ route('dashboard', ['panel' => 'settings']) }}#model-settings-heading">{{ __('ui.open_settings') }}</a>
+                            @elseif (in_array($runConfigurationIssue, [__('qa-workflow.focus_requires_repository'), __('qa-workflow.repair_requires_project')], true))
+                                <button class="inline-link" type="button" wire:click="editProject({{ $project->id }})">{{ __('dashboard-panels.project.settings') }}</button>
+                            @elseif ($runConfigurationIssue === __('qa-workflow.repair_reasons.model_unavailable'))
+                                <a class="inline-link" href="{{ route('dashboard', ['panel' => 'settings']) }}#model-settings-heading">{{ __('ui.open_settings') }}</a>
+                            @elseif ($runConfigurationIssue === __('repository-access.denied'))
+                                <a class="inline-link" href="{{ route('dashboard', ['panel' => 'settings']) }}#github-connection">{{ __('dashboard-panels.github.account_settings') }}</a>
+                            @elseif ($runConfigurationIssue === __('qa-workflow.repair_requires_focus'))
+                                <button class="inline-link" type="button" wire:click="setPanel('rules')">{{ __('qa-workflow.edit_focus') }}</button>
+                            @endif
+                        </div>
+                    @elseif (filled($runGuidance) && ! $modelReady)
+                        <div class="notice notice-warning">
+                            {{ __('qa-workflow.guided_model_required') }}
+                            <a class="inline-link" href="{{ route('dashboard', ['panel' => 'settings']) }}#model-settings-heading">{{ __('ui.open_settings') }}</a>
+                        </div>
+                    @endif
+                    @if ($project->repository_url && ! $project->deployed_sha)
+                        <p class="source-note">{{ __('dashboard-panels.runs.sha_fallback') }}</p>
+                    @endif
+
                     <section class="card project-overview">
                         <div class="project-overview-heading">
                             <div class="project-summary">
-                                <h2>{{ $project->name }}</h2>
+                                <h2>{{ __('qa-workflow.setup_heading') }}</h2>
                                 <div class="project-links">
                                     @if ($project->repository_url)
                                     <a href="{{ $project->repository_url }}" target="_blank" rel="noopener noreferrer">
@@ -292,18 +324,20 @@
                             </div>
                             <span class="project-target">{{ $project->target_mode === 'local' ? __('ui.local_target') : __('ui.public_target') }}</span>
                         </div>
-                        @include('partials.run-setup')
+                        <details class="run-options" wire:ignore.self @if (! $run) open @endif>
+                            <summary>
+                                <span>{{ __('qa-workflow.setup_options') }}</span>
+                                <span class="field-hint">{{ __('qa-workflow.'.$runMode) }} · {{ __('qa-workflow.review_depths.'.$reviewDepth) }}</span>
+                                <x-icon name="expand-more" class="dropdown-indicator" />
+                            </summary>
+                            @include('partials.run-setup')
+                        </details>
                         <div class="project-overview-footer">
-                            <span class="policy-label">{{ $project->repository_url ? __($canFixProject ? 'qa-workflow.project_can_fix' : 'qa-workflow.checks_only') : __('ui.website_only_label') }}</span>
+                            <span class="policy-label">{{ $project->repository_url ? __($project->repair_policy === 'suggest_only' ? 'ui.suggest_only' : ($canFixProject ? 'qa-workflow.project_can_fix' : 'qa-workflow.checks_only')) : __('ui.website_only_label') }}</span>
                             <div class="action-row">
                                 <button class="button button-secondary" type="button" wire:click="checkConnection" wire:loading.attr="disabled" wire:target="checkConnection">
                                     <span wire:loading.remove wire:target="checkConnection">{{ __('ui.check_connection') }}</span>
                                     <span wire:loading wire:target="checkConnection">{{ __('ui.checking_access') }}</span>
-                                </button>
-                                <button class="button button-primary" type="submit" form="qa-run-setup" wire:loading.attr="disabled" wire:target="startRun" @disabled(! $canStartRun)>
-                                    <x-icon name="play" />
-                                    <span wire:loading.remove wire:target="startRun">{{ __($runMode === 'check_and_fix' ? 'qa-workflow.start_fix' : 'qa-workflow.start_checks') }}</span>
-                                    <span wire:loading wire:target="startRun">{{ __('ui.queueing') }}</span>
                                 </button>
                             </div>
                         </div>
@@ -335,27 +369,6 @@
                             @endif
                         </div>
                     @endif
-                    @error('run')
-                        <div id="run" class="notice notice-error" role="alert">{{ $message }}</div>
-                    @enderror
-                    @if (! $canStartRun)
-                        <div class="notice notice-warning">
-                            {{ $runConfigurationIssue }}
-                            @if ($runConfigurationIssue === __('ui.configure_browser_hint'))
-                                <button class="inline-link" type="button" wire:click="setPanel('settings')">{{ __('ui.open_settings') }}</button>
-                            @elseif ($runConfigurationIssue === __('qa-workflow.focus_requires_repository'))
-                                <button class="inline-link" type="button" wire:click="editProject({{ $project->id }})">{{ __('dashboard-panels.project.settings') }}</button>
-                            @elseif ($runConfigurationIssue === __('qa-workflow.repair_requires_focus'))
-                                <button class="inline-link" type="button" wire:click="setPanel('rules')">{{ __('qa-workflow.edit_focus') }}</button>
-                            @endif
-                        </div>
-                    @elseif ($runMode === 'check_and_fix' && ! $modelReady)
-                        <p class="source-note">{{ __('ui.repair_model_hint') }}</p>
-                    @endif
-                    @if ($project->repository_url && ! $project->deployed_sha)
-                        <p class="source-note">{{ __('dashboard-panels.runs.sha_fallback') }}</p>
-                    @endif
-
                     <div class="run-layout {{ $runs->isEmpty() ? 'is-empty' : '' }}">
                         @if ($runs->isNotEmpty())
                             <aside class="run-aside">
@@ -364,9 +377,9 @@
                                         <h2>{{ __('ui.recent_runs') }}</h2>
                                     </div>
                                     @foreach ($runs as $previous)
-                                        <a class="history-item {{ $selectedRunId === $previous->id ? 'is-selected' : '' }}" href="{{ route('projects.workspace', [$project->id, 'runs', $previous->id]) }}" wire:key="history-{{ $previous->id }}" @if ($selectedRunId === $previous->id) aria-current="page" @endif>
+                                        <a class="history-item {{ $selectedRunId === $previous->id ? 'is-selected' : '' }}" href="{{ route('projects.workspace', [$project, 'runs', $previous->id, 'history' => $historyPage > 1 ? $historyPage : null]) }}" wire:key="history-{{ $previous->id }}" @if ($selectedRunId === $previous->id) aria-current="page" @endif>
                                             <span>
-                                                <strong>{{ __('ui.run_number', ['number' => $previous->id]) }}</strong>
+                                                <strong>{{ __('ui.run_number', ['number' => $previous->number]) }}</strong>
                                                 <x-local-time :date="$previous->created_at" :identity="'history-'.$previous->id" />
                                                 @if ($previous->advanced)
                                                     <span>{{ __($previous->guidance ? 'ui.guided_run' : 'ui.automatic_run') }}</span>
@@ -378,6 +391,12 @@
                                             </span>
                                         </a>
                                     @endforeach
+                                    @if ($historyPage > 1 || $hasMoreRuns)
+                                        <nav class="run-history-pagination" aria-label="{{ __('qa-workflow.history_pages') }}">
+                                            <button class="button button-secondary" type="button" wire:click="changeHistoryPage({{ $historyPage - 1 }})" @disabled($historyPage <= 1)>{{ __('dashboard-panels.rules.previous') }}</button>
+                                            <button class="button button-secondary" type="button" wire:click="changeHistoryPage({{ $historyPage + 1 }})" @disabled(! $hasMoreRuns)>{{ __('dashboard-panels.rules.next') }}</button>
+                                        </nav>
+                                    @endif
                                 </section>
                             </aside>
                         @endif
@@ -412,7 +431,10 @@
                                     };
                                 @endphp
                                 <div class="section-heading">
-                                    <h2>{{ __('ui.run_number', ['number' => $run->id]) }}</h2>
+                                    <div>
+                                        <p class="run-result-label">{{ __('qa-workflow.results_heading') }}</p>
+                                        <h2>{{ __('ui.run_number', ['number' => $run->number]) }}</h2>
+                                    </div>
                                     <span class="badge {{ $run->status === 'completed' ? 'badge-success' : (in_array($run->status, ['failed', 'blocked', 'needs_configuration', 'verification_failed']) ? 'badge-warning' : 'badge-neutral') }}">
                                         {{ __('ui.status.'.$run->status) }}
                                     </span>
@@ -436,6 +458,15 @@
                                 @if ($run->error)
                                     <div class="notice notice-error" role="alert">{{ $run->error }}</div>
                                 @endif
+                                @if ($run->diagnostic_id && (in_array($run->status, ['failed', 'verification_failed', 'blocked', 'needs_configuration'], true) || $run->findings->isNotEmpty() || isset($run->report['repair_outcome'])))
+                                    <div class="diagnostic-reference" x-data="traceClipboard">
+                                        <label for="run-diagnostic">{{ __('qa-workflow.diagnostic_reference') }}</label>
+                                        <input id="run-diagnostic" type="text" x-ref="reference" value="{{ $run->diagnostic_id }}" readonly>
+                                        <button class="button button-secondary" type="button" x-on:click="copy" x-text="copied ? @js(__('qa-workflow.copied')) : @js(__('qa-workflow.copy'))">{{ __('qa-workflow.copy') }}</button>
+                                        <span class="sr-only" role="status" x-text="copied ? @js(__('qa-workflow.copied')) : ''"></span>
+                                    </div>
+                                @endif
+                                @include('partials.run-rule-results', ['results' => $run->report['rule_results'] ?? []])
 
                                 @include('partials.run-source-reference')
 

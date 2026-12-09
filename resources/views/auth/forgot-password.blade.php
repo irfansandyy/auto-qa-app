@@ -1,7 +1,7 @@
 @extends('auth.shell', ['headingId' => 'forgot-password-heading'])
 
 @section('auth-card')
-    <h2 id="forgot-password-heading">{{ __('auth-ui.forgot_heading') }}</h2>
+    <h1 id="forgot-password-heading">{{ __('auth-ui.forgot_heading') }}</h1>
     <p class="muted">{{ __('auth-ui.forgot_description') }}</p>
     @include('auth.feedback')
     <form method="POST" action="{{ route('password.email') }}" class="form-stack">

@@ -100,7 +100,7 @@ class QaSectorsTest extends TestCase
 
         $project = Project::query()->sole();
         $run = $project->runs()->sole();
-        $this->assertNull($project->qa_sectors);
+        $this->assertSame(['ui', 'database', 'observability'], $project->qa_sectors);
         $this->assertSame(['ui', 'database', 'observability'], $run->qa_sectors);
         $this->assertContains('observability', array_column($run->report['rule_guide'], 'sector'));
         Queue::assertPushed(ExecuteQaRun::class, 1);
@@ -108,7 +108,7 @@ class QaSectorsTest extends TestCase
         $run->update(['status' => 'report_ready']);
         $component->set('runSectors', ['performance'])->call('startRun')->assertHasNoErrors();
 
-        $this->assertNull($project->fresh()->qa_sectors);
+        $this->assertSame(['performance'], $project->fresh()->qa_sectors);
         $this->assertSame(['ui', 'database', 'observability'], $run->fresh()->qa_sectors);
         $this->assertSame(['performance'], $project->runs()->latest('id')->firstOrFail()->qa_sectors);
     }

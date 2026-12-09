@@ -4,7 +4,9 @@ namespace App\Services;
 
 use App\Models\QaRun;
 use App\Services\GitHub\GitHubAppClient;
+use Illuminate\Contracts\Process\ProcessResult;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Sleep;
@@ -27,12 +29,15 @@ class RepairSandbox
     /** @return array<string, mixed> */
     public function verify(QaRun $run, array $files, string $test, array $actions): array
     {
-        $guidedRegression = ($run->report['failure']['kind'] ?? null) === 'guided_behavior' && $actions === [];
+        $guidedRegression = $actions === [] && (($run->report['failure']['kind'] ?? null) === 'guided_behavior'
+            || ($run->report['verification_scope'] ?? null) === 'regression');
+        $startedAt = hrtime(true);
         $result = ['passed' => false, ...array_fill_keys(self::GATES, false),
             'source_sha' => $run->base_sha, 'patch_sha256' => hash('sha256', json_encode($files)), 'checks' => []];
         $directory = null;
         $containers = [];
         $lock = null;
+        $phase = 'configuration';
 
         try {
             if (! $this->ready()) {
@@ -59,6 +64,7 @@ class RepairSandbox
                 }
             }
 
+            $phase = 'isolated_workspace';
             $lock = Cache::lock('autoqa-repair-sandbox', 3600);
             if (! $lock->get()) {
                 throw new RuntimeException('Another repair verification is using the single-server sandbox. Retry after it finishes.');
@@ -85,11 +91,12 @@ class RepairSandbox
             chmod($payload, 0644);
 
             foreach (['baseline_suite', 'baseline_regression_assertion', 'patched_regression', 'patched_suite'] as $gate) {
+                $phase = $gate;
                 $this->assertActive($run);
                 $name = 'autoqa-'.Str::uuid();
                 $containers[] = $name;
                 $command = $this->containerCommand($name, $imageId, $archive, $payload, $gate);
-                $process = Process::timeout(min(300, max(30, (int) config('autoqa.runner_timeout', 240))))->run($command);
+                $process = $this->runCheck($run, $command);
                 $check = $this->parseCheck($process->output(), $gate, $result);
                 $result['checks'][$gate] = $check;
                 $expected = $gate === 'baseline_regression_assertion' ? 'assertion_failed' : 'passed';
@@ -98,6 +105,7 @@ class RepairSandbox
                     && (($check['skipped'] ?? 0) < $check['tests'])
                     && ($gate === 'baseline_regression_assertion' ? ($check['failures'] ?? 0) > 0 : ($check['failures'] ?? null) === 0);
                 $result[$gate] = $process->successful() && ($check['status'] ?? null) === $expected && $counts;
+                RunDiagnostics::event($run, 'sandbox', $result[$gate] ? 'gate_passed' : 'gate_rejected', ['gate' => $gate]);
                 if (! $result[$gate]) {
                     throw new RuntimeException('Verification stopped at '.$gate.'. '.($check['message'] ?? 'The isolated test did not establish the required result.'));
                 }
@@ -111,6 +119,7 @@ class RepairSandbox
             }
 
             foreach (['original_replay' => $actions, 'control_replay' => $control] as $gate => $plan) {
+                $phase = $gate;
                 $this->assertActive($run);
                 $name = 'autoqa-'.Str::uuid();
                 $containers[] = $name;
@@ -126,7 +135,7 @@ class RepairSandbox
                 ])->forever()->start([PHP_BINARY, '-S', '127.0.0.1:'.parse_url($preview, PHP_URL_PORT), base_path('sandbox/preview-proxy.php')]);
                 try {
                     $this->waitForPreview($preview, $result);
-                    $result['checks'][$gate] = $this->replay($plan, $source, $preview, $readOnly);
+                    $result['checks'][$gate] = $this->replay($run, $plan, $source, $preview, $readOnly);
                     $result[$gate] = $result['checks'][$gate]['passed'] === true;
                     if ($gate === 'original_replay' && $result[$gate]) {
                         $before = $this->evidenceImage($run->report['failure']['artifact'] ?? null);
@@ -148,6 +157,7 @@ class RepairSandbox
             $result['passed'] = collect(self::GATES)->every(fn ($gate) => $result[$gate] === true);
             $result['message'] = 'All six verification gates passed against the recorded source and patch.';
         } catch (Throwable $exception) {
+            $result['failure_stage'] = $phase;
             $result['message'] = $exception instanceof InvalidArgumentException || $exception instanceof RuntimeException
                 ? mb_substr($exception->getMessage(), 0, 500)
                 : 'The isolated verification could not finish. Check runner configuration and resource limits.';
@@ -166,9 +176,34 @@ class RepairSandbox
                 }
             }
             $lock?->release();
+            RunDiagnostics::event($run, 'sandbox', isset($result['failure_stage']) ? 'failed' : 'finished', [
+                'duration_ms' => (int) ((hrtime(true) - $startedAt) / 1_000_000),
+                'gate' => $result['failure_stage'] ?? null,
+            ]);
         }
 
         return $result;
+    }
+
+    private function runCheck(QaRun $run, array $command): ProcessResult
+    {
+        $limit = min(300, max(30, (int) config('autoqa.runner_timeout', 240)));
+        $deadline = Context::getHidden('qa_repair_deadline');
+        if ($deadline === null) {
+            return Process::timeout($limit)->run($command);
+        }
+        $process = Process::timeout(min($limit, max(1, (int) ($deadline - microtime(true)))))->start($command);
+        try {
+            while ($process->running()) {
+                $this->assertActive($run);
+                Sleep::for(250)->milliseconds();
+            }
+
+            return $process->wait();
+        } catch (Throwable $exception) {
+            $process->stop(1);
+            throw $exception;
+        }
     }
 
     private function containerCommand(string $name, string $image, string $archive, string $payload, string $phase): array
@@ -215,7 +250,7 @@ class RepairSandbox
         throw new RuntimeException('The patched preview did not become ready with the expected source and patch identity.');
     }
 
-    private function replay(array $actions, string $source, string $preview, bool $readOnly): array
+    private function replay(QaRun $run, array $actions, string $source, string $preview, bool $readOnly): array
     {
         $session = null;
         $assertions = 0;
@@ -231,11 +266,12 @@ class RepairSandbox
             $snapshot = $started['snapshot'];
             $this->assertNoServerErrors($started, $readOnly);
             foreach ($actions as $recorded) {
+                $this->assertActive($run);
                 if (microtime(true) > $deadline) {
                     throw new RuntimeException('The deterministic browser replay exceeded its time budget.');
                 }
                 $action = array_intersect_key($recorded, array_flip(['tool', 'value', 'key', 'url', 'text']));
-                if (isset($recorded['target']) && in_array($action['tool'], ['click', 'fill', 'select'], true)) {
+                if (isset($recorded['target']) && in_array($action['tool'], ['click', 'fill', 'select', 'follow_link'], true)) {
                     $matches = array_values(array_filter($snapshot['elements'] ?? [], function ($element) use ($recorded) {
                         foreach (array_intersect_key($recorded['target'], array_flip(['tag', 'role', 'label', 'text', 'type'])) as $key => $value) {
                             if (($element[$key] ?? '') !== $value) {
@@ -258,6 +294,9 @@ class RepairSandbox
                 }
                 $observation = $this->browser->act($session, $action);
                 $snapshot = $observation['snapshot'];
+                if ($action['tool'] === 'follow_link' && ($observation['assertion']['passed'] ?? false) !== true) {
+                    throw new RuntimeException('The patched preview link did not open a successful page.');
+                }
                 $this->assertNoServerErrors($observation, $readOnly);
                 if (in_array($action['tool'], ['assert_text', 'assert_url', 'assert_page'], true)) {
                     if (($observation['assertion']['passed'] ?? null) !== true) {
@@ -291,7 +330,7 @@ class RepairSandbox
             throw new InvalidArgumentException('Both replay and independent control need a bounded deterministic browser scenario.');
         }
         $allowed = $readOnly
-            ? ['navigate', 'assert_page']
+            ? ['navigate', 'assert_page', 'follow_link']
             : ['click', 'fill', 'select', 'press', 'navigate', 'assert_text', 'assert_url'];
         $interaction = false;
         foreach ($actions as $action) {
@@ -299,7 +338,7 @@ class RepairSandbox
                 throw new InvalidArgumentException('The browser verification plan contains an unsupported action.');
             }
             $tool = $action['tool'];
-            if (in_array($tool, ['click', 'fill', 'select'], true)) {
+            if (in_array($tool, ['click', 'fill', 'select', 'follow_link'], true)) {
                 $target = $action['target'] ?? null;
                 if (! is_array($target) || (empty($target['label']) && empty($target['text']))) {
                     throw new InvalidArgumentException('Replay controls require a stable observed label or text; saved element IDs cannot be reused.');
@@ -311,7 +350,7 @@ class RepairSandbox
                 }
             }
             $key = match ($tool) {
-                'fill', 'select' => 'value', 'press' => 'key', 'navigate', 'assert_page', 'assert_url' => 'url', 'assert_text' => 'text', default => null,
+                'fill', 'select' => 'value', 'press' => 'key', 'navigate', 'follow_link', 'assert_page', 'assert_url' => 'url', 'assert_text' => 'text', default => null,
             };
             if ($key !== null && (! is_string($action[$key] ?? null) || strlen($action[$key]) > 2000
                 || (in_array($tool, ['assert_page', 'assert_text'], true) && trim($action[$key]) === ''))) {

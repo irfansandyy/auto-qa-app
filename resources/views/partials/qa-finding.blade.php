@@ -19,7 +19,7 @@
         $findingFacts['viewport'] = __('run-results.finding.viewport_label.'.$viewport);
     }
 @endphp
-<article class="finding" wire:key="finding-{{ $finding->id }}">
+<article id="finding-{{ $finding->id }}" class="finding" wire:key="finding-{{ $finding->id }}">
     <div class="finding-heading">
         <div>
             @if ($findingCategoryLabel)
