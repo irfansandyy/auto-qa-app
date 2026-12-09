@@ -101,6 +101,22 @@ class ProjectQaMemory
         return array_slice(array_values($scenarios), 0, 8);
     }
 
+    /** @return array<string, true> */
+    public function surfacePages(QaRun $run): array
+    {
+        $origin = $this->targets->origin($run->project->website_url);
+        $pages = [];
+        foreach ($this->previousRuns($run) as $previous) {
+            foreach (array_slice((array) ($previous->report['guided_budget']['surface_pages'] ?? []), 0, 18) as $page) {
+                if ($this->sameOriginPage($page, $origin) !== null) {
+                    $pages[$page] = true;
+                }
+            }
+        }
+
+        return $pages;
+    }
+
     /** @return Collection<int, QaRun> */
     private function previousRuns(QaRun $run): Collection
     {

@@ -2,7 +2,7 @@
 
 return [
     'title' => 'QA sectors',
-    'settings_help' => 'Choose the checks Auto QA runs for this project. Database checks need a linked repository.',
+    'settings_help' => 'Choose the checks TRACE runs for this project. Database checks need a linked repository.',
     'select_one' => 'Enable at least one QA sector before starting a run.',
     'database_needs_repository' => 'Connect a repository to review migrations and database query patterns.',
     'edit_project' => 'Edit project',

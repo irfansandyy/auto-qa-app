@@ -10,6 +10,9 @@ return [
         'public_only_guidance' => '{1} This run sampled 1 public page and ended before sign-in.|[2,*] This run sampled :count public pages and ended before sign-in.',
     ],
     'scenarios' => [
+        'reproduction' => 'Reproduction steps',
+        'root_cause' => 'Root cause analysis',
+        'proposed_fix' => 'Suggested fix',
         'heading' => 'Guided scenarios',
         'empty' => 'The guided browser session ended before it could record a scenario result.',
         'status' => ['passed' => 'Passed', 'failed' => 'Failed', 'not_tested' => 'Not tested'],

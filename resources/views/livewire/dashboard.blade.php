@@ -1,10 +1,15 @@
-<div class="workspace">
+<div class="workspace" x-data="traceWorkspace({{ auth()->id() }}, @js($selectedProjectId), @js([
+    'runMode' => $canFixProject ? ['checks_only', 'check_and_fix'] : ['checks_only'],
+    'publicationMode' => \App\Models\QaRun::PUBLICATION_MODES,
+    'reviewDepth' => \App\Models\QaRun::REVIEW_DEPTHS,
+    'allowTestWrites' => [false, true],
+]))" x-on:qa-run-queued.window="useRunUrl($event.detail.url)">
     @if ($panel === 'workspace' && $runs->contains(fn ($item) => ! in_array($item->status, $terminalStatuses, true)))
         <span wire:key="active-run-poller" wire:poll.2s hidden></span>
     @endif
 
     <aside class="sidebar" aria-label="{{ __('ui.workspace_navigation') }}">
-        <a href="{{ route('dashboard') }}" class="brand" aria-label="Trace"><span class="brand-logo" aria-hidden="true"></span></a>
+        <a href="{{ route('dashboard') }}" class="brand" aria-label="TRACE"><span class="brand-logo" aria-hidden="true"></span></a>
 
         @php
             $creatingProject = $panel === 'projects' && $showingProjectForm && ! $editingProjectId;
@@ -27,12 +32,11 @@
                 @if ($projects->isNotEmpty())
                     <div class="project-switcher-list">
                         @foreach ($projects as $item)
-                            <button class="sidebar-menu-item" type="button" wire:key="switch-project-{{ $item->id }}" wire:click="switchProject({{ $item->id }})"
-                                x-on:click="$el.closest('details').open = false; $refs.projectsTrigger.focus()"
+                            <a class="sidebar-menu-item" href="{{ route('projects.workspace', [$item->id, in_array($panel, ['rules', ...$repositorySections], true) ? $panel : 'runs']) }}"
                                 @if ($selectedProjectId === $item->id && ! $creatingProject) aria-current="true" @endif>
                                 <x-icon name="folder" />
                                 <span>{{ $item->name }}</span>
-                            </button>
+                            </a>
                         @endforeach
                     </div>
                 @endif
@@ -53,10 +57,12 @@
 
         <nav class="main-nav" aria-label="{{ __('ui.main_navigation') }}">
             @foreach (['workspace' => 'dashboard', 'rules' => 'assignment', 'files' => 'description', 'changes' => 'code', 'git' => 'commit', 'pull-requests' => 'merge'] as $destination => $icon)
-                <button type="button" wire:key="workspace-nav-{{ $destination }}" wire:click="setPanel('{{ $destination }}')" class="nav-item {{ $panel === $destination ? 'is-active' : '' }}" @if ($panel === $destination) aria-current="page" @endif>
+                <a wire:key="workspace-nav-{{ $destination }}"
+                    href="{{ $project ? route('projects.workspace', [$project->id, $destination === 'workspace' ? 'runs' : $destination]) : route('dashboard', ['panel' => $destination]) }}"
+                    class="nav-item {{ $panel === $destination ? 'is-active' : '' }}" @if ($panel === $destination) aria-current="page" @endif>
                     <x-icon :name="$icon" />
                     {{ $destination === 'rules' ? __('dashboard-panels.nav.rules') : __('workspace.nav.'.$destination) }}
-                </button>
+                </a>
             @endforeach
         </nav>
 
@@ -101,7 +107,7 @@
         </div>
     </aside>
 
-    <main id="main" class="main-content" tabindex="-1">
+    <main id="main" class="main-content" tabindex="-1" wire:key="panel-{{ $selectedProjectId }}-{{ $panel }}">
         <div class="page-body">
             @if ($notice)
                 <div class="notice notice-success" role="status">{{ $notice }}</div>
@@ -258,7 +264,6 @@
                 <div class="page-heading">
                     <div>
                         <h1>{{ __('workspace.nav.workspace') }}</h1>
-                        <p>{{ __('workspace.runs_description') }}</p>
                     </div>
                     @if ($project)
                         <button class="button button-secondary" type="button" wire:click="editProject({{ $project->id }})">
@@ -359,7 +364,7 @@
                                         <h2>{{ __('ui.recent_runs') }}</h2>
                                     </div>
                                     @foreach ($runs as $previous)
-                                        <button class="history-item {{ $selectedRunId === $previous->id ? 'is-selected' : '' }}" type="button" wire:click="selectRun({{ $previous->id }})" wire:key="history-{{ $previous->id }}">
+                                        <a class="history-item {{ $selectedRunId === $previous->id ? 'is-selected' : '' }}" href="{{ route('projects.workspace', [$project->id, 'runs', $previous->id]) }}" wire:key="history-{{ $previous->id }}" @if ($selectedRunId === $previous->id) aria-current="page" @endif>
                                             <span>
                                                 <strong>{{ __('ui.run_number', ['number' => $previous->id]) }}</strong>
                                                 <x-local-time :date="$previous->created_at" :identity="'history-'.$previous->id" />
@@ -371,7 +376,7 @@
                                                 <span class="history-indicator history-indicator-{{ in_array($previous->status, ['failed', 'blocked', 'needs_configuration', 'verification_failed'], true) ? 'attention' : (in_array($previous->status, $terminalStatuses, true) ? 'finished' : 'active') }}" aria-hidden="true"></span>
                                                 {{ __('ui.status.'.$previous->status) }}
                                             </span>
-                                        </button>
+                                        </a>
                                     @endforeach
                                 </section>
                             </aside>
@@ -512,7 +517,7 @@
                                             @endif
                                         </div>
                                         @if ($latestBrowserStep)
-                                            <figure class="browser-frame" wire:key="latest-preview-{{ $latestBrowserStep->id }}">
+                                            <figure class="browser-frame" wire:key="latest-preview-{{ $run->id }}">
                                                 <img src="{{ route('runs.evidence', [$run, $previewFor($latestBrowserStep)]) }}" alt="{{ __('ui.step_screenshot_alt', ['number' => $latestBrowserStep->sequence]) }}" decoding="async">
                                                 <figcaption>{{ __('ui.latest_screenshot_step', ['number' => $latestBrowserStep->sequence]) }}</figcaption>
                                             </figure>

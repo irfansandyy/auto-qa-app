@@ -582,7 +582,7 @@ class GitHubAppClient
         $pull = $this->workspacePullAt($repo, $number, $access);
         $this->assertReviewedHead($pull, $reviewedHeadSha);
         if ($pull['state'] !== 'open') {
-            throw new RuntimeException('Review comments can be submitted from Auto QA while the pull request is open.');
+            throw new RuntimeException('Review comments can be submitted from TRACE while the pull request is open.');
         }
 
         $files = $this->workspacePullFiles($repo, $number, $access['token'])['files'];
@@ -723,7 +723,7 @@ class GitHubAppClient
         }
         $diff = $this->workspacePullFiles($repo, $number, $access['token']);
         if ($diff['truncated'] || $pull['changed_files'] !== count($diff['files'])) {
-            throw new RuntimeException('The full diff is unavailable in Auto QA. Review and merge this pull request on GitHub.');
+            throw new RuntimeException('The full diff is unavailable in TRACE. Review and merge this pull request on GitHub.');
         }
 
         $mergeMethod = match (true) {
@@ -1714,6 +1714,7 @@ class GitHubAppClient
     private function sourceCandidate(string $path): bool
     {
         return preg_match('~^(app|resources|routes|tests|config)/~', $path) === 1
+            || preg_match('~^(?:src/)?(?:pages|app/api|server|routes|backend)/[A-Za-z0-9_./-]+\.(?:[cm]?[jt]s|[jt]sx)$~D', $path) === 1
             || $this->directlyServedAsset($path)
             || in_array($path, ['composer.json', 'composer.lock', 'package.json', 'phpunit.xml', 'phpunit.xml.dist'], true);
     }

@@ -11,7 +11,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password;
 
 #[Signature('autoqa:create-operator')]
-#[Description('Create an Auto QA operator with an interactive password prompt')]
+#[Description('Create an TRACE operator with an interactive password prompt')]
 class CreateOperator extends Command
 {
     public function handle(): int

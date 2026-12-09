@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\GuidedBrowserReview;
 use App\Services\ModelClient;
 use App\Services\ModelEndpointPolicy;
 use Illuminate\Http\Client\Request;
@@ -102,6 +103,29 @@ class ModelProviderTest extends TestCase
                 'candidates' => [['content' => ['parts' => [['thought' => true, 'text' => 'Private reasoning.'], ['text' => $decision]]], 'finishReason' => 'STOP']],
             ]],
         ];
+    }
+
+    public function test_claude_replays_empty_tool_input_as_an_object_and_returns_the_native_tool_result(): void
+    {
+        $url = 'https://api.anthropic.com/v1/messages';
+        $user = User::factory()->make(['model_provider' => 'anthropic', 'model_name' => 'claude-test', 'model_api_key' => 'private-api-key']);
+        $response = ['stop_reason' => 'tool_use', 'content' => [
+            ['type' => 'tool_use', 'id' => 'inspect-1', 'name' => 'inspect_page', 'input' => (object) []],
+        ]];
+        Http::fake([$url => Http::response($response)]);
+        $model = (new ModelClient)->forUser($user);
+        $tools = GuidedBrowserReview::tools();
+        $first = $model->toolTurn('Review the fixture', '{}', [], $tools, microtime(true) + 10, fn () => null);
+        $model->toolTurn('Review the fixture', '{}', [[
+            'assistant' => $first['assistant'],
+            'results' => [['id' => 'inspect-1', 'name' => 'inspect_page', 'output' => ['title' => 'Fixture']]],
+        ]], $tools, microtime(true) + 10, fn () => null);
+
+        $request = json_decode(Http::recorded()->last()[0]->body());
+        $this->assertSame([], $first['calls'][0]['arguments']);
+        $this->assertSame('object', $request->tools[1]->input_schema->type);
+        $this->assertIsObject($request->messages[1]->content[0]->input);
+        $this->assertSame('inspect-1', $request->messages[2]->content[0]->tool_use_id);
     }
 
     public function test_scoping_is_per_user_and_resets_previous_remote_configuration_for_local_users(): void

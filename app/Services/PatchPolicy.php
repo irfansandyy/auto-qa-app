@@ -25,10 +25,11 @@ class PatchPolicy
         $test = null;
         $hasApplicationChange = false;
         foreach ($files as $path => $content) {
+            $frameworkProposal = $browserProposal && is_string($path) && GuidedProjectSource::supportsFrameworkFile($path);
             if (! is_string($path) || ! is_string($content)
-                || ! preg_match('~^(?:(?:app|resources/views|routes|tests/Feature)/[A-Za-z0-9_./-]+\.php|public/[A-Za-z0-9_./-]+\.(?:js|css))$~D', $path)
+                || (! $frameworkProposal && ! preg_match('~^(?:(?:app|resources/views|routes|tests/Feature)/[A-Za-z0-9_./-]+\.php|public/[A-Za-z0-9_./-]+\.(?:js|css))$~D', $path))
                 || str_starts_with($path, 'public/build/') || str_contains($path, '..') || str_contains($path, '//') || str_contains($path, "\0")
-                || ($browserProposal && ! str_starts_with($path, 'public/'))) {
+                || ($browserProposal && ! $frameworkProposal && ! str_starts_with($path, 'public/'))) {
                 throw new InvalidArgumentException('The proposed patch contains a file outside the permitted repair scope.');
             }
             $bytes += strlen($content);

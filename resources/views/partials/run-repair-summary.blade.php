@@ -32,7 +32,7 @@
                     <li><code>{{ $path }}</code></li>
                 @endforeach
             </ul>
-            <a class="button button-secondary run-changes-link" href="{{ route('dashboard', ['project' => $project->id, 'panel' => 'changes', 'run' => $run->id]) }}">
+            <a class="button button-secondary run-changes-link" href="{{ route('projects.workspace', [$project->id, 'changes', $run->id]) }}">
                 <x-icon name="code" /> {{ __('run-results.review_changes') }}
             </a>
         @endif

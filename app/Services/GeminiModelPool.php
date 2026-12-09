@@ -24,6 +24,8 @@ class GeminiModelPool
     /** @var array<int, true> */
     private array $invalidKeys = [];
 
+    private bool $regionUnavailable = false;
+
     public function ready(): bool
     {
         return $this->keys() !== [] && $this->models() !== [];
@@ -46,6 +48,9 @@ class GeminiModelPool
     /** @param array<string, mixed> $payload */
     public function generate(array $payload, int $timeout, callable $inspect): ?array
     {
+        if ($this->regionUnavailable) {
+            return null;
+        }
         $deadline = hrtime(true) + $timeout * 1_000_000_000;
         $keys = $this->keys();
         $models = $this->models();
@@ -79,6 +84,17 @@ class GeminiModelPool
                     break;
                 }
                 $result = $inspect($model, $index + 1, $started, $response, null);
+
+                if (self::failedPrecondition($response) !== null) {
+                    if (self::failedPrecondition($response) === 'region_unavailable') {
+                        $this->regionUnavailable = true;
+
+                        return null;
+                    }
+                    $this->retryAt[$index][$model] = PHP_INT_MAX;
+
+                    continue;
+                }
 
                 if ($response->status() === 429 || $response->json('error.status') === 'RESOURCE_EXHAUSTED') {
                     $this->retryAt[$index][$model] = now()->timestamp + $this->retryDelay($response);
@@ -156,6 +172,17 @@ class GeminiModelPool
         }
     }
 
+    /** @return array{thinkingLevel: string}|array{thinkingBudget: int}|null */
+    public function toolThinking(string $model): ?array
+    {
+        $thinking = $this->withModelThinking($model, [])['generationConfig']['thinkingConfig'] ?? null;
+        if (isset($thinking['thinkingLevel'])) {
+            $thinking['thinkingLevel'] = strtoupper($thinking['thinkingLevel']);
+        }
+
+        return $thinking;
+    }
+
     /** @param array<string, mixed> $payload */
     private function withModelThinking(string $model, array $payload): array
     {
@@ -169,7 +196,7 @@ class GeminiModelPool
         };
         if ($thinking !== null) {
             $schema = $payload['generationConfig']['responseJsonSchema'] ?? null;
-            if (in_array($schema, [QaDecisionSchemas::guidedPlan(), QaDecisionSchemas::guidedAction(), QaDecisionSchemas::sourceSelection()], true)) {
+            if ($schema === QaDecisionSchemas::sourceSelection()) {
                 $thinking = isset($thinking['thinkingLevel']) ? ['thinkingLevel' => 'low'] : ['thinkingBudget' => 1024];
             }
             $payload['generationConfig']['thinkingConfig'] = $thinking;
@@ -193,6 +220,17 @@ class GeminiModelPool
             preg_match('/max[_\s.-]*output[_\s.-]*tokens|output token limit/i', $message) === 1 => 'output_token_limit',
             default => null,
         };
+    }
+
+    public static function failedPrecondition(Response $response): ?string
+    {
+        if ($response->status() !== 400 || $response->json('error.status') !== 'FAILED_PRECONDITION') {
+            return null;
+        }
+        $message = $response->json('error.message');
+
+        return is_string($message) && preg_match('/(?:user location|country|region).{0,100}(?:not supported|not available|unsupported)/i', $message) === 1
+            ? 'region_unavailable' : 'failed_precondition';
     }
 
     private function adjustConfiguration(array &$payload, string $issue): bool
@@ -270,13 +308,13 @@ class GeminiModelPool
     }
 
     /** @return list<string> */
-    private function keys(): array
+    public function keys(): array
     {
         return $this->configuredStrings('autoqa.gemini_api_keys', '/\A[^\x00-\x20\x7f]+\z/');
     }
 
     /** @return list<string> */
-    private function models(): array
+    public function models(): array
     {
         return $this->configuredStrings('autoqa.gemini_models', '/\A(?:gemini|gemma)-[a-z0-9][a-z0-9.-]{0,100}\z/');
     }

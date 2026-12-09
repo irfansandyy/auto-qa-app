@@ -8,15 +8,17 @@ function authorized(header, token) {
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
-async function readJson(request) {
+async function readJson(request, maximumBytes = 65_536) {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) throw new PolicyError('Content-Type must be application/json.', 415);
-  let body = '';
+  const chunks = [];
+  let bytes = 0;
   for await (const chunk of request) {
-    body += chunk.toString();
-    if (Buffer.byteLength(body) > 65536) throw new PolicyError('Request body is too large.', 413);
+    bytes += chunk.length;
+    if (bytes > maximumBytes) throw new PolicyError('Request body is too large.', 413);
+    chunks.push(chunk);
   }
   try {
-    const value = JSON.parse(body);
+    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
     return value;
   } catch { throw new PolicyError('Request body must be a JSON object.', 400); }
@@ -32,6 +34,10 @@ export function createServer({ token, manager }) {
     if (!authorized(request.headers.authorization, token)) return send(401, { error: 'Browser worker authentication failed.' });
     try {
       const path = new URL(request.url, 'http://worker.invalid').pathname;
+      if (request.method === 'POST' && path === '/internal/gemini-turn') {
+        const { geminiTurn } = await import('./gemini.mjs');
+        return send(200, await geminiTurn(await readJson(request, 8 * 1024 * 1024)));
+      }
       if (request.method === 'GET' && path === '/health') return send(200, await manager.health());
       if (request.method === 'POST' && path === '/sessions') {
         const settings = await readJson(request);

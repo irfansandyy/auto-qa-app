@@ -47,6 +47,11 @@ class BrowserWorker
         return $this->request('POST', $this->sessionPath($sessionId).'/action', $action);
     }
 
+    public function guidedEvents(string $sessionId): array
+    {
+        return $this->act($sessionId, ['tool' => 'collect_events'])['passive_errors'] ?? [];
+    }
+
     public function screenshot(string $sessionId): array
     {
         return $this->act($sessionId, ['tool' => 'screenshot']);
@@ -55,6 +60,11 @@ class BrowserWorker
     public function close(string $sessionId): array
     {
         return $this->request('DELETE', $this->sessionPath($sessionId));
+    }
+
+    public function geminiTurn(#[\SensitiveParameter] array $payload, int $timeout): array
+    {
+        return $this->request('POST', '/internal/gemini-turn', $payload, $timeout + 2);
     }
 
     private function sessionPath(string $sessionId): string
@@ -66,7 +76,7 @@ class BrowserWorker
         return '/sessions/'.$sessionId;
     }
 
-    private function request(string $method, string $path, array $data = []): array
+    private function request(string $method, string $path, #[\SensitiveParameter] array $data = [], ?int $timeout = null): array
     {
         $token = (string) config('autoqa.browser_worker_token', config('autoqa.browser_token', ''));
         if (strlen($token) < 24) {
@@ -80,7 +90,8 @@ class BrowserWorker
                 ->asJson()
                 ->withToken($token)
                 ->connectTimeout(3)
-                ->timeout((int) config('autoqa.browser_worker_timeout', 45))
+                ->withoutRedirecting()
+                ->timeout($timeout ?? (int) config('autoqa.browser_worker_timeout', 45))
                 ->send($method, $baseUrl.$path, $data ? ['json' => $data] : []);
         } catch (ConnectionException $exception) {
             throw new RuntimeException('The private browser worker is unavailable. Start it and check BROWSER_WORKER_URL.', previous: $exception);

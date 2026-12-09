@@ -286,8 +286,9 @@ summary::-webkit-details-marker { display: none; }
 .run-mode-options .policy-option:has(input:disabled) { cursor: default; background: var(--surface-soft); }
 .run-mode-options .policy-option:has(input:disabled) strong { color: var(--muted); }
 .run-publication { max-width: 530px; }
-.qa-test-account > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.qa-test-account > summary > .dropdown-indicator { color: var(--muted); }
+.qa-test-account { border: 1px solid var(--link); border-radius: var(--radius); }
+.qa-test-account > summary { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--link); }
+.qa-test-account > summary > .dropdown-indicator { margin-inline-start: auto; color: var(--muted); }
 .qa-test-field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); align-items: end; gap: 8px; }
 .qa-test-field-row > .button { justify-self: start; }
 .run-scope-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 12px; padding-block: 2px; border-block: 1px solid var(--border); }
@@ -398,7 +399,7 @@ pre { display: block; margin: 8px 0 0; padding: 14px; white-space: pre-wrap; ove
 .history-card { overflow: hidden; }
 .history-card > .section-heading { align-items: center; padding: 21px 19px; border-bottom: 1px solid var(--border); }
 .history-card h2 { font-size: 14px; }
-.history-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; width: 100%; padding: 16px 19px; background: var(--surface); border: 0; border-bottom: 1px solid var(--history-border); text-align: left; }
+.history-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; width: 100%; padding: 16px 19px; background: var(--surface); border: 0; border-bottom: 1px solid var(--history-border); color: inherit; text-align: left; text-decoration: none; }
 .history-item:last-child { border-bottom: 0; }
 .history-item:hover, .history-item.is-selected { background: var(--history-selected); }
 .history-item > span:first-child { min-width: 0; }

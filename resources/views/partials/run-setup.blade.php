@@ -35,7 +35,7 @@
 
     <div class="run-scope-summary">
         <p class="field-hint">{{ trans_choice('qa-workflow.focus_count', count($runSectors)) }}</p>
-        <button class="text-link" type="button" wire:click="setPanel('rules')">{{ __('qa-workflow.edit_focus') }}</button>
+        <a class="text-link" href="{{ route('projects.workspace', [$project->id, 'rules']) }}">{{ __('qa-workflow.edit_focus') }}</a>
     </div>
 
     <div class="field run-publication">
@@ -65,6 +65,7 @@
     <details class="advanced-fields qa-test-account" wire:ignore.self
         @if ($errors->has('testEmail') || $errors->has('testPassword') || $errors->has('allowTestWrites')) open @endif>
         <summary aria-describedby="qa-test-account-help">
+            <x-icon name="assignment" />
             <span>{{ __('qa-workflow.test_account') }} <span class="optional">{{ __('ui.optional') }}</span></span>
             <x-icon name="expand-more" class="dropdown-indicator" />
         </summary>

@@ -1,4 +1,4 @@
-@extends('layouts.app', ['title' => __('github-docs.title').' | Auto QA'])
+@extends('layouts.app', ['title' => __('github-docs.title').' | TRACE'])
 
 @section('content')
     <div class="docs-page">

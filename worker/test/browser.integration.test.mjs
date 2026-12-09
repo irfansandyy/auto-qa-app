@@ -34,7 +34,7 @@ const fixtureHtml = `<!doctype html>
   </script>
 </body></html>`;
 
-test('guided Chromium proves a mobile CSS fix and captures redacted evidence after sign-in', { skip: !enabled, timeout: 60000 }, async () => {
+test('guided Chromium captures redacted accessibility, screenshots and passive errors after sign-in', { skip: !enabled, timeout: 60000 }, async () => {
   const email = 'fixture-account@example.test';
   const password = 'fixture-demo-password';
   const workspace = 'HQ';
@@ -106,14 +106,14 @@ test('guided Chromium proves a mobile CSS fix and captures redacted evidence aft
       assert.equal(reset.snapshot.title, 'Sign in');
       const revisited = await manager.act(id, { tool: 'navigate', url: origin + '/dashboard' });
       assert.equal(revisited.snapshot.title, 'My Tasks');
-      const layout = await manager.act(id, { tool: 'assert_layout' });
-      assert.equal(layout.assertion.width, 375);
-      assert.equal(layout.assertion.passed, false);
-      assert.ok(layout.assertion.horizontal_overflow_px > 100);
-      assert.deepEqual(layout.assertion.responsive_repair, { path: 'public/dashboard.css', selector: '.task-list', property: 'grid-template-columns', original: '210px 690px', value: 'minmax(0, 1fr)', after: 0 });
-      assert.match(layout.preview_artifact, /\.png$/);
+      const inspection = await manager.act(id, { tool: 'inspect_page' });
+      assert.match(inspection.accessibility, /button "Mark task complete"/);
+      assert.deepEqual(inspection.images.map(({ label }) => label), ['1024 × 768', '375 × 812']);
+      for (const { data } of inspection.images) assert.equal(Buffer.from(data, 'base64').readUInt16BE(0), 0xffd8);
+      assert.ok(signedIn.passive_errors.some(({ event, message }) => event === 'console_error' && message.includes('[redacted]')));
+      assert.match(inspection.preview_artifact, /\.png$/);
       await assert.rejects(manager.act(id, { tool: 'screenshot' }), /unavailable/);
-      const complete = { tool: 'click', id: target(layout, 'Mark task complete') };
+      const complete = { tool: 'click', id: target(inspection, 'Mark task complete') };
       if (allowTestWrites) {
         await manager.act(id, complete);
       } else {
@@ -121,7 +121,7 @@ test('guided Chromium proves a mobile CSS fix and captures redacted evidence aft
         assert.equal(completionPosts, 0);
       }
       const closed = await manager.close(id);
-      assert.ok(closed.artifacts.some(({ filename }) => filename === layout.preview_artifact));
+      assert.ok(closed.artifacts.some(({ filename }) => filename === inspection.preview_artifact));
       assert.ok(closed.artifacts.every(({ type }) => type === 'preview'));
       assert.doesNotMatch(JSON.stringify(closed.diagnostics), new RegExp(`${email}|${password}`));
     }

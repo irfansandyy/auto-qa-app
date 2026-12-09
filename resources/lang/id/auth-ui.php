@@ -14,7 +14,7 @@ return [
     'signin' => 'Masuk',
     'repository_note' => 'Akses repositori dihubungkan secara terpisah melalui GitHub App.',
     'signup' => 'Daftar',
-    'need_account' => 'Baru menggunakan Auto QA?',
+    'need_account' => 'Baru menggunakan TRACE?',
     'have_account' => 'Sudah punya akun?',
     'signup_heading' => 'Buat akun Anda',
     'signup_description' => 'Simpan pengujian situs dan laporan di ruang kerja Anda sendiri.',

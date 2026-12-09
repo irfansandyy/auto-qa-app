@@ -1,7 +1,7 @@
 <?php
 
 return [
-    'app_name' => 'Auto QA',
+    'app_name' => 'TRACE',
     'workspace_navigation' => 'Workspace navigation',
     'main_navigation' => 'Main navigation',
     'projects' => 'Projects',
@@ -93,7 +93,7 @@ return [
     'manage_connections' => 'Manage connections',
     'local_target' => 'Local target',
     'public_target' => 'Public target',
-    'project_auto_check' => 'Auto QA checks desktop and mobile pages, accessibility, and security settings. Connect a repository to include source and dependency checks.',
+    'project_auto_check' => 'TRACE checks desktop and mobile pages, accessibility, and security settings. Connect a repository to include source and dependency checks.',
     'repair_policy_label' => 'Repair policy:',
     'check_connection' => 'Check connection',
     'checking_access' => 'Checking access…',
@@ -105,7 +105,7 @@ return [
     'repair_model_hint' => 'You can run a review now. Connect a model in Settings to enable code repair proposals.',
     'run_guidance' => 'Run guidance',
     'run_guidance_placeholder' => 'For example, focus on the pricing page and its mobile layout.',
-    'run_guidance_hint' => 'Leave this blank to let Auto QA choose what to review. Use this field to prioritize a page or area.',
+    'run_guidance_hint' => 'Leave this blank to let TRACE choose what to review. Use this field to prioritize a page or area.',
     'guided_run' => 'Guided run',
     'automatic_run' => 'Automatic run',
     'open_settings' => 'Open Settings',

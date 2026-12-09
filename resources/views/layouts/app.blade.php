@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="{{ $theme ?? 'dark' }}">
-    <title>{{ $title ?? 'Auto QA' }}</title>
+    <title>{{ $title ?? 'TRACE' }}</title>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
     @livewireStyles
 </head>

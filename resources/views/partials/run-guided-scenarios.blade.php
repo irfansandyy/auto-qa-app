@@ -25,7 +25,25 @@
                                 {{ $scenarioLabels[$scenario['status']] }}
                             </span>
                         </div>
-                        @if (filled($scenario['expected'] ?? null) || filled($scenario['observed'] ?? null))
+                        @if (is_array($scenario['reproduction_steps'] ?? null) && filled($scenario['suggested_code_fix'] ?? null))
+                            <dl>
+                                <dt>{{ __('run-results.scenarios.reproduction') }}</dt>
+                                <dd>
+                                    <ol>
+                                        @foreach ($scenario['reproduction_steps'] as $step)
+                                            <li>{{ $step }}</li>
+                                        @endforeach
+                                    </ol>
+                                </dd>
+                                <dt>{{ __('run-results.scenarios.root_cause') }}</dt>
+                                <dd>{{ $scenario['root_cause_analysis'] }}</dd>
+                                <dt>{{ __('run-results.scenarios.proposed_fix') }}</dt>
+                                <dd>{{ $scenario['suggested_code_fix'] }}</dd>
+                            </dl>
+                            @if (filled($scenario['preview_artifact'] ?? null))
+                                <a class="text-link" href="{{ route('runs.evidence', [$run, $scenario['preview_artifact']]) }}" target="_blank" rel="noopener noreferrer">{{ __('ui.view_screenshot') }}</a>
+                            @endif
+                        @elseif (filled($scenario['expected'] ?? null) || filled($scenario['observed'] ?? null))
                             <dl>
                                 @if (is_string($scenario['expected'] ?? null) && filled($scenario['expected']))
                                     <dt>{{ __('ui.expected') }}</dt>

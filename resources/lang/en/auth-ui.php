@@ -14,7 +14,7 @@ return [
     'signin' => 'Sign in',
     'repository_note' => 'Repository access is connected separately with a GitHub App.',
     'signup' => 'Sign up',
-    'need_account' => 'New to Auto QA?',
+    'need_account' => 'New to TRACE?',
     'have_account' => 'Already have an account?',
     'signup_heading' => 'Create your account',
     'signup_description' => 'Keep your website tests and reports in your own workspace.',

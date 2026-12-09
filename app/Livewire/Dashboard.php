@@ -80,7 +80,7 @@ class Dashboard extends Component
 
     public string $runGuidance = '';
 
-    public string $reviewDepth = 'standard';
+    public string $reviewDepth = 'extended';
 
     public bool $allowTestWrites = false;
 
@@ -99,23 +99,25 @@ class Dashboard extends Component
 
     public ?array $connection = null;
 
-    public function mount(): void
+    public function mount(?int $projectId = null, ?string $section = null, ?int $runId = null): void
     {
-        $requested = request()->integer('project');
+        $requested = $projectId ?? request()->integer('project');
         $first = $requested > 0 ? $this->projects()->findOrFail($requested) : $this->projects()->first();
         if ($first) {
             $this->selectProject($first->id);
         } else {
             $this->newProject();
         }
-        $panel = request()->query('panel');
+        $panel = $section === 'runs' ? 'workspace' : ($section ?? request()->query('panel'));
         if (is_string($panel) && in_array($panel, self::PANELS, true)) {
-            $this->setPanel($panel);
-            $this->repositoryRunId = $panel === 'changes' ? (request()->integer('run') ?: null) : null;
-            $this->repositoryPullNumber = $panel === 'pull-requests' ? (request()->integer('pull') ?: null) : null;
-            if ($panel === 'workspace' && $this->selectedProjectId && request()->integer('run') > 0) {
-                $this->selectRun(request()->integer('run'));
+            $id = $runId ?? (request()->integer('run') ?: null);
+            abort_if($runId !== null && ! in_array($panel, ['workspace', 'changes'], true), 404);
+            if ($id !== null && in_array($panel, ['workspace', 'changes'], true)) {
+                $this->selectRun($id);
             }
+            $this->setPanel($panel);
+            $this->repositoryRunId = $panel === 'changes' ? $id : null;
+            $this->repositoryPullNumber = $panel === 'pull-requests' ? (request()->integer('pull') ?: null) : null;
         }
     }
 
@@ -129,7 +131,8 @@ class Dashboard extends Component
     {
         abort_unless(in_array($panel, self::PANELS, true), 404);
         $this->panel = $panel;
-        $this->reset(['repositoryRunId', 'repositoryPullNumber', 'notice']);
+        $this->reset(['repositoryPullNumber', 'notice']);
+        $this->repositoryRunId = $panel === 'changes' ? $this->selectedRunId : null;
     }
 
     public function switchProject(int $id): void
@@ -406,9 +409,9 @@ class Dashboard extends Component
         $this->selectedRunId = $run->id;
         $this->panel = 'workspace';
         $this->runGuidance = '';
-        $this->reset(['allowTestWrites', 'findingSector', 'findingSeverity']);
+        $this->reset(['findingSector', 'findingSeverity']);
         ExecuteQaRun::dispatch($run->id);
-        $this->dispatch('qa-run-queued');
+        $this->dispatch('qa-run-queued', url: route('projects.workspace', ['projectId' => $run->project_id, 'section' => 'runs', 'runId' => $run->id]));
         $this->notice = __('messages.run_queued');
         $this->resetValidation('run');
     }

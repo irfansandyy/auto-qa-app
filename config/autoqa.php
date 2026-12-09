@@ -20,6 +20,7 @@ return [
     'model_repair_timeout' => (int) env('MODEL_REPAIR_TIMEOUT', 600),
     'model_key' => env('MODEL_API_KEY', ''),
     'model_reasoning_effort' => env('MODEL_REASONING_EFFORT'),
+    'gemini_tool_pace_ms' => (int) env('GEMINI_TOOL_PACE_MS', 12000),
     'gemini_api_keys' => [env('GEMINI_API_KEY_1'), env('GEMINI_API_KEY_2'), env('GEMINI_API_KEY_3')],
     'gemini_models' => env('GEMINI_MODELS') ? explode(',', env('GEMINI_MODELS')) : $googleModels,
     'senopati_api_key' => env('SENOPATI_API_KEY'),

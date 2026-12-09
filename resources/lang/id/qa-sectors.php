@@ -2,7 +2,7 @@
 
 return [
     'title' => 'Sektor QA',
-    'settings_help' => 'Pilih pemeriksaan Auto QA untuk proyek ini. Pemeriksaan basis data memerlukan repositori yang terhubung.',
+    'settings_help' => 'Pilih pemeriksaan TRACE untuk proyek ini. Pemeriksaan basis data memerlukan repositori yang terhubung.',
     'select_one' => 'Aktifkan setidaknya satu sektor QA sebelum memulai pengujian.',
     'database_needs_repository' => 'Hubungkan repositori untuk meninjau migrasi dan pola kueri basis data.',
     'edit_project' => 'Edit proyek',

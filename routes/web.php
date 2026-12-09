@@ -27,6 +27,9 @@ Route::middleware('auth')->group(function () {
     Route::get('/settings/github/callback', [GitHubConnectionController::class, 'callback'])->name('settings.github.callback');
     Route::delete('/settings/github', [GitHubConnectionController::class, 'disconnect'])->name('settings.github.disconnect');
     Route::get('/dashboard', Dashboard::class)->name('dashboard');
+    Route::get('/projects/{projectId}/{section}/{runId?}', Dashboard::class)
+        ->whereNumber(['projectId', 'runId'])->whereIn('section', ['runs', 'rules', 'files', 'changes', 'git', 'pull-requests'])
+        ->name('projects.workspace');
     Route::get('/runs/{run}/guided-trace', [EvidenceController::class, 'guidedTrace'])->name('runs.guided-trace');
     Route::get('/runs/{run}/evidence/{filename}', EvidenceController::class)
         ->where('filename', 'browser-[a-zA-Z0-9-]+\.(png|zip)')

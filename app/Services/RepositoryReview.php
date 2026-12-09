@@ -47,6 +47,8 @@ class RepositoryReview
             'query_files_reviewed' => 0,
             'readability_status' => $readability ? 'not_connected' : 'disabled',
             'readability_files_reviewed' => 0,
+            'frameworks' => [],
+            'javascript_backend_files_reviewed' => 0,
         ];
         $findings = [];
         $repository = $project->repository_url;
@@ -113,7 +115,16 @@ class RepositoryReview
             rsort($migrations, SORT_STRING);
             $selectedMigrations = array_slice($migrations, 0, $eligiblePaths === [] ? self::FILE_LIMIT : 4);
             $selected = [...$selectedMigrations, ...array_slice($eligiblePaths, 0, self::FILE_LIMIT - count($selectedMigrations))];
-            $files = $selected === [] ? [] : $this->github->readFiles($repository, $sha, $selected);
+            $manifests = $backend ? array_values(array_intersect(['package.json', 'composer.json'], $candidates)) : [];
+            $jsBackend = $backend ? array_slice(array_values(array_filter($candidates, $this->javascriptBackendPath(...))), 0, 6) : [];
+            $read = [...$selected, ...$manifests, ...$jsBackend];
+            $files = $read === [] ? [] : $this->github->readFiles($repository, $sha, $read);
+            $coverage['frameworks'] = $this->frameworks($files);
+            foreach ($jsBackend as $path) {
+                if (isset($files[$path])) {
+                    $coverage['javascript_backend_files_reviewed']++;
+                }
+            }
             foreach ($selected as $path) {
                 if (! isset($files[$path])) {
                     continue;
@@ -185,6 +196,30 @@ class RepositoryReview
             'findings' => [...array_slice($findings, 0, self::FINDING_LIMIT), ...$dependencyFindings],
             'coverage' => $coverage,
         ];
+    }
+
+    private function javascriptBackendPath(string $path): bool
+    {
+        return preg_match('~\A(?:src/)?(?:app/api|pages/api|server|routes|backend)/[A-Za-z0-9_./-]+\.(?:[cm]?[jt]s|tsx)\z~D', $path) === 1;
+    }
+
+    /** @return list<string> */
+    private function frameworks(array $files): array
+    {
+        $dependencies = [];
+        foreach (['package.json', 'composer.json'] as $manifest) {
+            $metadata = json_decode($files[$manifest] ?? '', true);
+            foreach (['dependencies', 'devDependencies', 'require'] as $section) {
+                $dependencies += (array) ($metadata[$section] ?? []);
+            }
+        }
+
+        return array_values(array_intersect_key([
+            'next' => 'Next.js', 'nuxt' => 'Nuxt', 'react' => 'React', 'vue' => 'Vue', '@angular/core' => 'Angular',
+            '@sveltejs/kit' => 'SvelteKit', 'astro' => 'Astro', 'express' => 'Express', '@nestjs/core' => 'NestJS',
+            'fastify' => 'Fastify', 'hono' => 'Hono', 'laravel/framework' => 'Laravel', 'symfony/framework-bundle' => 'Symfony',
+            'framer-motion' => 'Framer Motion', 'motion' => 'Motion', 'three' => 'Three.js', '@babylonjs/core' => 'Babylon.js',
+        ], $dependencies));
     }
 
     private function staticCoverage(int $checked, int $eligible, int $findings): string

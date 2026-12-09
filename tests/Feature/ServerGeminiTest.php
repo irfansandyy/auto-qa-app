@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\GuidedBrowserReview;
 use App\Services\ModelClient;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -41,6 +42,43 @@ class ServerGeminiTest extends TestCase
         config()->set('autoqa.gemini_models', ['gemini-preferred-model', 'gemini-fallback-model']);
         config()->set('autoqa.senopati_api_key', null);
         Http::preventStrayRequests();
+    }
+
+    public function test_native_google_turns_rotate_limited_keys_then_pin_the_signed_session(): void
+    {
+        $endpoint = 'http://127.0.0.1:3001/internal/gemini-turn';
+        config(['autoqa.browser_worker_token' => 'fixture-worker-token-32-characters', 'autoqa.gemini_tool_pace_ms' => 0]);
+        $signedContent = '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}},"thoughtSignature":"c2lnbmVk"}]}';
+        $call = ['name' => 'inspect_page', 'id' => null, 'arguments' => []];
+        Http::fake([$endpoint => Http::sequence()
+            ->push(['error' => ['status' => 429, 'issue' => 'rate_limit']])
+            ->push(['assistant' => $signedContent, 'calls' => [$call]])
+            ->push(['assistant' => $signedContent, 'calls' => [$call]])]);
+        $model = $this->serverGemini();
+        $tools = GuidedBrowserReview::tools();
+        $first = $model->toolTurn('Review the fixture', '{}', [], $tools, microtime(true) + 10, fn () => null);
+        $history = [['assistant' => $first['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['title' => 'Fixture']]]]];
+
+        $model->toolTurn('Review the fixture', '{}', $history, $tools, microtime(true) + 10, fn () => null);
+
+        $requests = Http::recorded()->map(fn (array $record): array => $record[0]->data())->all();
+        $this->assertSame([self::KEYS[0], self::KEYS[1], self::KEYS[1]], array_column($requests, 'api_key'));
+        $this->assertSame($signedContent, $requests[2]['history'][0]['assistant']);
+        $this->assertSame(['inspect_page', 'inspect_page'], [$first['calls'][0]['name'], $requests[2]['history'][0]['results'][0]['name']]);
+    }
+
+    public function test_native_google_invalid_request_is_not_retried(): void
+    {
+        config(['autoqa.browser_worker_token' => 'fixture-worker-token-32-characters', 'autoqa.gemini_tool_pace_ms' => 0]);
+        Http::fake(['http://127.0.0.1:3001/internal/gemini-turn' => Http::response(['error' => ['status' => 400, 'issue' => 'invalid_request']])]);
+
+        try {
+            $this->serverGemini()->toolTurn('Review the fixture', '{}', [], GuidedBrowserReview::tools(), microtime(true) + 10, fn () => null);
+            $this->fail('Expected the native request to stop.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame(400, $exception->getCode());
+        }
+        Http::assertSentCount(1);
     }
 
     public function test_tries_every_key_before_moving_down_the_model_list_and_stops_on_success(): void

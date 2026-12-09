@@ -10,6 +10,9 @@ return [
         'public_only_guidance' => 'Pengujian ini memeriksa :count halaman publik dan berakhir sebelum proses masuk.',
     ],
     'scenarios' => [
+        'reproduction' => 'Langkah reproduksi',
+        'root_cause' => 'Analisis akar masalah',
+        'proposed_fix' => 'Saran perbaikan',
         'redacted_evidence' => 'Tangkapan layar terpandu muncul setelah masuk. Nilai formulir disembunyikan. Catatan diagnostik tidak menyertakan kredensial atau isi permintaan.',
         'download_diagnostics' => 'Unduh diagnostik pengujian terpandu',
         'heading' => 'Skenario terpandu',

@@ -4,8 +4,6 @@ namespace App\Services;
 
 class QaDecisionSchemas
 {
-    public const GUIDED_BROWSER_TOOLS = ['click', 'fill', 'select', 'press', 'navigate', 'observe', 'remember', 'assert_result', 'assert_layout', 'finish_scenario', 'not_tested'];
-
     /** @return array<string, mixed> */
     public static function browserAction(): array
     {
@@ -16,26 +14,6 @@ class QaDecisionSchemas
             'outcome' => ['type' => 'string', 'enum' => ['passed', 'blocked']],
             'summary' => ['type' => 'string'],
         ], ['tool']);
-    }
-
-    public static function guidedPlan(): array
-    {
-        return self::object(['scenarios' => ['type' => 'array', 'items' => self::object([
-            'title' => ['type' => 'string'], 'expected' => ['type' => 'string'],
-            'sector' => ['type' => 'string', 'enum' => ['ui', 'ux', 'backend']],
-        ], ['title', 'expected', 'sector'])]], ['scenarios']);
-    }
-
-    public static function guidedAction(): array
-    {
-        $action = self::object([
-            'tool' => ['type' => 'string', 'enum' => self::GUIDED_BROWSER_TOOLS],
-            'id' => ['type' => 'string'], 'other' => ['type' => 'string'], 'checkpoint' => ['type' => 'string'],
-            'check' => ['type' => 'string'],
-            ...self::actionArguments(),
-        ], ['tool']);
-
-        return self::object(['actions' => ['type' => 'array', 'items' => $action]], ['actions']);
     }
 
     /** @return array<string, mixed> */

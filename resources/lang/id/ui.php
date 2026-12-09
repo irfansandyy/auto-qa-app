@@ -1,7 +1,7 @@
 <?php
 
 return [
-    'app_name' => 'Auto QA',
+    'app_name' => 'TRACE',
     'workspace_navigation' => 'Navigasi ruang kerja',
     'main_navigation' => 'Navigasi utama',
     'projects' => 'Proyek',
@@ -93,7 +93,7 @@ return [
     'manage_connections' => 'Kelola koneksi',
     'local_target' => 'Target lokal',
     'public_target' => 'Target publik',
-    'project_auto_check' => 'Auto QA memeriksa halaman desktop dan seluler, aksesibilitas, serta pengaturan keamanan. Hubungkan repositori untuk memeriksa kode sumber dan dependensi.',
+    'project_auto_check' => 'TRACE memeriksa halaman desktop dan seluler, aksesibilitas, serta pengaturan keamanan. Hubungkan repositori untuk memeriksa kode sumber dan dependensi.',
     'repair_policy_label' => 'Kebijakan perbaikan:',
     'check_connection' => 'Periksa koneksi',
     'checking_access' => 'Memeriksa akses…',
@@ -102,10 +102,10 @@ return [
     'queueing' => 'Menambahkan ke antrean…',
     'configure_services_hint' => 'Atur worker browser dan layanan model sebelum memulai pengujian.',
     'configure_browser_hint' => 'Atur worker browser sebelum memulai pengujian.',
-    'repair_model_hint' => 'Anda dapat memulai pemeriksaan sekarang. Hubungkan model di Pengaturan agar Auto QA dapat mengusulkan perbaikan kode.',
+    'repair_model_hint' => 'Anda dapat memulai pemeriksaan sekarang. Hubungkan model di Pengaturan agar TRACE dapat mengusulkan perbaikan kode.',
     'run_guidance' => 'Arahan pengujian',
     'run_guidance_placeholder' => 'Contoh: fokus pada halaman harga dan tampilannya di ponsel.',
-    'run_guidance_hint' => 'Kosongkan agar Auto QA memilih fokus pemeriksaan. Isi untuk memprioritaskan halaman atau bagian tertentu.',
+    'run_guidance_hint' => 'Kosongkan agar TRACE memilih fokus pemeriksaan. Isi untuk memprioritaskan halaman atau bagian tertentu.',
     'guided_run' => 'Dengan arahan',
     'automatic_run' => 'Pengujian otomatis',
     'open_settings' => 'Buka Pengaturan',

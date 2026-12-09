@@ -29,7 +29,7 @@
                 @endif
             </div>
             <span class="badge badge-neutral">{{ __('run-results.patch_state.'.($repositoryChangePullNumber ? 'published' : (($repositorySelectedRepair->verification['passed'] ?? null) === true ? 'verified' : 'proposed'))) }}</span>
-            <a class="text-link" href="{{ route('dashboard', ['panel' => 'workspace', 'project' => $project->id, 'run' => $repositoryChangeRunId]) }}">{{ __('run-results.view_run') }}</a>
+            <a class="text-link" href="{{ route('projects.workspace', [$project->id, 'runs', $repositoryChangeRunId]) }}">{{ __('run-results.view_run') }}</a>
         </section>
     @endif
 

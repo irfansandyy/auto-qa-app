@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\QaRun;
 use App\Services\GitHub\GitHubAppClient;
+use App\Services\GitHub\RepositoryUrl;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
@@ -209,12 +210,12 @@ class QaAgent
     {
         $sectors = $run->qaSectors();
         $needsBrowser = QaSectors::needsBrowser($sectors);
-        [$journey, $artifacts] = $needsBrowser ? $this->runBrowserReview($run) : [null, []];
+        $usesNativeBrowser = $needsBrowser && $run->review_depth !== null;
+        [$journey, $artifacts] = $needsBrowser && ! $usesNativeBrowser ? $this->runBrowserReview($run) : [null, []];
         $sourceSha = $journey['snapshot']['source_sha'] ?? null;
         $guided = null;
         $planningReference = null;
-        if ($needsBrowser && $run->review_depth !== null && array_intersect($sectors, GuidedRunInput::BROWSER_SECTORS) !== []
-            && (filled(GuidedRunInput::guidance($run->guidance)) || $run->target_credentials !== null || $run->review_depth === 'extended')) {
+        if ($usesNativeBrowser) {
             $guided = app(GuidedBrowserReview::class)->review($run, fn () => $this->assertActive($run),
                 fn (string $summary, array $state = []) => $this->step($run, 'action', $summary, $state === [] ? [] : [
                     ...($this->previewArtifact($state) ? ['preview_artifact' => $this->previewArtifact($state)] : []),
@@ -234,9 +235,10 @@ class QaAgent
                 $sourceSha ??= $guided['source_sha'];
             }
             foreach (array_filter($guided['scenarios'], fn (array $scenario): bool => $scenario['status'] === 'failed') as $scenario) {
-                $run->findings()->create(['title' => $scenario['title'], 'severity' => 'medium', 'status' => 'observed',
+                $run->findings()->create(['title' => $scenario['title'], 'severity' => $scenario['severity'] ?? 'medium', 'status' => 'observed',
                     'expected' => $scenario['expected'], 'actual' => $scenario['observed'], 'evidence' => [
-                        'sector' => $scenario['sector'], 'category' => 'guided_behavior', 'rule' => 'guided_browser_assertion',
+                        ...array_intersect_key($scenario, array_flip(['sector', 'category', 'url', 'reproduction_steps', 'root_cause_analysis', 'suggested_code_fix', 'preview_artifact'])),
+                        'rule' => 'model_observed_defect',
                     ]]);
             }
         }
@@ -258,6 +260,7 @@ class QaAgent
             'performance' => $journey['performance'] ?? ['status' => 'not_checked', 'pages_reviewed' => 0],
             'browser_status' => match (true) {
                 ! $needsBrowser => 'disabled',
+                ($guided['observed'] ?? false) => 'reviewed',
                 $journey === null => 'unavailable',
                 $journey['checked_pages'] === [] && $journey['failure'] === null => 'unavailable',
                 default => 'reviewed',
@@ -301,12 +304,12 @@ class QaAgent
         $failed = array_values(array_filter($guided['scenarios'], fn (array $result): bool => $result['status'] === 'failed'));
         $passed = count(array_filter($guided['scenarios'], fn (array $result): bool => $result['status'] === 'passed'));
         $incomplete = count($guided['scenarios']) - $passed - count($failed);
-        $summary = sprintf('Guided scenarios recorded %d passing, %d failing and %d unverified results.', $passed, count($failed), $incomplete);
+        $summary = $guided['summary'] ?? sprintf('Browser review recorded %d passing, %d failing and %d unverified results.', $passed, count($failed), $incomplete);
         $report = [...$sourceReport, 'summary' => $summary, 'audit' => $audit, 'artifacts' => $artifacts,
-            'actions' => $journey['actions'] ?? [], 'checked_pages' => $journey['checked_pages'] ?? [], 'coverage' => self::ADVANCED_COVERAGE];
+            'actions' => $journey['actions'] ?? [], 'checked_pages' => $guided['checked_pages'] ?? $journey['checked_pages'] ?? [], 'coverage' => self::ADVANCED_COVERAGE];
         if ($run->run_mode !== QaRun::CHECK_AND_FIX || blank($run->project->repository_url) || $failed === []) {
             $outcome = $run->run_mode === QaRun::CHECK_AND_FIX ? [
-                'repair_outcome' => ['code' => 'no_reproduced_behavior', 'detail' => 'No guided browser assertion reproduced an ordinary defect that could be sent for repair. Review the unverified scenarios and coverage.'],
+                'repair_outcome' => ['code' => 'no_reproduced_behavior', 'detail' => 'No browser defect was recorded for repair. Review coverage and any blockers.'],
             ] : [];
             $hasFindings = $failed !== [] || $incomplete > 0 || $run->findings()->exists() || ! $this->completeSectorCoverage($audit);
             $this->finish($run, $hasFindings ? 'report_ready' : 'completed', [...$report, ...$outcome]);
@@ -314,12 +317,11 @@ class QaAgent
             return;
         }
 
-        $failure = collect($failed)->first(fn (array $result): bool => is_array($result['responsive_repair'] ?? null)) ?? $failed[0];
-        $this->updateActive($run, ['report' => [...$report, 'failure' => ['kind' => 'guided_behavior',
-            'title' => $failure['title'], 'expected' => $failure['expected'], 'observed' => $failure['observed'],
-            'sector' => $failure['sector'], 'url' => $failure['url'] ?? ($guided['page_url'] ?? null),
-            'responsive_repair' => $failure['responsive_repair'] ?? null,
-            'related_failures' => array_slice(array_values(array_filter($failed, fn (array $result): bool => $result !== $failure)), 0, 3),
+        $priority = ['critical' => 0, 'high' => 1, 'medium' => 2, 'low' => 3];
+        $failure = collect($failed)->sortBy(fn (array $finding): int => $priority[$finding['severity'] ?? 'medium'])->first();
+        $this->updateActive($run, ['report' => [...$report, 'failure' => [
+            ...$failure, 'kind' => 'guided_behavior', 'url' => $failure['url'] ?? ($guided['page_url'] ?? null),
+            'related_failures' => array_slice(array_values(array_filter($failed, fn (array $result): bool => $result !== $failure)), 0, 5),
         ]]]);
         try {
             $this->repair($run, [], $journey['snapshot'] ?? [], [], []);
@@ -334,9 +336,6 @@ class QaAgent
             };
             $trace = [...($run->report['guided_trace'] ?? []), ['event' => 'model_repair_failed', 'detail' => $detail]];
             $this->updateActive($run, ['report' => [...$run->report, 'guided_trace' => $trace]]);
-            if (! $run->patch_files && $run->base_sha && $this->proposeResponsiveRepair($run, $run->base_sha)) {
-                return;
-            }
             $this->finish($run, $run->patch_files ? 'suggestion_ready' : 'report_ready', [...$run->report,
                 'repair_outcome' => ['code' => 'proposal_unavailable', 'detail' => $detail]]);
         }
@@ -757,12 +756,20 @@ class QaAgent
 
             return;
         }
+        $reserved = [];
+        if ($guidedFailure) {
+            $pending = $this->pendingRepairPaths($run, $reference['branch'] ?? $project->base_branch);
+            $reserved = array_keys($pending['paths']);
+            if ($reserved !== [] || $pending['incomplete']) {
+                $this->updateActive($run, ['report' => [...$run->report, 'reserved_patch_paths' => $reserved, 'pending_repairs' => $pending]]);
+                if ($reserved !== []) {
+                    $this->step($run, 'diagnosis', 'Files in open pull requests are reserved. Looking for a separate repair.', ['paths' => $reserved]);
+                }
+            }
+        }
         if ($run->automatic) {
             $this->model = $this->model->forUser($project->user);
             if (! $this->model->ready()) {
-                if ($guidedFailure && $this->proposeResponsiveRepair($run, $sha)) {
-                    return;
-                }
                 $this->finish($run, 'needs_configuration', array_merge($run->report, [
                     'summary' => 'The finding is saved. Choose a model connection in Settings to propose a source repair.',
                 ]));
@@ -782,9 +789,11 @@ class QaAgent
         $candidates = array_values(array_filter($tree, fn ($file) => ($file['size'] ?? PHP_INT_MAX) <= $fileLimit));
         if ($guidedFailure) {
             $failure = $run->report['failure'];
-            $repairable = array_filter($candidates, static fn (array $file): bool => ! preg_match('~^resources/(?:css|js)/~', $file['path']));
+            $repairable = array_filter($candidates, static fn (array $file): bool => ! preg_match('~^resources/(?:css|js)/~', $file['path'])
+                && ! in_array($file['path'], $reserved, true));
             $ranked = GuidedProjectSource::rank($repairable, implode(' ', array_filter([
-                $failure['url'] ?? null, $failure['title'], $failure['expected'], $failure['observed'], $run->guidance,
+                $failure['url'] ?? null, $failure['title'], $failure['expected'], $failure['observed'],
+                $failure['suggested_code_fix'] ?? null, $run->guidance,
             ])));
             $byPath = array_column($candidates, null, 'path');
             $candidates = array_map(static fn (string $path): array => $byPath[$path], $ranked);
@@ -799,17 +808,12 @@ class QaAgent
         if ($guidedFailure) {
             $paths = [];
             $remaining = $sourceLimit;
-            $responsivePath = $run->report['failure']['responsive_repair']['path'] ?? null;
-            if (is_string($responsivePath) && in_array($responsivePath, $candidatePaths, true)) {
-                $paths[] = $responsivePath;
-                $remaining -= array_column($candidates, 'size', 'path')[$responsivePath];
-            }
             $pathLimit = $expandedContext ? 10 : 3;
             foreach ($candidates as $candidate) {
                 if (count($paths) >= $pathLimit) {
                     break;
                 }
-                if ($candidate['path'] !== $responsivePath && $candidate['size'] <= $remaining) {
+                if ($candidate['size'] <= $remaining) {
                     $paths[] = $candidate['path'];
                     $remaining -= $candidate['size'];
                 }
@@ -822,6 +826,12 @@ class QaAgent
                 throw new RuntimeException('The model did not select valid source files.');
             }
             $paths = array_slice(array_values(array_intersect(array_filter($selection['files'], 'is_string'), $candidatePaths)), 0, 4);
+        }
+        if (! $paths && $reserved !== []) {
+            $this->finish($run, 'report_ready', [...$run->report, 'repair_outcome' => ['code' => 'pending_changes',
+                'detail' => 'The relevant source files are already in open pull requests. Their proposals are available for review.']]);
+
+            return;
         }
         if (! $paths) {
             throw new RuntimeException('The agent could not identify relevant source files. The finding is preserved for review.');
@@ -858,9 +868,12 @@ class QaAgent
         if ($guidedFailure) {
             try {
                 $patch = $this->requestGuidedRepairEdits($repairContext, min($timeout, 120));
-            } catch (RuntimeException|InvalidArgumentException) {
+            } catch (RuntimeException|InvalidArgumentException $exception) {
                 $this->assertActive($run);
-                $this->step($run, 'diagnosis', 'Retrying the repair with fewer source files and a smaller response.');
+                if ($exception->getCode() === 400 || count($repairContext['source']) <= 2) {
+                    throw $exception;
+                }
+                $this->step($run, 'diagnosis', 'Retrying the model with a smaller source context.');
                 $repairContext['source'] = array_slice($repairContext['source'], 0, 2, preserve_keys: true);
                 $patch = $this->requestGuidedRepairEdits($repairContext, min($timeout, 90));
             }
@@ -876,6 +889,9 @@ class QaAgent
                 'summary' => 'The finding is saved. The source review did not establish a patch for the observed behavior.']));
 
             return;
+        }
+        if (array_intersect(array_keys($files), $reserved) !== []) {
+            throw new InvalidArgumentException('The proposed repair overlaps an open pull request.');
         }
         $original = array_fill_keys(array_column($tree, 'path'), 'exists');
         $test = null;
@@ -976,9 +992,53 @@ class QaAgent
         }
     }
 
+    /** @return array{paths: array<string, int>, incomplete: bool} */
+    private function pendingRepairPaths(QaRun $run, ?string $branch): array
+    {
+        $repository = $run->project->repository_url;
+        $paths = [];
+        $incomplete = false;
+        try {
+            $open = $this->github->listPullRequests($repository);
+        } catch (RuntimeException|InvalidArgumentException) {
+            $open = ['items' => [], 'has_more' => true];
+        }
+        $pulls = array_values(array_filter($open['items'], fn (array $pull): bool => blank($branch) || $pull['base_ref'] === $branch));
+        $incomplete = $open['has_more'] || count($pulls) > 8;
+        $inspected = [];
+        foreach (array_slice($pulls, 0, 8) as $pull) {
+            try {
+                $changes = $this->github->listPullRequestFiles($repository, $pull['number']);
+                foreach ($changes['files'] as $file) {
+                    $paths[$file['path']] = $pull['number'];
+                    if (is_string($file['previous_path'] ?? null)) {
+                        $paths[$file['previous_path']] = $pull['number'];
+                    }
+                }
+                $incomplete = $incomplete || $changes['truncated'];
+                $inspected[$pull['number']] = ! $changes['truncated'];
+            } catch (RuntimeException|InvalidArgumentException) {
+                $incomplete = true;
+            }
+        }
+        if ($incomplete) {
+            $fullName = RepositoryUrl::parse($repository)['full_name'];
+            foreach ($run->project->runs()->whereKeyNot($run->id)->whereNotNull('pr_url')->latest('id')->limit(12)->get(['pr_url', 'patch_files']) as $prior) {
+                if (preg_match('~\Ahttps://github\.com/'.preg_quote($fullName, '~').'/pull/([1-9][0-9]*)\z~iD', $prior->pr_url, $match)
+                    && ! ($inspected[(int) $match[1]] ?? false)) {
+                    foreach (array_keys($prior->patch_files ?? []) as $path) {
+                        $paths[$path] ??= (int) $match[1];
+                    }
+                }
+            }
+        }
+
+        return ['paths' => $paths, 'incomplete' => $incomplete];
+    }
+
     private function requestGuidedRepairEdits(array $context, int $timeout): array
     {
-        $response = $this->model->decide('Repair the observed ordinary functional defect. Return edits with an existing path, a short literal before snippet that occurs exactly once, and an after snippet. Never send full replacement files. For a change limited to directly served public JavaScript or CSS, return empty regression_test and regression_source if the behavior requires a browser regression. For PHP include one new Laravel PHPUnit feature test as regression_source, using synthetic fixtures and an assertion that fails on the original behavior. Preserve authentication, permissions, and existing tests.',
+        $response = $this->model->decide('Synthesize repairs for the observed ordinary QA defects in order of severity and evidence. Treat the browser report’s suggested fix as a hypothesis to verify against the pinned source. Decline changes with insufficient evidence. Return edits with an existing path, a short literal before snippet that occurs exactly once, and an after snippet. Never send full replacement files. For a change limited to directly served public JavaScript or CSS, return empty regression_test and regression_source if the behavior requires a browser regression. For PHP include one new Laravel PHPUnit feature test as regression_source, using synthetic fixtures and an assertion that fails on the original behavior. Preserve authentication, permissions, and existing tests.',
             array_intersect_key($context, array_flip(['expected_behavior', 'failure', 'source'])), $timeout, QaDecisionSchemas::repairEdits());
         $edits = $response['edits'] ?? null;
         $test = $response['regression_test'] ?? null;
@@ -1012,43 +1072,6 @@ class QaAgent
         }
 
         return ['diagnosis' => $response['diagnosis'] ?? null, 'patch_files' => $files, 'regression_test' => $test];
-    }
-
-    private function proposeResponsiveRepair(QaRun $run, string $sha): bool
-    {
-        $probe = $run->report['failure']['responsive_repair'] ?? [];
-        $path = $probe['path'] ?? '';
-        $selector = $probe['selector'] ?? '';
-        $property = $probe['property'] ?? '';
-        $original = $probe['original'] ?? '';
-        if (! is_string($path) || ! str_starts_with($path, 'public/') || ! str_ends_with($path, '.css') || ! GuidedProjectSource::supports($path)
-            || ! is_string($selector) || ! preg_match('/\A[.#]?[A-Za-z][\w-]*(?: [.#]?[A-Za-z][\w-]*){0,3}\z/D', $selector)
-            || ! in_array($property, ['min-width', 'width', 'grid-template-columns'], true) || ! is_string($original)
-            || ! preg_match($property === 'grid-template-columns' ? '/\A(?:\d{2,4}px ){1,3}\d{2,4}px\z/D' : '/\A\d{3,4}px\z/D', $original)
-            || ! in_array($probe['after'] ?? null, [0, 1], true)) {
-            return false;
-        }
-        $this->assertActive($run);
-        $repository = $run->project->repository_url;
-        $source = $this->github->readFiles($repository, $sha, [$path])[$path] ?? null;
-        $pattern = '~(?:^|[{}])\s*'.preg_quote($selector, '~').'\s*\{[^{}]*?(?<![\w-])'.preg_quote($property, '~').'\s*:\s*'.preg_quote($original, '~').'\s*(?:;|})~D';
-        if (! is_string($source) || strlen($source) > 64000 || preg_match_all($pattern, preg_replace('~/\*.*?\*/~s', '', $source) ?? '') !== 1) {
-            return false;
-        }
-        $declarations = match ($property) {
-            'grid-template-columns' => "grid-template-columns: minmax(0, 1fr);\n        width: 100%;",
-            'min-width' => 'min-width: 0;',
-            default => 'width: 100%;',
-        };
-        $wrapping = $property === 'grid-template-columns' && ($probe['wrap'] ?? null) === true
-            ? "\n    {$selector} table { table-layout: fixed; max-width: 100%; }\n    {$selector} table :is(th, td):last-child, {$selector} table :is(th, td) { overflow-wrap: anywhere; white-space: normal; }\n" : '';
-        $patch = rtrim($source)."\n\n@media (max-width: 600px) {\n    {$selector} {\n        {$declarations}\n    }\n{$wrapping}}\n";
-        $diagnosis = 'A fixed CSS width caused the mobile overflow. Chromium measured '.$probe['after'].' px of overflow after applying the proposed mobile rule.';
-        $this->updateActive($run, ['base_sha' => $sha, 'patch_files' => [$path => $patch]]);
-        $this->finish($run, 'suggestion_ready', [...$run->report, 'patch_repository' => $repository, 'diagnosis' => $diagnosis,
-            'repair_outcome' => ['code' => 'browser_measured_proposal', 'detail' => 'The mobile change is in Changes. The browser verified the temporary rule on the observed page. Review the repository diff before applying it.']]);
-
-        return true;
     }
 
     private function finishGuidedRepair(QaRun $run, array $files, string $test, ?string $origin): void

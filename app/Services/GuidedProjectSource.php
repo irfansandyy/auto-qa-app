@@ -64,8 +64,14 @@ class GuidedProjectSource
 
     public static function supports(string $path): bool
     {
-        return preg_match('~^(?:(?:app|resources/views|routes)/[A-Za-z0-9_./-]+\.php|(?:public|resources/(?:js|css))/[A-Za-z0-9_./-]+\.(?:js|css))$~D', $path) === 1
+        return (preg_match('~^(?:(?:app|resources/views|routes)/[A-Za-z0-9_./-]+\.php|(?:public|resources/(?:js|css))/[A-Za-z0-9_./-]+\.(?:js|css))$~D', $path) === 1
+            || self::supportsFrameworkFile($path))
             && ! str_starts_with($path, 'public/build/')
             && ! str_contains($path, '..') && ! str_contains($path, '//');
+    }
+
+    public static function supportsFrameworkFile(string $path): bool
+    {
+        return preg_match('~^(?:src/)?(?:app|pages|server|routes|backend)/[A-Za-z0-9_./-]+\.(?:[cm]?[jt]s|[jt]sx)$~D', $path) === 1;
     }
 }
