@@ -25,8 +25,7 @@ html[data-theme='dark'] .repo-workspace {
 .repo-picker { display: inline-flex; align-items: center; flex-wrap: wrap; column-gap: 9px; min-width: 0; max-width: 100%; }
 .repo-picker label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .repo-picker label svg { width: 16px; height: 16px; }
-.repo-picker select { min-height: 44px; min-width: 76px; max-width: min(240px, 100%); padding: 7px 12px; border: 1px solid var(--control-border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 14px; cursor: pointer; }
-.repo-picker select:disabled { opacity: .62; cursor: default; }
+.repo-picker select { min-width: 76px; max-width: min(240px, 100%); }
 .repo-workspace-footer { display: flex; justify-content: flex-end; margin-top: 6px; }
 
 .repo-columns { display: grid; grid-template-columns: minmax(190px, .7fr) minmax(0, 2fr); gap: 16px; align-items: start; }
@@ -130,7 +129,6 @@ html[data-theme='dark'] .repo-workspace {
     max-height: 510px;
     overflow: auto;
     border-radius: 0 0 5px 5px;
-    scrollbar-width: thin;
     background:
         linear-gradient(to left, var(--surface) 40%, transparent) right / 24px 100%,
         linear-gradient(to left, color-mix(in srgb, var(--text) 12%, transparent), transparent) right / 14px 100%;
@@ -208,7 +206,6 @@ html[data-theme='dark'] .repo-workspace {
 
 @media (max-width: 760px) {
     .repo-workspace-header { margin-bottom: 17px; }
-    .repo-picker select { font-size: 16px; }
     .repo-workspace .repo-edit-surface pre, .repo-workspace .repo-edit-surface textarea { font-size: 16px; }
     .repo-workspace-footer { justify-content: flex-start; }
     .repo-audit-list li { grid-template-columns: 1fr; }

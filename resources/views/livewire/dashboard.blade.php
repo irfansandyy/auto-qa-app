@@ -215,7 +215,10 @@
                 </section>
 
                 <details class="run-help settings-help" wire:ignore.self>
-                    <summary>{{ __('ui.setup_github_access') }}</summary>
+                    <summary>
+                        <span>{{ __('ui.setup_github_access') }}</span>
+                        <x-icon name="expand-more" class="dropdown-indicator" />
+                    </summary>
                     <div class="disclosure-body setup-guide">
                         <div class="section-heading">
                             <a class="text-link" href="https://github.com/settings/apps/new" target="_blank" rel="noopener noreferrer">{{ __('ui.create_github_app') }}</a>
@@ -358,7 +361,10 @@
                         </details>
                         <details class="run-help" wire:ignore.self
                             x-on:keydown.escape.stop="if ($el.open) { $el.open = false; $el.querySelector(':scope > summary')?.focus() }">
-                            <summary>{{ __('qa-workflow.run_help') }}</summary>
+                            <summary>
+                                <span>{{ __('qa-workflow.run_help') }}</span>
+                                <x-icon name="expand-more" class="dropdown-indicator" />
+                            </summary>
                             <div class="disclosure-body">
                                 <p>{{ __('qa-workflow.checks_only_help') }} {{ __('qa-workflow.check_and_fix_help') }}</p>
                                 <p>{{ __('qa-workflow.review_depth_help.'.$reviewDepth) }}</p>
@@ -497,7 +503,10 @@
 
                                 @if ($run->advanced && filled($safeGuidance = \App\Services\GuidedRunInput::guidance($run->guidance)))
                                     <details class="result-details">
-                                        <summary>{{ __('ui.run_guidance') }}</summary>
+                                        <summary>
+                                            <span>{{ __('ui.run_guidance') }}</span>
+                                            <x-icon name="expand-more" class="dropdown-indicator" />
+                                        </summary>
                                         <p class="review-guidance">{{ $safeGuidance }}</p>
                                     </details>
                                 @endif

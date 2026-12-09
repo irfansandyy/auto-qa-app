@@ -29,7 +29,10 @@
 
 @if (is_array($runRuleGuide = $run->report['rule_guide'] ?? null) && $runRuleGuide !== [])
     <details class="result-details run-rule-reference">
-        <summary>{{ __('dashboard-panels.runs.rule_reference') }}</summary>
+        <summary>
+            <span>{{ __('dashboard-panels.runs.rule_reference') }}</span>
+            <x-icon name="expand-more" class="dropdown-indicator" />
+        </summary>
         <p class="field-hint">{{ __('dashboard-panels.runs.rule_reference_help') }}</p>
         <ul>
             @foreach ($runRuleGuide as $rule)
