@@ -103,6 +103,7 @@ class GuidedBrowserReviewTest extends TestCase
         $model->shouldReceive('forUser')->once()->andReturnSelf();
         $model->shouldReceive('toolTurn')->once()->ordered()->andReturn(['assistant' => 'signed-turn', 'calls' => [['name' => 'inspect_page', 'arguments' => []]]]);
         $model->shouldReceive('toolTurn')->once()->ordered()->andThrow(new \RuntimeException('Google refused the native tool request.', 400));
+        $model->shouldReceive('switchToolFallback')->once()->andReturnFalse();
 
         $result = app(GuidedBrowserReview::class)->review($run, fn () => null, fn () => null);
 

@@ -13,7 +13,9 @@ class Project extends Model
 {
     use HasFactory;
 
-    protected $guarded = ['id', 'slug', 'run_sequence', 'run_preferences_version'];
+    protected $guarded = ['id', 'slug', 'run_sequence', 'run_preferences_version', 'website_test_account'];
+
+    protected $hidden = ['website_test_account'];
 
     protected static function booted(): void
     {
@@ -36,7 +38,8 @@ class Project extends Model
 
     protected function casts(): array
     {
-        return ['connection' => 'array', 'qa_sectors' => 'array', 'run_preferences' => 'array', 'run_preferences_version' => 'integer'];
+        return ['connection' => 'array', 'qa_sectors' => 'array', 'run_preferences' => 'array',
+            'run_preferences_version' => 'integer', 'website_test_account' => 'encrypted:array'];
     }
 
     /** @return list<string> */

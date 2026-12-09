@@ -1,7 +1,6 @@
 <div class="page-heading">
     <div>
         <h1>{{ __('dashboard-panels.nav.projects') }}</h1>
-        <p>{{ __('dashboard-panels.project.description') }}</p>
     </div>
     @unless ($showingProjectForm)
         <button class="button button-primary" type="button" wire:click="newProject">

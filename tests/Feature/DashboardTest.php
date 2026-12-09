@@ -123,7 +123,15 @@ class DashboardTest extends TestCase
     {
         $owner = User::factory()->create();
         $project = Project::factory()->for($owner)->publishing()->create();
-        $repair = QaRun::factory()->for($project)->create(['status' => 'ready_to_publish', 'run_mode' => QaRun::CHECK_AND_FIX]);
+        $files = ['public/fixture.css' => '.fixture { max-width: 100%; }'];
+        $repair = QaRun::factory()->for($project)->create(['status' => 'ready_to_publish', 'run_mode' => QaRun::CHECK_AND_FIX,
+            'base_sha' => $project->deployed_sha, 'patch_files' => $files,
+            'report' => ['patch_repository' => $project->repository_url, 'base_branch' => 'main'],
+            'verification' => ['passed' => true, 'source_sha' => $project->deployed_sha, 'patch_sha256' => hash('sha256', json_encode($files)),
+                'baseline_suite' => true, 'baseline_regression_assertion' => true, 'patched_regression' => true, 'patched_suite' => true,
+                'original_replay' => true, 'control_replay' => true],
+        ]);
+        config(['repository-access.grants' => [$owner->id => ['example/laravel-demo']], 'repository-access.write_grants' => [$owner->id => ['example/laravel-demo']]]);
         $private = QaRun::factory()->create(['status' => 'ready_to_publish', 'run_mode' => QaRun::CHECK_AND_FIX]);
         Queue::fake([ExecuteQaRun::class]);
 
@@ -152,7 +160,7 @@ class DashboardTest extends TestCase
             ->call('saveProject')->assertHasNoErrors()
             ->assertSet('panel', 'projects')
             ->call('setPanel', 'workspace')
-            ->assertSee('Test and report')
+            ->assertSee('Start checks')
             ->assertDontSee('The deployed commit is not recorded.')
             ->call('startRun')->assertHasNoErrors();
 

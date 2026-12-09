@@ -91,6 +91,8 @@ services:
       BROWSER_WORKER_TOKEN: ${BROWSER_WORKER_TOKEN:?Set BROWSER_WORKER_TOKEN in the Compose environment}
       BROWSER_CHROMIUM_SANDBOX: "true"
       AUTOQA_LOCAL_TARGETS: ${AUTOQA_LOCAL_TARGETS:-}
+      GEMINI_BASE_URL: ${GEMINI_BASE_URL:-}
+      GEMINI_PROXY_URL: ${GEMINI_PROXY_URL:-}
     volumes:
       - browser_evidence:/var/www/html/storage/app/private/evidence
     healthcheck:

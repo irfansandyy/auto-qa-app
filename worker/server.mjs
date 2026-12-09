@@ -53,7 +53,9 @@ export function createServer({ token, manager }) {
       if (request.method === 'POST' && path === '/internal/gemini-turn') {
         stage = 'gemini_turn';
         const { geminiTurn } = await import('./gemini.mjs');
-        return send(200, await geminiTurn(await readJson(request, 8 * 1024 * 1024)));
+        const turn = await geminiTurn(await readJson(request, 8 * 1024 * 1024));
+        log(turn.error?.issue ?? 'completed', turn.error?.status ?? 200);
+        return send(200, turn);
       }
       if (request.method === 'GET' && path === '/health') return send(200, await manager.health());
       if (request.method === 'POST' && path === '/sessions') {

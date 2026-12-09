@@ -8,6 +8,7 @@ use App\Models\RepairCandidate;
 use App\Services\GitHub\GitHubAppClient;
 use App\Services\GitHub\RepositoryUrl;
 use App\Services\GitHub\RepositoryWorkspaceCache;
+use App\Services\RepairPublication;
 use App\Services\RepositoryAccess;
 use App\Services\RepositoryAudit;
 use App\Services\RepositoryDiff;
@@ -179,7 +180,7 @@ class RepositoryWorkspace extends Component
         return view('livewire.repository-workspace-loading', ['section' => in_array($section, self::SECTIONS, true) ? $section : 'files']);
     }
 
-    public function mount(string $section, ?int $projectId = null, ?int $runId = null, ?int $pullNumber = null, ?int $candidateId = null): void
+    public function mount(string $section, ?int $projectId = null, ?int $runId = null, ?int $pullNumber = null, ?int $candidateId = null, ?string $changePath = null): void
     {
         abort_unless(in_array($section, self::SECTIONS, true), 404);
         $this->operatorId = auth()->id();
@@ -193,6 +194,10 @@ class RepositoryWorkspace extends Component
         if ($this->mountedRepositoryUrl) {
             $this->loadWorkspace();
 
+            if ($section === 'changes' && $this->repositoryChanges !== []) {
+                $paths = array_column($this->repositoryChanges, 'path');
+                $this->openRepositoryChange(in_array($changePath, $paths, true) ? $changePath : $paths[0], app(RepositoryDiff::class));
+            }
             if ($this->repositoryError === null && $section === 'pull-requests' && $pullNumber !== null) {
                 $this->openRepositoryPullRequest($pullNumber);
             }
@@ -547,6 +552,18 @@ class RepositoryWorkspace extends Component
         });
     }
 
+    public function publishReviewedRepair(bool $autoMerge): void
+    {
+        abort_unless($this->section === 'changes' && $this->repositoryChangeRunId !== null, 404);
+        $this->operation(function (string $url) use ($autoMerge): void {
+            $run = $this->project()->runs()->findOrFail($this->repositoryChangeRunId);
+            abort_unless($this->repositoryCandidateId === null || $this->repositoryCandidateId === ($run->report['candidate_id'] ?? null), 403);
+            app(RepairPublication::class)->queue(auth()->user(), $this->project()->id, $run->id, $autoMerge);
+            $this->loadRun($url, $run->id);
+            $this->repositoryNotice = __('qa-workflow.publication_queued');
+        }, write: true);
+    }
+
     public function refreshRunChanges(): void
     {
         if ($this->section !== 'changes' || ! $this->repositoryFollowsLatestRun || $this->repositoryChangePath !== null) {
@@ -570,6 +587,9 @@ class RepositoryWorkspace extends Component
             $index = array_search($path, array_column($this->repositoryChanges, 'path'), true);
             abort_if($index === false, 404);
             $this->repositoryChangePath = $path;
+            if ($this->repositoryChanges[$index]['patch'] !== null || ($this->repositoryChanges[$index]['content'] ?? null) !== null) {
+                return;
+            }
             if ($this->repositoryChangePullNumber && $this->repositoryChanges[$index]['status'] !== 'proposed') {
                 return;
             }
@@ -724,7 +744,7 @@ class RepositoryWorkspace extends Component
             }
         }
 
-        if ($this->repositoryChangePullNumber !== null && $candidate === null) {
+        if ($this->repositoryChangePullNumber !== null && $candidate === null && $files === []) {
             $result = $this->workspaceCache->pullFiles($this->project(), $url, $this->repositoryChangePullNumber);
             $this->repositoryChanges = $result['files'];
             $this->repositoryChangesTruncated = $result['truncated'];
@@ -808,23 +828,27 @@ class RepositoryWorkspace extends Component
         $hasWriteGrant = $grants['write'];
         $canWriteContents = $hasWriteGrant && ($this->repositoryPermissions['can_write_contents'] ?? false);
         $canWritePullRequests = $hasWriteGrant && ($this->repositoryPermissions['can_write_pull_requests'] ?? false);
-        $showChanges = $this->section === 'changes' && $hasReadGrant;
+        $showChanges = $this->section === 'changes' && $project !== null;
         $runs = $showChanges
-            ? $project->runs()->where(fn ($query) => $query->whereNotNull('patch_files')->orWhereNotNull('pr_url')
-                ->when($this->repositoryChangeRunId, fn ($query, int $id) => $query->orWhere('id', $id)))
-                ->limit(30)->get(['id', 'number', 'status', 'created_at', 'pr_url'])
+            ? $project->runs()->limit(30)->get(['id', 'number', 'status', 'created_at'])
             : collect();
         $selectedRepair = $showChanges && $this->repositoryChangeRunId
-            ? $project->runs()->find($this->repositoryChangeRunId, ['id', 'number', 'status', 'created_at', 'report', 'verification', 'base_sha'])
+            ? $project->runs()->find($this->repositoryChangeRunId, ['id', 'number', 'status', 'run_mode', 'created_at', 'report', 'verification', 'base_sha', 'patch_files', 'pr_url'])
             : null;
         if ($selectedRepair && ! $runs->contains('id', $selectedRepair->id)) {
             $runs->push($selectedRepair);
         }
-        $candidates = $selectedRepair?->repairCandidates()->latest('id')->get(['id', 'digest', 'created_at', 'verification']) ?? collect();
+        $candidates = $hasReadGrant ? ($selectedRepair?->repairCandidates()->latest('id')->get(['id', 'digest', 'created_at', 'verification']) ?? collect()) : collect();
         $selectedCandidate = $candidates->firstWhere('id', $this->repositoryCandidateId);
         if ($selectedCandidate) {
             $selectedRepair->verification = $selectedCandidate->verification;
         }
+        $runFindings = $showChanges && $selectedRepair
+            ? $selectedRepair->findings()->orderBy('id')->get(['id', 'title', 'severity', 'expected', 'actual', 'evidence'])
+            : collect();
+        $isLatestCandidate = $selectedCandidate === null || $selectedCandidate->id === ($selectedRepair?->report['candidate_id'] ?? null);
+        $canPublishChangeRun = $showChanges && $selectedRepair !== null && $isLatestCandidate
+            && app(RepairPublication::class)->canPublish(auth()->user(), $project, $selectedRepair);
 
         return view('livewire.repository-workspace', [
             'project' => $project,
@@ -832,6 +856,8 @@ class RepositoryWorkspace extends Component
             'repositorySelectedRepair' => $selectedRepair,
             'repositoryCandidates' => $candidates,
             'repositorySelectedCandidate' => $selectedCandidate,
+            'repositoryRunFindings' => $runFindings,
+            'canPublishChangeRun' => $canPublishChangeRun,
             'repositoryPollActive' => $this->section === 'changes' && $hasReadGrant && $this->repositoryFollowsLatestRun && $this->repositoryChangePath === null
                 && $project->runs()->whereNotIn('status', Dashboard::TERMINAL_STATUSES)->exists(),
             'repositoryCanEdit' => $hasWriteGrant && $this->canEditFile(),

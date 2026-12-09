@@ -2,6 +2,8 @@
 
 namespace Tests\Unit;
 
+use App\Models\User;
+use App\Services\GuidedBrowserReview;
 use App\Services\ModelClient;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -21,6 +23,45 @@ class ModelClientTest extends TestCase
         config()->set('autoqa.model_key', 'private-model-test-key');
         config()->set('autoqa.model_reasoning_effort', null);
         Http::preventStrayRequests();
+    }
+
+    public function test_native_repair_keeps_the_browser_fallback_without_sending_google_history_to_it(): void
+    {
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen'],
+            'autoqa.gemini_api_keys' => ['synthetic-google-key'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_model' => 'fixture-native-model',
+            'autoqa.senopati_api_key' => 'synthetic-fallback-key',
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        $fallback = 'https://senopati.lab-alpro.com/llm-gateway/v1/chat/completions';
+        Http::fake([
+            $gateway => Http::response(['error' => ['status' => 400, 'issue' => 'region_unavailable']]),
+            $fallback => function (Request $request) {
+                $name = $request['messages'][1]['content'] === 'browser-evidence' ? 'inspect_page' : 'search_source';
+
+                return Http::response(['choices' => [['message' => ['role' => 'assistant', 'tool_calls' => [[
+                    'id' => 'fixture-call', 'type' => 'function', 'function' => ['name' => $name, 'arguments' => '{}'],
+                ]]]]]]);
+            },
+        ]);
+        $user = new User(['model_provider' => 'server_gemini']);
+        $model = (new ModelClient)->forUser($user);
+        $active = static fn () => null;
+        $deadline = microtime(true) + 6;
+
+        $browser = $model->toolTurn('Inspect', 'browser-evidence', [], GuidedBrowserReview::tools(), $deadline, $active);
+        $repair = $model->toolTurn('Repair', 'repair-evidence', [], [], $deadline, $active);
+
+        $this->assertSame('inspect_page', $browser['calls'][0]['name']);
+        $this->assertSame('search_source', $repair['calls'][0]['name']);
+        $requests = Http::recorded()->pluck(0)->all();
+        $this->assertSame([$gateway, $fallback, $fallback], array_map(fn (Request $request) => $request->url(), $requests));
+        $this->assertSame('fixture-native-model', $requests[2]['model']);
+        $this->assertSame([['role' => 'system', 'content' => 'Repair'], ['role' => 'user', 'content' => 'repair-evidence']], $requests[2]['messages']);
     }
 
     #[DataProvider('structuredResponses')]

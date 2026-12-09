@@ -89,6 +89,7 @@ class BrowserWorker
         try {
             $response = Http::acceptJson()
                 ->asJson()
+                ->withOptions(['proxy' => ''])
                 ->withToken($token)
                 ->withHeaders(array_filter([
                     'X-Trace-Diagnostic' => Context::get('diagnostic_id'),

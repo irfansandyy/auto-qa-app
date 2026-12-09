@@ -13,6 +13,7 @@ use App\Services\GuidedRunInput;
 use App\Services\ModelClient;
 use App\Services\QaRuleCatalog;
 use App\Services\QaSectors;
+use App\Services\RepairPublication;
 use App\Services\RepositoryAccess;
 use App\Services\RuleExecution;
 use App\Services\RunDiagnostics;
@@ -22,7 +23,6 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -136,7 +136,7 @@ class Dashboard extends Component
 
     public ?array $connection = null;
 
-    public function mount(?string $projectSlug = null, ?string $section = null, ?int $runId = null): void
+    public function mount(?string $projectSlug = null, ?string $section = null, ?string $runId = null): void
     {
         $this->operatorId = auth()->id();
         $this->runRequestId = (string) Str::uuid();
@@ -151,10 +151,13 @@ class Dashboard extends Component
         }
         $panel = $section === 'runs' ? 'workspace' : ($section ?? request()->query('panel'));
         if (is_string($panel) && in_array($panel, self::PANELS, true)) {
-            $id = $runId ?? (request()->integer('run') ?: null);
             abort_if($runId !== null && ! in_array($panel, ['workspace', 'changes'], true), 404);
+            $id = $runId !== null
+                ? $first->runs()->where('number', substr($runId, 4))->firstOrFail()->id
+                : (request()->integer('run') ?: null);
             if ($id !== null && in_array($panel, ['workspace', 'changes'], true)) {
                 $this->selectRun($id);
+                RunDiagnostics::event($first->runs()->findOrFail($id), 'workspace', $panel === 'changes' ? 'changes_opened' : 'run_opened');
             }
             $this->historicalRun = $id !== null && $panel === 'workspace';
             $this->historyPage = max(1, min(5000, request()->integer('history', 1)));
@@ -410,7 +413,8 @@ class Dashboard extends Component
     {
         $project = $this->selectedProject();
         $this->runGuidance = GuidedRunInput::redact(GuidedRunInput::guidance($this->runGuidance),
-            array_values(array_filter(array_slice($credentialValues, 0, 8), fn ($value): bool => is_string($value) && $value !== '' && strlen($value) <= 2048)));
+            [...GuidedRunInput::secrets($project->website_test_account ?? []),
+                ...array_values(array_filter(array_slice($credentialValues, 0, 8), fn ($value): bool => is_string($value) && $value !== '' && strlen($value) <= 2048))]);
         $this->validate([
             'runMode' => ['required', Rule::in([QaRun::CHECKS_ONLY, QaRun::CHECK_AND_FIX])],
             'publicationMode' => ['required', Rule::in(QaRun::PUBLICATION_MODES)],
@@ -528,7 +532,34 @@ class Dashboard extends Component
         ], now()->addDays(30));
     }
 
-    public function startRun(QaRuleCatalog $catalog, #[SensitiveParameter] string $testEmail = '', #[SensitiveParameter] string $testPassword = '', #[SensitiveParameter] array $testFields = []): void
+    public function saveWebsiteTestAccount(#[SensitiveParameter] string $email, #[SensitiveParameter] string $password, #[SensitiveParameter] array $fields, bool $editSaved = false, bool $removePassword = false): bool
+    {
+        DB::transaction(function () use ($email, $password, $fields, $editSaved, $removePassword): void {
+            $project = $this->projects()->lockForUpdate()->findOrFail($this->selectedProjectId);
+            $saved = $editSaved ? ($project->website_test_account ?? []) : [];
+            $account = GuidedRunInput::testAccount($email, $password, $fields, $saved, $removePassword);
+            if ($account === null) {
+                throw ValidationException::withMessages(['testEmail' => __('qa-workflow.test_account_empty')]);
+            }
+            $this->runGuidance = GuidedRunInput::guidance($this->runGuidance, $account);
+            $project->forceFill(['website_test_account' => $account])->save();
+        });
+        $this->resetValidation(['testEmail', 'testPassword', 'testFields', 'testFields.*', 'allowTestWrites']);
+        $this->dispatch('website-test-account-saved');
+
+        return true;
+    }
+
+    public function removeWebsiteTestAccount(): bool
+    {
+        $this->selectedProject()->forceFill(['website_test_account' => null])->save();
+        $this->allowTestWrites = false;
+        $this->resetValidation(['testEmail', 'testPassword', 'testFields', 'testFields.*', 'allowTestWrites']);
+
+        return true;
+    }
+
+    public function startRun(QaRuleCatalog $catalog, #[SensitiveParameter] string $testEmail = '', #[SensitiveParameter] string $testPassword = '', #[SensitiveParameter] array $testFields = [], bool $useSavedAccount = false): void
     {
         $project = $this->selectedProject();
         if ($duplicate = $project->runs()->where('request_id', $this->runRequestId)->first()) {
@@ -550,24 +581,17 @@ class Dashboard extends Component
             'runSectors' => __('qa-sectors.title'),
             'runSectors.*' => __('qa-sectors.title'),
         ]);
-        $testEmail = trim($testEmail);
-        $testFields = array_map(fn ($field) => is_array($field) && is_string($field['label'] ?? null) ? [...$field, 'label' => trim($field['label'])] : $field, $testFields);
-        Validator::make(
-            ['testEmail' => $testEmail, 'testPassword' => $testPassword, 'testFields' => $testFields],
-            ['testEmail' => ['nullable', Rule::requiredIf($testFields === [] && $testPassword !== ''), 'email:rfc', 'max:254'],
-                'testPassword' => ['nullable', Rule::requiredIf($testFields === [] && $testEmail !== ''), 'max:512'],
-                'testFields' => ['array', 'list', 'max:'.GuidedRunInput::MAX_EXTRA_FIELDS], 'testFields.*' => ['array:label,value'],
-                'testFields.*.label' => ['required', 'string', 'max:160', 'distinct:ignore_case'], 'testFields.*.value' => ['required', 'string', 'max:512']],
-            [],
-            ['testEmail' => __('qa-workflow.test_email'), 'testPassword' => __('qa-workflow.test_password'), 'testFields' => __('qa-workflow.test_fields'),
-                'testFields.*.label' => __('qa-workflow.test_field_label'), 'testFields.*.value' => __('qa-workflow.test_field_value')],
-        )->validate();
-        $credentials = array_filter(['email' => $testEmail, 'password' => $testPassword], fn (string $value): bool => $value !== '');
-        if ($testFields !== []) {
-            $credentials['fields'] = $testFields;
+        $credentials = $useSavedAccount
+            ? $project->website_test_account
+            : GuidedRunInput::testAccount($testEmail, $testPassword, $testFields);
+        if ($useSavedAccount && $credentials === null) {
+            throw ValidationException::withMessages(['testEmail' => __('qa-workflow.test_account_changed')]);
         }
-        $credentials = $credentials === [] ? null : $credentials;
-        $guidance = $this->runGuidance = GuidedRunInput::guidance($validated['runGuidance'] ?? null, $credentials);
+        if (isset($credentials['fields'])) {
+            $credentials['fields'] = array_map(fn (array $field): array => ['label' => $field['label'], 'value' => $field['value']], $credentials['fields']);
+        }
+        $guidance = $this->runGuidance = GuidedRunInput::redact(GuidedRunInput::guidance($validated['runGuidance'] ?? null, $credentials),
+            GuidedRunInput::secrets($project->website_test_account ?? []));
         $allowWrites = $validated['allowTestWrites'];
         if ($allowWrites && $credentials === null) {
             throw ValidationException::withMessages(['allowTestWrites' => __('qa-workflow.test_writes_need_account')]);
@@ -598,9 +622,12 @@ class Dashboard extends Component
         $pinned = array_filter(array_map($catalog->find(...), $this->focusRuleIds),
             fn (?array $rule): bool => $rule !== null && in_array($rule['sector'], $sectors, true));
         $guide = array_values(array_column([...$catalog->recommend($sectors, $guidance, $depth === 'extended' ? 24 : 8), ...$pinned], null, 'id'));
-        $run = DB::transaction(function () use ($project, $guidance, $sectors, $guide, $mode, $publicationMode, $credentials, $allowWrites, $depth): ?QaRun {
+        $run = DB::transaction(function () use ($project, $guidance, $sectors, $guide, $mode, $publicationMode, $credentials, $allowWrites, $depth, $useSavedAccount): ?QaRun {
             $requestedProject = $project;
             $project = $this->projects()->whereKey($requestedProject->id)->lockForUpdate()->firstOrFail();
+            if ($useSavedAccount && $project->getRawOriginal('website_test_account') !== $requestedProject->getRawOriginal('website_test_account')) {
+                throw ValidationException::withMessages(['testEmail' => __('qa-workflow.test_account_changed')]);
+            }
             if ($mode === QaRun::CHECK_AND_FIX && ($project->repository_url !== $requestedProject->repository_url || $project->repair_policy !== $requestedProject->repair_policy)) {
                 throw ValidationException::withMessages(['run' => __('qa-workflow.setup_changed_elsewhere')]);
             }
@@ -660,7 +687,7 @@ class Dashboard extends Component
             $this->reset(['findingSector', 'findingSeverity']);
         }
         $this->panel = 'workspace';
-        $this->dispatch('qa-run-queued', url: $this->historicalRun ? null : route('projects.workspace', [$project, 'runs', $run->id]));
+        $this->dispatch('qa-run-queued', url: $this->historicalRun ? null : route('projects.workspace', [$project, 'runs', $run->publicReference()]));
         $this->notice = __('messages.run_queued');
         $this->resetValidation('run');
     }
@@ -680,17 +707,7 @@ class Dashboard extends Component
 
     public function reviewedRepair(int $id, bool $autoMerge): void
     {
-        DB::transaction(function () use ($id, $autoMerge): void {
-            $project = $this->projects()->whereKey($this->selectedProjectId)->lockForUpdate()->firstOrFail();
-            $run = $project->runs()->whereKey($id)->lockForUpdate()->firstOrFail();
-            if ($run->status !== 'ready_to_publish' || $run->run_mode !== QaRun::CHECK_AND_FIX
-                || $project->repair_policy !== 'verified_pr' || ! $this->canFixProject($project) || $project->runs()->whereKeyNot($run->id)->whereNotIn('status', self::TERMINAL_STATUSES)->exists()) {
-                throw ValidationException::withMessages(['publication' => __('qa-workflow.review_publish_unavailable')]);
-            }
-
-            $run->update(['status' => 'publication_queued', 'publication_mode' => $autoMerge ? 'auto_merge' : 'draft', 'finished_at' => null]);
-        });
-        ExecuteQaRun::dispatch($id);
+        app(RepairPublication::class)->queue(auth()->user(), $this->selectedProjectId, $id, $autoMerge);
         $this->notice = __('qa-workflow.publication_queued');
     }
 
@@ -825,7 +842,12 @@ class Dashboard extends Component
 
     private function canFixProject(Project $project): bool
     {
-        return filled($project->repository_url) && in_array($project->repair_policy, ['suggest_only', 'verified_pr'], true);
+        return app(RepairPublication::class)->canFixProject($project);
+    }
+
+    private function canPublishRun(Project $project, QaRun $run, bool $refresh = false): bool
+    {
+        return app(RepairPublication::class)->canPublish(auth()->user(), $project, $run, $refresh);
     }
 
     private function runConfigurationIssue(Project $project, array $sectors, string $mode): ?string
@@ -917,6 +939,7 @@ class Dashboard extends Component
             'pollRuns' => $pollRuns,
             'run' => $run,
             'runPullNumber' => $this->runPullNumber($run, $project),
+            'canPublishRun' => $project && $run && $this->canPublishRun($project, $run),
             'repositorySections' => RepositoryWorkspace::SECTIONS,
             'githubReady' => $this->panel === 'settings' && GitHubAppClient::hasSigningKey(),
             'githubOAuthReady' => $githubCallbackUrl !== null && GitHubAccount::hasOAuthCredentials(),
@@ -929,6 +952,7 @@ class Dashboard extends Component
                 && $project->repair_policy === 'verified_pr'
                 && ! app(RepositoryAccess::class)->workspaceGrants(auth()->user(), $project->repository_url)['write'],
             'runConfigurationIssue' => $runConfigurationIssue,
+            'websiteTestAccount' => $showRuns ? GuidedRunInput::accountForForm($project?->website_test_account) : null,
             'availableQaSectors' => QaSectors::ALL,
             'runFocusGroups' => ['checks' => QaSectors::ALL, 'reference' => array_values(array_diff(QaRuleCatalog::SECTORS, QaSectors::ALL))],
             'terminalStatuses' => self::TERMINAL_STATUSES,

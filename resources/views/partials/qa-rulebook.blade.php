@@ -1,7 +1,6 @@
 <div class="page-heading">
     <div>
         <h1>{{ __('dashboard-panels.nav.rules') }}</h1>
-        <p>{{ __('dashboard-panels.rules.description') }}</p>
     </div>
 </div>
 

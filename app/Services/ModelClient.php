@@ -34,6 +34,8 @@ class ModelClient
 
     private bool $useSenopatiTools = false;
 
+    private ?string $toolFailure = null;
+
     private float $lastToolRequest = 0;
 
     public function forUser(User $user): self
@@ -46,6 +48,7 @@ class ModelClient
         $client->geminiPool = null;
         $client->toolGemini = null;
         $client->useSenopatiTools = false;
+        $client->toolFailure = null;
         $client->lastToolRequest = 0;
         if (! in_array($client->provider, self::SERVER_PROVIDERS, true)) {
             $client->name = $user->model_name;
@@ -168,6 +171,7 @@ class ModelClient
         if (Context::hasHidden('qa_run_id')) {
             Context::addHidden('qa_model_stage', Context::getHidden('qa_tool_stage', 'browser_tool_turn'));
         }
+        $this->toolFailure = null;
         if (! in_array($this->provider, ['gemini', 'server_gemini'], true) || $this->useSenopatiTools) {
             return $this->compatibleToolTurn($system, $initial, $history, $tools, $deadline, $assertActive);
         }
@@ -176,16 +180,15 @@ class ModelClient
         $models = $this->provider === 'gemini' ? [preg_replace('~^models/~', '', $this->name)] : $pool->models();
         $keys = $this->provider === 'gemini' ? [$this->apiKey] : $pool->keys();
         $lastFailure = new RuntimeException('No Google model is configured for native tool calls.');
-        $regionUnavailable = false;
-
         foreach ($models as $model) {
             foreach ($keys as $slot => $key) {
                 if ($this->toolGemini !== null && $this->toolGemini !== [$model, $slot]) {
                     continue;
                 }
                 $retries = ($this->toolGemini !== null || $this->provider === 'gemini' || count($keys) * count($models) === 1) ? 2 : 0;
+                $delay = 0;
                 for ($attempt = 0; $attempt <= $retries; $attempt++) {
-                    $this->waitForToolRequest($deadline, $assertActive, $attempt > 0 ? (2 ** $attempt) * 1000 : 0, google: true);
+                    $this->waitForToolRequest($deadline, $assertActive, $delay, google: true);
                     $started = hrtime(true);
                     try {
                         $timeout = $this->toolTimeout($deadline);
@@ -216,39 +219,60 @@ class ModelClient
 
                         return ['assistant' => $assistant, 'calls' => $calls];
                     }
+                    $this->toolFailure = $issue ?? 'model_returned_no_calls';
                     $lastFailure = new RuntimeException(match ($issue) {
+                        'invalid_gateway_request', 'invalid_gateway_history' => 'TRACE rejected the native tool request locally.',
+                        'upstream_tool_schema' => 'Google rejected the native tool schema or conversation.',
                         'region_unavailable' => 'Google does not serve the server region.',
                         'billing_required' => 'Google reported a billing prerequisite for this project.',
-                        'failed_precondition' => 'Google refused this request with FAILED_PRECONDITION. See the private browser-worker log for the provider response.',
-                        'rate_limit' => 'Google rate limited the browser review.',
-                        'timeout' => 'The Google model timed out during browser review.',
-                        default => 'Google did not return a usable native tool call. See the private browser-worker log.',
-                    }, $status ?? 0);
-                    if ($issue === 'region_unavailable') {
-                        $regionUnavailable = true;
-
+                        'model_unavailable' => 'Google could not find the configured model for this project.',
+                        'failed_precondition' => 'Google reported a project prerequisite.',
+                        'rate_limit' => 'Google rate limited this model request.',
+                        'timeout' => 'The Google model timed out.',
+                        default => 'Google did not return a usable native tool call.',
+                    }, $status ?? ($error === null ? 460 : 0));
+                    if (in_array($issue, ['region_unavailable', 'billing_required'], true)) {
                         break 3;
                     }
-                    if ($status !== 429) {
+                    $delay = max((2 ** ($attempt + 1)) * 1000, (int) ($error['retry_after'] ?? 0) * 1000);
+                    if ((! in_array($status, [429, 502, 503, 504], true) && $issue !== 'timeout')
+                        || microtime(true) + $delay / 1000 >= $deadline) {
                         break;
                     }
                 }
                 if ($this->toolGemini !== null || $this->provider === 'gemini') {
-                    throw $lastFailure;
+                    break 2;
                 }
-                if (! in_array($status, [401, 403, 404, 429], true) && ! in_array($issue, ['failed_precondition', 'billing_required'], true)) {
+                if (! in_array($status, [401, 403, 404, 429, 502, 503, 504], true) && ! in_array($issue, ['timeout', 'failed_precondition'], true)) {
                     throw $lastFailure;
                 }
             }
         }
         if ($history === [] && $this->provider === 'server_gemini' && $this->senopatiReady()
-            && ($regionUnavailable || $this->toolGemini === null)) {
+            && ($this->toolGemini === null || $this->switchToolFallback())) {
             $this->useSenopatiTools = true;
 
             return $this->compatibleToolTurn($system, $initial, $history, $tools, $deadline, $assertActive);
         }
 
         throw $lastFailure;
+    }
+
+    public function toolFailure(): ?string
+    {
+        return $this->toolFailure;
+    }
+
+    /** Start a fresh conversation after discarding provider-specific history. */
+    public function switchToolFallback(): bool
+    {
+        if ($this->provider !== 'server_gemini' || $this->useSenopatiTools || ! $this->senopatiReady()
+            || ! in_array($this->toolFailure, ['region_unavailable', 'billing_required', 'model_unavailable', 'rate_limit', 'timeout', 'provider_error', 'failed_precondition'], true)) {
+            return false;
+        }
+        $this->useSenopatiTools = true;
+
+        return true;
     }
 
     /** @return array{assistant: array, calls: array} */
@@ -298,8 +322,9 @@ class ModelClient
         $payload += $anthropic
             ? ['system' => $system, 'max_tokens' => 4096, 'tool_choice' => ['type' => 'any']]
             : ['tool_choice' => $this->provider === 'openai' ? 'required' : 'auto'];
+        $delay = 0;
         for ($attempt = 0; $attempt <= 2; $attempt++) {
-            $this->waitForToolRequest($deadline, $assertActive, $attempt > 0 ? (2 ** $attempt) * 1000 : 0);
+            $this->waitForToolRequest($deadline, $assertActive, $delay);
             $timeout = $this->toolTimeout($deadline);
             $started = hrtime(true);
             $provider = $this->useSenopatiTools ? 'senopati' : $this->provider;
@@ -312,10 +337,19 @@ class ModelClient
                 throw new RuntimeException('The model did not respond during browser review.');
             }
             $status = $response->status();
+            $this->toolFailure = match ($status) {
+                400, 422 => 'upstream_tool_schema',
+                404 => 'model_unavailable',
+                429 => 'rate_limit',
+                default => $response->successful() ? null : 'provider_error',
+            };
             $this->recordDecision($response->successful() ? 'completed' : 'http_error', $provider, $model, null, $started, $status,
                 $response->json($anthropic ? 'stop_reason' : 'choices.0.finish_reason'), $response->header('x-request-id'),
                 $status === 429 ? 'rate_limit' : null);
-            if (! in_array($status, [429, 502, 503, 504], true) || $attempt === 2) {
+            $retryAfter = $response->header('Retry-After');
+            $seconds = ctype_digit($retryAfter) ? (int) $retryAfter : (strtotime($retryAfter) ?: 0) - time();
+            $delay = max((2 ** ($attempt + 1)) * 1000, min(86400, $seconds) * 1000);
+            if (! in_array($status, [429, 502, 503, 504], true) || microtime(true) + $delay / 1000 >= $deadline) {
                 break;
             }
         }
@@ -556,7 +590,7 @@ class ModelClient
             'local' => (string) config('autoqa.model_url'),
             'openai' => 'https://api.openai.com/v1',
             'anthropic' => 'https://api.anthropic.com/v1',
-            'gemini' => GeminiModelPool::BASE_URL,
+            'gemini' => GeminiModelPool::baseUrl(),
             'deepseek' => 'https://api.deepseek.com',
             'custom' => (string) $this->baseUrl,
             default => throw new RuntimeException(__('model-settings.configuration_needed')),
@@ -568,6 +602,8 @@ class ModelClient
         $request = $this->baseRequest($timeout);
         if ($this->provider === 'custom') {
             $request = $request->withOptions(app(ModelEndpointPolicy::class)->requestOptions($this->url()));
+        } elseif ($this->provider === 'gemini' && ($proxy = GeminiModelPool::proxyUrl()) !== null) {
+            $request = $request->withOptions(['proxy' => $proxy]);
         }
 
         return match ($this->provider) {

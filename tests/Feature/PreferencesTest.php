@@ -244,6 +244,41 @@ class PreferencesTest extends TestCase
         $response->assertOk()->assertSee('Pengaturan')->assertSee('Settings')->assertSee('Sign in to your workspace');
     }
 
+    public function test_accent_color_hint_defaults_to_teal_persists_valid_choices_and_rejects_unsafe_values(): void
+    {
+        $operator = User::factory()->create();
+
+        $this->actingAs($operator)->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('data-accent="teal"', false);
+
+        $saved = $this->actingAs($operator)->post(route('settings.preferences'), [
+            'locale' => 'en',
+            'theme' => 'light',
+            'accent' => 'blue',
+        ]);
+        $saved->assertRedirect(route('dashboard', ['panel' => 'settings']))
+            ->assertCookie('autoqa_accent', 'blue');
+        $this->assertSame('blue', $operator->fresh()->accent);
+
+        $this->actingAs($operator->fresh())->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('data-accent="blue"', false);
+
+        $this->actingAs($operator)->from(route('dashboard', ['panel' => 'settings']))
+            ->post(route('settings.preferences'), ['locale' => 'en', 'theme' => 'dark', 'accent' => 'neon-pink'])
+            ->assertSessionHasErrors(['accent'])
+            ->assertCookieMissing('autoqa_accent');
+        $this->assertSame('blue', $operator->fresh()->accent);
+
+        auth()->logout();
+        $unsafe = '"><script>alert(1)</script>';
+        $this->withCookies(['autoqa_accent' => $unsafe])->get(route('login'))
+            ->assertOk()
+            ->assertSee('data-accent="teal"', false)
+            ->assertDontSee($unsafe, false);
+    }
+
     private function signedSnapshot(string $html): string
     {
         $this->assertSame(1, preg_match('/wire:snapshot="([^"]+)"/', $html, $matches));

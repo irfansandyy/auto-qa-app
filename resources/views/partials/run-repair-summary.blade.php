@@ -49,19 +49,21 @@
                     <li><code>{{ $path }}</code></li>
                 @endforeach
             </ul>
-            <a class="button button-secondary run-changes-link" href="{{ route('projects.workspace', [$project, 'changes', $run->id, 'candidate' => $run->report['candidate_id'] ?? null]) }}">
+            <a class="button button-secondary run-changes-link" href="{{ route('projects.workspace', [$project, 'changes', $run->publicReference()]) }}">
                 <x-icon name="code" /> {{ __('run-results.review_changes') }}
             </a>
+        @elseif ($runFinished && $run->run_mode === 'check_and_fix')
+            <a class="text-link" href="{{ route('projects.workspace', [$project, 'changes', $run->publicReference()]) }}">{{ __('repository-workspace.changes') }}</a>
         @endif
 
         @if (is_string($publicationNotice))
             <p class="field-hint">{{ $publicationNotice }}</p>
         @endif
 
-        @if ($run->status === 'ready_to_publish')
+        @if ($canPublishRun)
             @error('publication') <p class="notice notice-error" role="alert">{{ $message }}</p> @enderror
             <div class="action-row repair-publish-actions">
-                <button type="button" class="button button-primary" wire:click="reviewedRepair({{ $run->id }}, false)" wire:confirm="{{ __('run-results.confirm_draft') }}" wire:loading.attr="disabled" wire:target="reviewedRepair">
+                <button type="button" class="button button-secondary" wire:click="reviewedRepair({{ $run->id }}, false)" wire:confirm="{{ __('run-results.confirm_draft') }}" wire:loading.attr="disabled" wire:target="reviewedRepair">
                     {{ __('run-results.create_draft') }}
                 </button>
                 <button type="button" class="button button-secondary" wire:click="reviewedRepair({{ $run->id }}, true)" wire:confirm="{{ __('run-results.confirm_auto_merge') }}" wire:loading.attr="disabled" wire:target="reviewedRepair">
@@ -106,7 +108,7 @@
             <strong>{{ __($pullIsOpen ? 'run-results.publication.'.$publicationState : 'ui.draft_pr_ready') }}</strong>
             <p>{{ __($publicationState === 'auto_merge_enabled' ? 'run-results.publication.auto_merge_hint' : 'ui.review_repair_hint') }}</p>
         </div>
-        <a class="button button-primary" href="{{ route('dashboard', ['project' => $project->id, 'panel' => 'pull-requests', 'pull' => $runPullNumber]) }}">
+        <a class="button button-secondary" href="{{ route('dashboard', ['project' => $project->id, 'panel' => 'pull-requests', 'pull' => $runPullNumber]) }}">
             <x-icon name="github" /> {{ __($pullIsOpen ? 'run-results.review_pr' : 'ui.review_draft_pr') }}
         </a>
     </div>

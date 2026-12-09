@@ -6,6 +6,25 @@ window.addEventListener('pageshow', (event) => {
 
 document.addEventListener('alpine:init', () => {
     Alpine.data('traceWorkspace', () => ({
+        stateObserver: null,
+
+        init() {
+            this.stateObserver = new MutationObserver((entries) => {
+                if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+                for (const { target, oldValue } of entries) {
+                    if (target.dataset.runState === oldValue) continue;
+                    target.animate([{ opacity: .55 }, { opacity: 1 }],
+                        { duration: 180, easing: 'cubic-bezier(.16, 1, .3, 1)' });
+                }
+            });
+            this.stateObserver.observe(this.$root, { subtree: true, attributes: true,
+                attributeFilter: ['data-run-state'], attributeOldValue: true });
+        },
+
+        destroy() {
+            this.stateObserver?.disconnect();
+        },
+
         useRunUrl(url) {
             if (url) history.replaceState(history.state, '', url);
         },
@@ -15,12 +34,24 @@ document.addEventListener('alpine:init', () => {
         fields: [],
         nextFieldId: 0,
         submitting: false,
+        accountMode: 'temporary',
+        accountEmail: '',
+        accountPassword: '',
+        hasSavedPassword: false,
+        replacePassword: false,
+        removePassword: false,
+        accountSaved: false,
+        savingAccount: false,
+        temporaryDraft: null,
         dirty: false,
         saved: false,
         saving: null,
         timer: null,
 
         init() {
+            this.$nextTick(() => {
+                if (this.savedAccount()) this.setAccountMode('saved');
+            });
             const key = `trace:workspace:${operator}:${project}`;
             try {
                 const previous = JSON.parse(localStorage.getItem(key) || 'null');
@@ -34,6 +65,9 @@ document.addEventListener('alpine:init', () => {
 
         edited(event) {
             if (!event.target.matches('[data-run-preference]')) return;
+            if (event.target === this.$refs.guidance) {
+                this.$wire.$set('runGuidance', this.scrubGuidance(event.target.value), false);
+            }
             this.dirty = true;
             this.saved = false;
             clearTimeout(this.timer);
@@ -45,8 +79,7 @@ document.addEventListener('alpine:init', () => {
             if (this.saving) await this.saving;
             if (!this.dirty) return;
             this.dirty = false;
-            const redact = [this.$refs.testEmail?.value, this.$refs.testPassword?.value, ...this.fields.map((field) => field.value)].filter(Boolean);
-            this.saving = this.$wire.saveRunSetup(redact);
+            this.saving = this.$wire.saveRunSetup();
             try {
                 await this.saving;
             } finally {
@@ -70,19 +103,96 @@ document.addEventListener('alpine:init', () => {
             clearTimeout(this.timer);
             try {
                 await this.save();
-                const submitted = this.fields.filter((field) => field.label.trim() || field.value)
-                    .map(({ label, value }) => ({ label, value }));
-                await this.$wire.startRun(this.$refs.testEmail.value, this.$refs.testPassword.value, submitted);
+                const temporary = this.accountMode === 'temporary';
+                await this.$wire.startRun(temporary ? this.accountEmail : '', temporary ? this.accountPassword : '',
+                    temporary ? this.submittedFields() : [], !temporary);
             } finally {
                 this.submitting = false;
             }
         },
 
         queued() {
-            this.fields = [];
-            this.$refs.testEmail.value = '';
-            this.$refs.testPassword.value = '';
+            if (this.accountMode === 'temporary') {
+                this.accountPassword = '';
+                for (const field of this.fields) {
+                    if (field.type === 'secret') field.value = '';
+                }
+            }
             this.dirty = false;
+        },
+
+        savedAccount() {
+            return JSON.parse(this.$refs.accountData?.dataset.account || 'null');
+        },
+
+        setAccountMode(mode) {
+            if (this.accountMode === 'temporary' && mode !== 'temporary') {
+                this.temporaryDraft = { email: this.accountEmail, password: this.accountPassword, fields: this.fields };
+            }
+            const account = mode === 'edit' ? this.savedAccount() : (mode === 'temporary' ? this.temporaryDraft : null);
+            this.accountMode = mode;
+            this.accountEmail = account?.email || '';
+            this.accountPassword = account?.password || '';
+            this.hasSavedPassword = mode === 'edit' && Boolean(account?.passwordSaved);
+            this.replacePassword = false;
+            this.removePassword = false;
+            this.fields = (account?.fields || []).map(field => ({
+                ...field, id: this.nextFieldId++, original: mode === 'edit' ? field.label : null,
+            }));
+            if (mode === 'edit') this.$nextTick(() => this.$refs.testEmail.focus());
+        },
+
+        addField() {
+            const id = this.nextFieldId++;
+            this.fields.push({ id, label: '', type: 'secret', value: '' });
+            this.$nextTick(() => document.getElementById('qa-test-field-label-' + id)?.focus());
+        },
+
+        forcedSecret(label) {
+            return /password|passphrase|passcode|token|api[ _-]?key|secret|kata[ _-]?sandi/i.test(label);
+        },
+
+        submittedFields() {
+            return this.fields.filter(field => field.label.trim() || field.value)
+                .map(({ label, value, type, original }) => ({ label, value, type, original }));
+        },
+
+        scrubGuidance(value) {
+            const credentials = [this.accountEmail, this.accountPassword, ...this.fields.map(field => field.value)].filter(Boolean);
+            for (const credential of credentials) {
+                const escaped = credential.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const pattern = credential.length < 4 ? `(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])` : escaped;
+                value = value.replace(new RegExp(pattern, 'giu'), '[redacted]');
+            }
+            return value;
+        },
+
+        async saveAccount() {
+            if (this.savingAccount) return;
+            this.savingAccount = true;
+            this.accountSaved = false;
+            try {
+                const saved = await this.$wire.saveWebsiteTestAccount(this.accountEmail, this.accountPassword,
+                    this.submittedFields(), this.accountMode === 'edit', this.removePassword);
+                if (saved) {
+                    this.setAccountMode('saved');
+                    this.temporaryDraft = null;
+                    this.accountSaved = true;
+                    this.$nextTick(() => this.$refs.accountSummary.focus());
+                }
+            } finally {
+                this.savingAccount = false;
+            }
+        },
+
+        async removeAccount(message) {
+            if (!window.confirm(message)) return;
+            if (await this.$wire.removeWebsiteTestAccount()) {
+                this.accountSaved = false;
+                this.temporaryDraft = null;
+                this.setAccountMode('temporary');
+                this.$nextTick(() => this.$refs.accountSummary.focus());
+            }
         },
 
         destroy() {
@@ -90,14 +200,21 @@ document.addEventListener('alpine:init', () => {
         },
     }));
 
-    Alpine.data('traceClipboard', () => ({
+    Alpine.data('traceClipboard', (url) => ({
         copied: false,
+        timer: null,
         async copy() {
-            this.$refs.reference.select();
             try {
-                await navigator.clipboard.writeText(this.$refs.reference.value);
+                await navigator.clipboard.writeText(url);
                 this.copied = true;
-            } catch { /* Selection provides a keyboard copy fallback. */ }
+                clearTimeout(this.timer);
+                this.timer = setTimeout(() => { this.copied = false; }, 2000);
+            } catch {
+                window.prompt('', url);
+            }
+        },
+        destroy() {
+            clearTimeout(this.timer);
         },
     }));
 });

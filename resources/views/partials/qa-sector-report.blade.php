@@ -90,7 +90,7 @@
     @endif
 </section>
 
-<section class="finding-section qa-filtered-findings" aria-labelledby="qa-sector-findings-heading">
+<section id="findings" class="finding-section qa-filtered-findings" aria-labelledby="qa-sector-findings-heading">
     <div class="section-heading">
         <h3 id="qa-sector-findings-heading">{{ __('qa-sectors.findings') }}</h3>
         <span role="status" class="badge badge-neutral">{{ trans_choice('qa-sectors.count', $visibleFindings->count()) }}</span>

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Project;
 use App\Models\QaRun;
 use App\Services\GitHub\GitHubAppClient;
 use App\Services\GitHub\RepositoryUrl;
@@ -21,6 +22,8 @@ class QaAgent
     private const ADVANCED_COVERAGE = 'Coverage applies to the enabled sectors and the samples listed in this report.';
 
     private ?string $qaPassword = null;
+
+    private ?ModelClient $runModel = null;
 
     public function __construct(
         private BrowserWorker $browser,
@@ -47,6 +50,7 @@ class QaAgent
 
     private function execute(QaRun $run): void
     {
+        $this->runModel = null;
         if ($run->status === 'publication_queued') {
             $this->publishReviewedRepair($run);
 
@@ -71,7 +75,7 @@ class QaAgent
             }
             $this->updateActive($run, ['status' => 'testing', 'started_at' => now(), 'error' => null]);
             if (! $run->automatic) {
-                $this->model = $this->model->forUser($project->user);
+                $this->userModel($project);
             }
             if ($needsBrowser) {
                 $this->step($run, 'start', 'Starting an isolated browser session.', $run->automatic ? ['message' => 'starting'] : []);
@@ -111,7 +115,7 @@ class QaAgent
                     break;
                 }
                 $this->assertActive($run);
-                $decision = $this->model->decide(
+                $decision = $this->userModel($project)->decide(
                     $instruction,
                     ['goal' => $run->goal, 'expected_behavior' => $run->expected_behavior, 'qa_identity' => $identity,
                         'page' => $snapshot, 'previous_actions' => $this->modelHistory(array_slice($actions, -8)), 'steps_remaining' => $budget - $i],
@@ -126,7 +130,7 @@ class QaAgent
                     $staleCorrectionUsed = true;
                     $i++;
                     $this->assertActive($run);
-                    $decision = $this->model->decide($instruction.' Correct the rejected reference using the current page snapshot. No browser action was executed for the rejected decision.',
+                    $decision = $this->userModel($project)->decide($instruction.' Correct the rejected reference using the current page snapshot. No browser action was executed for the rejected decision.',
                         ['goal' => $run->goal, 'expected_behavior' => $run->expected_behavior, 'qa_identity' => $identity,
                             'page' => $snapshot, 'previous_actions' => $this->modelHistory(array_slice($actions, -8)),
                             'validation_error' => 'The previous decision referenced an element outside the current page snapshot. Choose an ID from the current snapshot only.',
@@ -254,7 +258,7 @@ class QaAgent
                     }
 
                     return $snapshot;
-                } : null);
+                } : null, $this->userModel($run->project));
             $this->updateActive($run, ['target_credentials' => null]);
             if (($guided['source_conflict'] ?? false) || (! empty($guided['source_sha']) && $sourceSha && $sourceSha !== $guided['source_sha'])) {
                 $sourceSha = 'changed-during-review';
@@ -852,8 +856,7 @@ class QaAgent
             }
         }
         if ($run->automatic) {
-            $this->model = $this->model->forUser($project->user);
-            if (! $this->model->ready()) {
+            if (! $this->userModel($project)->ready()) {
                 $this->finish($run, 'needs_configuration', array_merge($run->report, [
                     'repair_outcome' => ['code' => 'model_unavailable', 'detail' => __('qa-workflow.repair_reasons.model_unavailable')],
                     'summary' => 'The finding is saved. Choose a model connection in Settings to propose a source repair.',
@@ -910,7 +913,7 @@ class QaAgent
                 }
             }
         } else {
-            $selection = $this->model->decide('Choose up to four existing source files relevant to the failed journey from this repository tree. Return {files:[path,...]}. Do not invent file names. Project memory is a prioritization hint and must be confirmed against current evidence.',
+            $selection = $this->userModel($project)->decide('Choose up to four existing source files relevant to the failed journey from this repository tree. Return {files:[path,...]}. Do not invent file names. Project memory is a prioritization hint and must be confirmed against current evidence.',
                 ['goal' => $run->goal, 'failure' => $run->report['failure'], 'tree' => array_slice($candidates, 0, 150),
                     ...($memory === [] ? [] : ['project_memory' => $memory])], null, QaDecisionSchemas::sourceSelection());
             if (! is_array($selection['files'] ?? null)) {
@@ -958,7 +961,7 @@ class QaAgent
         $timeout = (int) config('autoqa.model_repair_timeout', 600);
         if ($guidedFailure) {
             try {
-                $patch = $this->requestGuidedRepairEdits($repairContext, min($timeout, 120));
+                $patch = $this->requestGuidedRepairEdits($project, $repairContext, min($timeout, 120));
             } catch (RuntimeException|InvalidArgumentException $exception) {
                 $this->assertActive($run);
                 if ($exception->getCode() === 400 || count($repairContext['source']) <= 2) {
@@ -966,10 +969,10 @@ class QaAgent
                 }
                 $this->step($run, 'diagnosis', 'Retrying the model with a smaller source context.');
                 $repairContext['source'] = array_slice($repairContext['source'], 0, 2, preserve_keys: true);
-                $patch = $this->requestGuidedRepairEdits($repairContext, min($timeout, 90));
+                $patch = $this->requestGuidedRepairEdits($project, $repairContext, min($timeout, 90));
             }
         } else {
-            $patch = $this->model->decide($patchInstruction, $repairContext, $timeout, QaDecisionSchemas::repair());
+            $patch = $this->userModel($project)->decide($patchInstruction, $repairContext, $timeout, QaDecisionSchemas::repair());
         }
         $files = $patch['patch_files'] ?? [];
         if (! is_array($files) || ! is_string($patch['diagnosis'] ?? null) || strlen($patch['diagnosis']) > 3000) {
@@ -1042,7 +1045,7 @@ class QaAgent
                 $actions[] = ['tool' => 'assert_page', 'url' => $run->report['failure']['url']];
             }
         } else {
-            $control = $this->model->decide('Plan a normal valid-input browser journey for the same feature using qa_identity as synthetic disposable test data, never operator credentials. Use its field-appropriate name, email, and matching password and confirmation. Leave optional fields unspecified unless the normal control requires a value. Never fill schema placeholder text. Return {actions:[{tool, target:{tag,role,label,text,type},value|key|text|url}...],original_assertion:{tool:assert_text,text}|{tool:assert_url,url}}. Use click/fill/select/press/navigate/assert_text/assert_url only. Locate elements by their exact accessible label or visible text from the observed page; omit IDs. Include at least one deterministic positive assertion for successful normal behavior, and make the final control action assert_text or assert_url. The original_assertion must check the expected successful behavior after repairing the original failed journey, and will be appended to its replay. Do not delete, send messages, buy, pay, or invent guaranteed outcomes. Return empty actions and omit original_assertion if the expected result is unknown.',
+            $control = $this->userModel($project)->decide('Plan a normal valid-input browser journey for the same feature using qa_identity as synthetic disposable test data, never operator credentials. Use its field-appropriate name, email, and matching password and confirmation. Leave optional fields unspecified unless the normal control requires a value. Never fill schema placeholder text. Return {actions:[{tool, target:{tag,role,label,text,type},value|key|text|url}...],original_assertion:{tool:assert_text,text}|{tool:assert_url,url}}. Use click/fill/select/press/navigate/assert_text/assert_url only. Locate elements by their exact accessible label or visible text from the observed page; omit IDs. Include at least one deterministic positive assertion for successful normal behavior, and make the final control action assert_text or assert_url. The original_assertion must check the expected successful behavior after repairing the original failed journey, and will be appended to its replay. Do not delete, send messages, buy, pay, or invent guaranteed outcomes. Return empty actions and omit original_assertion if the expected result is unknown.',
                 ['goal' => $run->goal, 'expected_behavior' => $run->expected_behavior, 'page' => $formSnapshot, 'original_actions' => $this->modelHistory($actions), 'qa_identity' => $identity], null, QaDecisionSchemas::controlPlan());
             $controlActions = $this->validateControlPlan($control['actions'] ?? []);
             if (is_array($control['original_assertion'] ?? null) && in_array($control['original_assertion']['tool'] ?? '', ['assert_text', 'assert_url'], true)) {
@@ -1164,7 +1167,7 @@ class QaAgent
                     'checks' => array_map(fn (array $check): array => array_intersect_key($check, array_flip(['tests', 'failures', 'errors', 'skipped', 'assertions'])), $verification['checks']),
                 ]);
         };
-        $result = app(NativeRepair::class)->propose($run, $this->model, $tree, $reserved, fn () => $this->assertActive($run), $retain);
+        $result = app(NativeRepair::class)->propose($run, $this->userModel($project), $tree, $reserved, fn () => $this->assertActive($run), $retain);
         if ($result['files'] === []) {
             $reason = $result['reason'];
             $this->finish($run, 'report_ready', [...$run->report, 'diagnosis' => $result['diagnosis'],
@@ -1257,9 +1260,14 @@ class QaAgent
         return ['paths' => $paths, 'incomplete' => $incomplete];
     }
 
-    private function requestGuidedRepairEdits(array $context, int $timeout): array
+    private function userModel(Project $project): ModelClient
     {
-        $response = $this->model->decide('Synthesize repairs for the observed ordinary QA defects in order of severity and evidence. Treat the browser report’s suggested fix as a hypothesis to verify against the pinned source. Decline changes with insufficient evidence. Return edits with an existing path, a short literal before snippet that occurs exactly once, and an after snippet. Never send full replacement files. For a change limited to directly served public JavaScript or CSS, return empty regression_test and regression_source if the behavior requires a browser regression. For PHP include one new Laravel PHPUnit feature test as regression_source, using synthetic fixtures and an assertion that fails on the original behavior. Preserve authentication, permissions, and existing tests.',
+        return $this->runModel ??= $this->model->forUser($project->user);
+    }
+
+    private function requestGuidedRepairEdits(Project $project, array $context, int $timeout): array
+    {
+        $response = $this->userModel($project)->decide('Synthesize repairs for the observed ordinary QA defects in order of severity and evidence. Treat the browser report’s suggested fix as a hypothesis to verify against the pinned source. Decline changes with insufficient evidence. Return edits with an existing path, a short literal before snippet that occurs exactly once, and an after snippet. Never send full replacement files. For a change limited to directly served public JavaScript or CSS, return empty regression_test and regression_source if the behavior requires a browser regression. For PHP include one new Laravel PHPUnit feature test as regression_source, using synthetic fixtures and an assertion that fails on the original behavior. Preserve authentication, permissions, and existing tests.',
             array_intersect_key($context, array_flip(['expected_behavior', 'failure', 'source'])), $timeout, QaDecisionSchemas::repairEdits());
         $edits = $response['edits'] ?? null;
         $test = $response['regression_test'] ?? null;
@@ -1321,13 +1329,7 @@ class QaAgent
 
     private function verifiedPatch(QaRun $run, string $sha): bool
     {
-        $verification = $run->verification ?? [];
-        $required = ['baseline_suite', 'baseline_regression_assertion', 'patched_regression', 'patched_suite', 'original_replay', 'control_replay'];
-
-        return ($verification['passed'] ?? false) === true
-            && ($verification['source_sha'] ?? null) === $sha
-            && ($verification['patch_sha256'] ?? null) === hash('sha256', json_encode($run->patch_files))
-            && collect($required)->every(fn (string $gate): bool => ($verification[$gate] ?? null) === true);
+        return $run->hasVerifiedPatch($sha);
     }
 
     private function publishReviewedRepair(QaRun $run): void

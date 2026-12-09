@@ -31,11 +31,37 @@ class GeminiModelPool
         return $this->keys() !== [] && $this->models() !== [];
     }
 
+    public static function baseUrl(): string
+    {
+        $configured = trim((string) config('autoqa.gemini_base_url', ''));
+        if ($configured === '' || filter_var($configured, FILTER_VALIDATE_URL) === false) {
+            return self::BASE_URL;
+        }
+        $parts = parse_url($configured);
+        if (! is_array($parts) || strtolower((string) ($parts['scheme'] ?? '')) !== 'https' || empty($parts['host'])) {
+            return self::BASE_URL;
+        }
+
+        return rtrim($configured, '/');
+    }
+
+    public static function proxyUrl(): ?string
+    {
+        $configured = trim((string) config('autoqa.gemini_proxy_url', ''));
+        if ($configured === '' || filter_var($configured, FILTER_VALIDATE_URL) === false) {
+            return null;
+        }
+        $parts = parse_url($configured);
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+
+        return in_array($scheme, ['http', 'https'], true) && ! empty($parts['host']) ? $configured : null;
+    }
+
     public function healthy(): bool
     {
         foreach ($this->keys() as $key) {
             try {
-                if ($this->request($key, 3)->get(self::BASE_URL.'/models', ['pageSize' => 1])->successful()) {
+                if ($this->request($key, 3)->get(self::baseUrl().'/models', ['pageSize' => 1])->successful()) {
                     return true;
                 }
             } catch (ConnectionException) {
@@ -138,13 +164,18 @@ class GeminiModelPool
 
     public function containsCredential(string $content): bool
     {
+        $proxyPassword = self::proxyUrl() ? parse_url((string) self::proxyUrl(), PHP_URL_PASS) : null;
+        if (is_string($proxyPassword) && $proxyPassword !== '' && str_contains($content, $proxyPassword)) {
+            return true;
+        }
+
         return array_any($this->keys(), fn (string $key): bool => str_contains($content, $key));
     }
 
     /** @param array<string, mixed> $payload */
     public function generateModel(#[\SensitiveParameter] PendingRequest $request, string $model, array $payload, int $deadline, bool $retryOverload = false, ?\Closure $onRetry = null): Response
     {
-        $url = self::BASE_URL.'/models/'.rawurlencode($model).':generateContent';
+        $url = self::baseUrl().'/models/'.rawurlencode($model).':generateContent';
         $payload = $this->withModelThinking($model, $payload);
         $changed = [];
         while (true) {
@@ -177,7 +208,9 @@ class GeminiModelPool
     {
         $thinking = $this->withModelThinking($model, [])['generationConfig']['thinkingConfig'] ?? null;
         if (isset($thinking['thinkingLevel'])) {
-            $thinking['thinkingLevel'] = strtoupper($thinking['thinkingLevel']);
+            $thinking['thinkingLevel'] = preg_match('/\Agemini-(?:4-hydrogen|4-neon|3\.8-flash)(?:[.-]|\z)/', $model)
+                ? 'MEDIUM'
+                : strtoupper($thinking['thinkingLevel']);
         }
 
         return $thinking;
@@ -274,8 +307,13 @@ class GeminiModelPool
 
     private function request(#[\SensitiveParameter] string $key, int $timeout): PendingRequest
     {
-        return Http::acceptJson()->asJson()->withoutRedirecting()->connectTimeout(min(10, $timeout))->timeout($timeout)
+        $request = Http::acceptJson()->asJson()->withoutRedirecting()->connectTimeout(min(10, $timeout))->timeout($timeout)
             ->withHeaders(['x-goog-api-key' => $key]);
+        if ($proxy = self::proxyUrl()) {
+            $request = $request->withOptions(['proxy' => $proxy]);
+        }
+
+        return $request;
     }
 
     private function hasInvalidKeyReason(Response $response): bool

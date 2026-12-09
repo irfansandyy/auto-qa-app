@@ -45,7 +45,24 @@ class QaRun extends Model
         }, attempts: 5);
     }
 
-    protected $hidden = ['target_credentials'];
+    protected $hidden = ['target_credentials', 'diagnostic_id'];
+
+    public function publicReference(): string
+    {
+        return 'run-'.$this->number;
+    }
+
+    public function hasVerifiedPatch(string $source): bool
+    {
+        $verification = $this->verification ?? [];
+        $gates = ['baseline_suite', 'baseline_regression_assertion', 'patched_regression', 'patched_suite', 'original_replay', 'control_replay'];
+
+        return ! empty($this->patch_files)
+            && ($verification['passed'] ?? false) === true
+            && ($verification['source_sha'] ?? null) === $source
+            && ($verification['patch_sha256'] ?? null) === hash('sha256', json_encode($this->patch_files))
+            && collect($gates)->every(fn (string $gate): bool => ($verification[$gate] ?? null) === true);
+    }
 
     protected function casts(): array
     {

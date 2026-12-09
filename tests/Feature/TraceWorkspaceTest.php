@@ -8,6 +8,9 @@ use App\Livewire\RepositoryWorkspace;
 use App\Models\Project;
 use App\Models\QaRun;
 use App\Models\User;
+use App\Services\BrowserWorker;
+use App\Services\GitHub\GitHubAppClient;
+use App\Services\QaAgent;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Livewire\Livewire;
@@ -43,10 +46,11 @@ class TraceWorkspaceTest extends TestCase
         $project->update(['name' => 'Renamed']);
         $this->assertSame($slug, $project->fresh()->slug);
 
-        $canonical = route('projects.workspace', [$project, 'runs', $run->id, 'history' => 2]);
+        $canonical = route('projects.workspace', [$project, 'runs', $run->publicReference(), 'history' => 2]);
         $legacy = '/projects/'.$project->id.'/runs/'.$run->id.'?history=2';
         $this->actingAs($owner)->get($legacy)->assertRedirect($canonical);
-        $this->get($canonical)->assertOk()->assertSee('Run #1')->assertSee('Renamed');
+        $this->get('/projects/'.$project->slug.'/runs/'.$run->id.'?history=2')->assertRedirect($canonical);
+        $this->get($canonical)->assertOk()->assertSee('Run #1')->assertSee('Renamed')->assertDontSee($run->diagnostic_id);
         $this->get(route('projects.workspace', [$project, 'runs', $wrongRun->id]))->assertNotFound();
         $this->get(route('projects.workspace', [$duplicate, 'runs']))->assertNotFound();
 
@@ -69,7 +73,7 @@ class TraceWorkspaceTest extends TestCase
             $this->assertSame($index, QaRun::factory()->for($other)->create(['status' => 'completed'])->number);
         }
 
-        $component = Livewire::actingAs($operator)->test(Dashboard::class, ['projectSlug' => $project->slug, 'section' => 'runs', 'runId' => $earliest->id])
+        $component = Livewire::actingAs($operator)->test(Dashboard::class, ['projectSlug' => $project->slug, 'section' => 'runs', 'runId' => $earliest->publicReference()])
             ->assertSee('Run #22')
             ->call('changeHistoryPage', 2)->assertSet('selectedRunId', $earliest->id)
             ->assertSee('Run #2')->assertDontSee('Run #22')
@@ -97,7 +101,7 @@ class TraceWorkspaceTest extends TestCase
         Livewire::actingAs($owner)->test(RepositoryWorkspace::class, ['projectId' => $project->id, 'section' => 'changes'])
             ->assertSet('repositoryChangeRunId', $candidate->id)
             ->assertSee('Run #1')
-            ->assertSee(__('qa-workflow.latest_proposal_context'))
+            ->assertSee(__('qa-workflow.latest_proposal'))
             ->assertSee('app/Reports.php');
         Livewire::actingAs($owner)->test(RepositoryWorkspace::class, ['projectId' => $project->id, 'section' => 'changes', 'runId' => $failed->id])
             ->assertSet('repositoryChangeRunId', $failed->id)
@@ -116,6 +120,60 @@ class TraceWorkspaceTest extends TestCase
         $this->get(route('projects.workspace', [$project, 'rules']))->assertOk()->assertSeeHtml('value="keyboard"');
         $this->get(route('projects.workspace', [$project, 'rules', 'q' => 'overflow']))->assertOk()->assertSeeHtml('value="overflow"');
         $this->assertSame(['backend'], $project->fresh()->qa_sectors);
+    }
+
+    public function test_saved_website_account_is_encrypted_scoped_and_reused_without_granting_writes(): void
+    {
+        Queue::fake([ExecuteQaRun::class]);
+        $operator = User::factory()->create();
+        $other = User::factory()->create();
+        $settings = ['repository_url' => null, 'qa_sectors' => ['ux']];
+        $project = Project::factory()->for($operator)->create($settings);
+        $second = Project::factory()->for($operator)->create($settings);
+        $foreign = Project::factory()->for($other)->create($settings);
+        $params = ['projectSlug' => $project->slug, 'section' => 'runs'];
+        $email = 'qa-account@example.test';
+        $password = 'first-synthetic-password!';
+        $secret = 'synthetic-workspace-secret!';
+        $replacement = 'replacement-workspace-secret!';
+        $fields = [
+            ['label' => 'Organization', 'value' => 'QA fixtures', 'type' => 'text'],
+            ['label' => 'Access token', 'value' => $secret, 'type' => 'text'],
+        ];
+        Livewire::actingAs($operator)->test(Dashboard::class, $params)
+            ->call('saveWebsiteTestAccount', $email, $password, $fields)->assertHasNoErrors();
+
+        $saved = $project->fresh();
+        $this->assertSame('secret', $saved->website_test_account['fields'][1]['type']);
+        $this->assertArrayNotHasKey('website_test_account', $saved->toArray());
+        $this->assertStringNotContainsString($password, $saved->getRawOriginal('website_test_account'));
+        $this->assertStringNotContainsString($secret, $saved->getRawOriginal('website_test_account'));
+
+        $component = Livewire::actingAs($operator)->test(Dashboard::class, $params)
+            ->assertSee('QA fixtures')->assertDontSee($password)->assertDontSee($secret)
+            ->call('startRun', '', '', [], true)->assertHasNoErrors();
+        $firstRun = $project->runs()->firstOrFail();
+        $this->assertSame($secret, $firstRun->target_credentials['fields'][1]['value']);
+        $this->assertFalse($firstRun->allow_test_writes);
+        $firstRun->update(['status' => 'completed']);
+
+        $component->call('saveWebsiteTestAccount', $email, '', [
+            ['label' => 'Access token', 'value' => $replacement, 'type' => 'secret', 'original' => 'Access token'],
+        ], true)->assertHasNoErrors()
+            ->call('startRun', '', '', [], true)->assertHasNoErrors();
+        $secondRun = $project->runs()->firstOrFail();
+        $this->assertSame($password, $secondRun->target_credentials['password']);
+        $this->assertSame([['label' => 'Access token', 'value' => $replacement]], $secondRun->target_credentials['fields']);
+        $this->assertFalse($secondRun->allow_test_writes);
+        Queue::assertPushed(ExecuteQaRun::class, 2);
+
+        Livewire::actingAs($operator)->test(Dashboard::class, ['projectSlug' => $second->slug, 'section' => 'runs'])
+            ->assertDontSee($email)->call('startRun', '', '', [], true)->assertHasErrors('testEmail');
+        $this->actingAs($other)->get(route('projects.workspace', [$project, 'runs']))->assertNotFound();
+        $this->get(route('projects.workspace', [$foreign, 'runs']))->assertDontSee($email);
+        Livewire::actingAs($operator)->test(Dashboard::class, $params)
+            ->call('removeWebsiteTestAccount')->assertHasNoErrors()->assertDontSee($email);
+        $this->assertNull($project->fresh()->website_test_account);
     }
 
     public function test_settings_conflicts_preserve_newer_state_and_launch_snapshots_exclude_test_account_values(): void
@@ -151,5 +209,143 @@ class TraceWorkspaceTest extends TestCase
         $this->assertStringNotContainsString($secret, json_encode($run->report));
         $new->call('resetRunSetup')->assertSet('runGuidance', '');
         $this->assertSame('standard', $run->fresh()->review_depth);
+    }
+
+    public function test_changes_view_separates_evidence_gates_publication_on_exact_candidate_and_links_empty_runs(): void
+    {
+        Queue::fake([ExecuteQaRun::class]);
+        $owner = User::factory()->create();
+        $sha = str_repeat('a', 40);
+        $project = Project::factory()->for($owner)->publishing()->create([
+            'repository_url' => 'https://github.com/example/trace-demo',
+            'deployed_sha' => $sha,
+            'base_branch' => 'main',
+        ]);
+        config([
+            'repository-access.grants' => [$owner->id => ['example/trace-demo']],
+            'repository-access.write_grants' => [$owner->id => ['example/trace-demo']],
+        ]);
+        $files = ['resources/views/app.blade.php' => "<main>Fixed</main>\n"];
+        $verification = [
+            'passed' => true, 'status' => 'passed', 'source_sha' => $sha,
+            'patch_sha256' => hash('sha256', json_encode($files)),
+            'baseline_suite' => true, 'baseline_regression_assertion' => true,
+            'patched_regression' => true, 'patched_suite' => true,
+            'original_replay' => true, 'control_replay' => true,
+        ];
+        $proposalRun = QaRun::factory()->for($project)->create([
+            'status' => 'ready_to_publish',
+            'run_mode' => QaRun::CHECK_AND_FIX,
+            'base_sha' => $sha,
+            'patch_files' => $files,
+            'verification' => $verification,
+            'report' => [
+                'patch_repository' => $project->repository_url,
+                'base_branch' => 'main',
+                'diagnosis' => 'Keep the primary container inside the mobile viewport.',
+            ],
+        ]);
+        $draftFiles = ['resources/views/app.blade.php' => "<main>Draft</main>\n"];
+        $olderCandidate = $proposalRun->repairCandidates()->create([
+            'digest' => hash('sha256', json_encode($draftFiles)),
+            'source_sha' => $sha,
+            'files' => $draftFiles,
+            'finding_ids' => [],
+            'verification' => ['status' => 'failed', 'passed' => false, 'message' => 'Older attempt failed regression.'],
+        ]);
+        $finalCandidate = $proposalRun->repairCandidates()->create([
+            'digest' => hash('sha256', json_encode($files)),
+            'source_sha' => $sha,
+            'files' => $files,
+            'finding_ids' => [],
+            'verification' => $verification,
+        ]);
+        $proposalRun->update(['report' => [...$proposalRun->report, 'candidate_id' => $finalCandidate->id]]);
+        $finding = $proposalRun->findings()->create([
+            'title' => 'Horizontal overflow on mobile checkout',
+            'severity' => 'high',
+            'status' => 'observed',
+            'expected' => 'Fits 390px',
+            'actual' => 'Overflows 32px',
+        ]);
+        $emptyRun = QaRun::factory()->for($project)->create([
+            'status' => 'report_ready',
+            'run_mode' => QaRun::CHECK_AND_FIX,
+            'report' => ['repair_outcome' => ['code' => 'no_edit_staged', 'detail' => 'No edit supported by evidence.']],
+        ]);
+        $emptyRun->findings()->create([
+            'title' => 'Missing focus outline on menu trigger',
+            'severity' => 'medium',
+            'status' => 'observed',
+            'expected' => 'Visible focus outline',
+            'actual' => 'Outline suppressed',
+        ]);
+
+        $github = $this->mock(GitHubAppClient::class);
+        $github->shouldReceive('readWorkspaceFile')->with($project->repository_url, $sha, 'resources/views/app.blade.php')
+            ->andReturn(['path' => 'resources/views/app.blade.php', 'sha' => str_repeat('b', 40), 'content' => "<main>Broken</main>\n", 'editable' => true]);
+
+        $this->actingAs($owner)->get(route('projects.workspace', [$project, 'changes', $proposalRun->publicReference()]))
+            ->assertOk()
+            ->assertSee('repositoryRunId&quot;:'.$proposalRun->id, false);
+
+        Livewire::actingAs($owner)->test(RepositoryWorkspace::class, [
+            'section' => 'changes', 'projectId' => $project->id, 'runId' => $proposalRun->id,
+        ])
+            ->assertSee('Run #1')
+            ->assertSee('Horizontal overflow on mobile checkout')
+            ->assertSee('Keep the primary container inside the mobile viewport.')
+            ->assertSee('Create draft pull request')
+            ->assertSee('#finding-'.$finding->id, false);
+
+        Livewire::actingAs($owner)->test(RepositoryWorkspace::class, [
+            'section' => 'changes', 'projectId' => $project->id, 'runId' => $proposalRun->id, 'candidateId' => $olderCandidate->id,
+        ])
+            ->assertSee('Older attempt failed regression.')
+            ->assertDontSee('Create draft pull request')
+            ->call('publishReviewedRepair', false)->assertForbidden();
+
+        Livewire::actingAs($owner)->test(RepositoryWorkspace::class, [
+            'section' => 'changes', 'projectId' => $project->id, 'runId' => $proposalRun->id,
+        ])->call('publishReviewedRepair', false)->assertHasNoErrors();
+        Queue::assertPushed(ExecuteQaRun::class, fn (ExecuteQaRun $job) => $proposalRun->fresh()->status === 'publication_queued');
+
+        Livewire::actingAs($owner)->test(RepositoryWorkspace::class, [
+            'section' => 'changes', 'projectId' => $project->id, 'runId' => $emptyRun->id,
+        ])
+            ->assertSee('Run #2')
+            ->assertSee('No edit supported by evidence.')
+            ->assertSee(route('projects.workspace', [$project, 'runs', $emptyRun->publicReference()]), false)
+            ->assertSee('#findings', false);
+    }
+
+    public function test_deliberate_run_failure_is_traceable_by_public_project_slug_and_run_number_without_exposing_uuid(): void
+    {
+        config(['autoqa.local_targets' => ['http://127.0.0.1:8080']]);
+        $owner = User::factory()->create();
+        $project = Project::factory()->for($owner)->local()->create(['name' => 'Trace Staging']);
+        $run = QaRun::factory()->for($project)->create(['automatic' => false, 'advanced' => false]);
+        $logPath = storage_path('logs/trace-'.now()->format('Y-m-d').'.log');
+        @unlink($logPath);
+
+        $browser = $this->mock(BrowserWorker::class);
+        $browser->shouldReceive('ready')->andReturnTrue();
+        $browser->shouldReceive('start')->once()->andThrow(new \RuntimeException('Deliberate staging failure'));
+
+        app(QaAgent::class)->run($run->id);
+
+        $run->refresh();
+        $this->assertSame('failed', $run->status);
+        $this->actingAs($owner)->get(route('projects.workspace', [$project, 'runs', $run->publicReference()]))
+            ->assertOk()
+            ->assertSee('Run #'.$run->number)
+            ->assertDontSee($run->diagnostic_id);
+
+        $this->assertFileExists($logPath);
+        $lines = file_get_contents($logPath) ?: '';
+        $this->assertStringContainsString('"project_slug":"'.$project->slug.'"', $lines);
+        $this->assertStringContainsString('"run_number":'.$run->number, $lines);
+        $this->assertStringContainsString('"diagnostic_id":"'.$run->diagnostic_id.'"', $lines);
+        @unlink($logPath);
     }
 }

@@ -3,7 +3,6 @@
         <div class="section-heading">
             <div>
                 <h2 id="project-heading">{{ $editingProjectId ? __('ui.edit_project') : __('ui.new_project') }}</h2>
-                <p>{{ __('ui.permission_hint') }}</p>
             </div>
         </div>
 
@@ -121,17 +120,19 @@
         </form>
     </section>
 
-    <aside class="setup-help">
-        <h2>{{ __('ui.before_starting') }}</h2>
-        <p>{{ __('dashboard-panels.project.run_focus_help') }}</p>
-        <h3>{{ __('ui.repository_access') }}</h3>
-        <p>{{ __('dashboard-panels.project.repository_help') }}</p>
-        <a class="inline-link" href="{{ route('docs.github-app') }}#approve">{{ __('dashboard-panels.project.get_repository_access') }}</a>
-        <h3>{{ __('ui.local_websites') }}</h3>
-        <p>{{ __('ui.local_origin_hint') }}</p>
-        <button class="text-link" type="button" wire:click="setPanel('settings')">
-            <x-icon name="settings" />
-            {{ __('ui.manage_connections') }}
-        </button>
-    </aside>
+    <details class="run-help setup-help" wire:ignore.self>
+        <summary>{{ __('ui.before_starting') }}</summary>
+        <div class="disclosure-body">
+            <p>{{ __('ui.permission_hint') }} {{ __('dashboard-panels.project.run_focus_help') }}</p>
+            <h3>{{ __('ui.repository_access') }}</h3>
+            <p>{{ __('dashboard-panels.project.repository_help') }}</p>
+            <a class="inline-link" href="{{ route('docs.github-app') }}#approve">{{ __('dashboard-panels.project.get_repository_access') }}</a>
+            <h3>{{ __('ui.local_websites') }}</h3>
+            <p>{{ __('ui.local_origin_hint') }}</p>
+            <button class="text-link" type="button" wire:click="setPanel('settings')">
+                <x-icon name="settings" />
+                {{ __('ui.manage_connections') }}
+            </button>
+        </div>
+    </details>
 </div>

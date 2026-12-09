@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ app()->getLocale() }}" data-theme="{{ $theme ?? 'dark' }}">
+<html lang="{{ app()->getLocale() }}" data-theme="{{ $theme ?? 'dark' }}" data-accent="{{ $accent ?? 'teal' }}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">

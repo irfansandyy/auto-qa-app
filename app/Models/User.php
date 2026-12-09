@@ -11,10 +11,14 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Str;
 
-#[Fillable(['name', 'email', 'password', 'locale', 'theme', 'model_provider', 'model_name', 'model_base_url', 'model_api_key'])]
+#[Fillable(['name', 'email', 'password', 'locale', 'theme', 'accent', 'model_provider', 'model_name', 'model_base_url', 'model_api_key'])]
 #[Hidden(['password', 'remember_token', 'model_api_key', 'github_credentials', 'profile_photo_path'])]
 class User extends Authenticatable
 {
+    public const ACCENTS = ['teal', 'blue', 'terracotta', 'indigo', 'graphite'];
+
+    public const DEFAULT_ACCENT = 'teal';
+
     /** @use HasFactory<UserFactory> */
     use HasFactory, Notifiable;
 

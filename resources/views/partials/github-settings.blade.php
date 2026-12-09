@@ -6,7 +6,6 @@
     <div class="section-heading">
         <div>
             <h2 id="github-settings-heading">{{ __('dashboard-panels.github.heading') }}</h2>
-            <p>{{ __('dashboard-panels.github.description') }}</p>
         </div>
     </div>
 

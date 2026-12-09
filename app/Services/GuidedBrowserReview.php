@@ -50,7 +50,7 @@ PROMPT;
         ];
     }
 
-    public function review(QaRun $run, callable $assertActive, callable $progress, ?callable $sourceReference = null, ?callable $observeRules = null): array
+    public function review(QaRun $run, callable $assertActive, callable $progress, ?callable $sourceReference = null, ?callable $observeRules = null, ?ModelClient $model = null): array
     {
         $credentials = $run->target_credentials ?? [];
         $secrets = GuidedRunInput::secrets($credentials);
@@ -101,10 +101,26 @@ PROMPT;
                 'allow_test_writes' => $run->allow_test_writes ?? false, 'focus' => $run->qaSectors(),
                 'rule_references' => $rules, 'project_memory' => $this->memory->guidedContext($run), 'source' => $source,
             ], $secrets), JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES);
-            $model = $this->models->forUser($run->project->user);
+            $model ??= $this->models->forUser($run->project->user);
 
             while ($summary === null && $steps < $limit && microtime(true) < $deadline) {
-                $turn = $model->toolTurn(self::INSTRUCTIONS, $initial, $history, self::tools(), $deadline, $assertActive);
+                try {
+                    $turn = $model->toolTurn(self::INSTRUCTIONS, $initial, $history, self::tools(), $deadline, $assertActive);
+                } catch (RuntimeException $exception) {
+                    $assertActive();
+                    if ($history === [] || ! $model->switchToolFallback()) {
+                        throw $exception;
+                    }
+                    $history = [];
+                    $initial = json_encode([...json_decode($initial, true, flags: JSON_THROW_ON_ERROR),
+                        'initial_page' => $this->clean($this->observation($state), $secrets),
+                        'max_actions' => $limit - $steps,
+                        'prior_findings' => array_column($scenarios, 'title'),
+                    ], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+                    RunDiagnostics::event($run, 'browser_tool_turn', 'fallback_started');
+
+                    continue;
+                }
                 $turnStart = $state;
                 $results = [];
                 foreach ($turn['calls'] as $call) {

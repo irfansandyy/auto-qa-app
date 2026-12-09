@@ -32,16 +32,25 @@ Route::middleware('auth')->group(function () {
     Route::get('/projects/{projectId}/{section}/{runId?}', function (Request $request, int $projectId, string $section, ?int $runId = null) {
         $project = Project::query()->where('user_id', $request->user()->id)->findOrFail($projectId);
         $selected = $runId ?? ($request->integer('run') ?: null);
+        $reference = null;
         if ($selected !== null) {
             abort_unless(in_array($section, ['runs', 'changes'], true), 404);
-            $project->runs()->findOrFail($selected);
+            $reference = $project->runs()->findOrFail($selected)->publicReference();
         }
 
-        return redirect()->route('projects.workspace', [...array_diff_key($request->query(), array_flip(['projectSlug', 'section', 'runId'])), 'projectSlug' => $project->slug, 'section' => $section, 'runId' => $runId]);
+        return redirect()->route('projects.workspace', [$project, $section, $reference,
+            ...$request->except(['projectSlug', 'section', 'runId', 'run'])]);
     })->whereNumber(['projectId', 'runId'])->whereIn('section', ['runs', 'rules', 'files', 'changes', 'git', 'pull-requests'])
         ->name('projects.legacy');
+    Route::get('/projects/{projectSlug}/{section}/{runId}', function (Request $request, string $projectSlug, string $section, int $runId) {
+        $project = Project::query()->where('user_id', $request->user()->id)->where('slug', $projectSlug)->firstOrFail();
+        $run = $project->runs()->findOrFail($runId);
+
+        return redirect()->route('projects.workspace', [$project, $section, $run->publicReference(),
+            ...$request->except(['projectSlug', 'section', 'runId', 'run'])]);
+    })->where('projectSlug', '[a-z0-9-]+')->whereIn('section', ['runs', 'changes'])->whereNumber('runId');
     Route::get('/projects/{projectSlug}/{section}/{runId?}', Dashboard::class)
-        ->where('projectSlug', '[a-z0-9-]+')->whereNumber('runId')->whereIn('section', ['runs', 'rules', 'files', 'changes', 'git', 'pull-requests'])
+        ->where('projectSlug', '[a-z0-9-]+')->where('runId', 'run-[1-9][0-9]{0,18}')->whereIn('section', ['runs', 'rules', 'files', 'changes', 'git', 'pull-requests'])
         ->name('projects.workspace');
     Route::get('/runs/{run}/guided-trace', [EvidenceController::class, 'guidedTrace'])->name('runs.guided-trace');
     Route::get('/runs/{run}/evidence/{filename}', EvidenceController::class)

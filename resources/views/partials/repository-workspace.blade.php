@@ -23,9 +23,15 @@
                     </div>
                 @endif
 
-                <button class="button button-secondary" type="button" wire:click="loadRepository" wire:loading.attr="disabled" @disabled($editingRepositoryFile)>
-                    {{ __('repository-workspace.'.($repositoryBranch || $section === 'changes' ? 'refresh' : 'load')) }}
-                </button>
+                @if ($repositoryBranch || $section === 'changes')
+                    <button class="button button-quiet icon-action" type="button" wire:click="loadRepository" wire:loading.attr="disabled" @disabled($editingRepositoryFile) title="{{ __('repository-workspace.refresh') }}" aria-label="{{ __('repository-workspace.refresh') }}">
+                        <x-icon name="refresh" />
+                    </button>
+                @else
+                    <button class="button button-secondary" type="button" wire:click="loadRepository" wire:loading.attr="disabled" @disabled($editingRepositoryFile)>
+                        {{ __('repository-workspace.load') }}
+                    </button>
+                @endif
             </div>
         @endif
     </header>
@@ -47,7 +53,9 @@
         <div class="notice notice-success" role="status">{{ $repositoryNotice }}</div>
     @endif
 
-    @if (! $project?->repository_url)
+    @if ($section === 'changes' && $project)
+        @include('partials.repository-changes')
+    @elseif (! $project?->repository_url)
         <div class="repo-empty repo-card">
             <x-icon name="folder" />
             <p>{{ __('repository-workspace.'.($project ? 'connect_repository' : 'select_project')) }}</p>
@@ -56,16 +64,11 @@
                     <a class="button button-primary" href="{{ route('projects.workspace', [$project, 'runs', 'setup' => 'repository']) }}">{{ __('qa-workflow.repository_setup') }}</a>
                     <a class="text-link" href="{{ route('docs.github-app') }}">{{ __('repository-workspace.connection_guide') }}</a>
                 </div>
-                @if ($section === 'changes' && $repositoryChangeRunId)
-                    <a class="text-link" href="{{ route('projects.workspace', [$project, 'runs', $repositoryChangeRunId]) }}">{{ __('run-results.view_run') }}</a>
-                @endif
             @endif
         </div>
     @elseif (! $repositoryAccessDenied)
         @if ($section === 'files' && (! $repositoryError || $repositoryTree !== [] || $repositoryFile !== null))
             @include('partials.repository-files')
-        @elseif ($section === 'changes')
-            @include('partials.repository-changes')
         @elseif ($section === 'git')
             @include('partials.repository-history')
         @elseif ($section === 'pull-requests')

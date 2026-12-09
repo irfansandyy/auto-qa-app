@@ -49,18 +49,21 @@ class RepositoryDiff
 
         $oldCount = $oldEnd - $start;
         $newCount = $newEnd - $start;
-        if ($oldCount * $newCount > 40000 || $oldCount + $newCount > 500) {
+        if (strlen($before) + strlen($after) > 262_144 || $oldCount + $newCount > 4000) {
             return null;
         }
 
         $oldChange = array_slice($old, $start, $oldCount);
         $newChange = array_slice($new, $start, $newCount);
-        $matches = array_fill(0, $oldCount + 1, array_fill(0, $newCount + 1, 0));
-        for ($i = $oldCount - 1; $i >= 0; $i--) {
-            for ($j = $newCount - 1; $j >= 0; $j--) {
-                $matches[$i][$j] = $oldChange[$i] === $newChange[$j]
-                    ? 1 + $matches[$i + 1][$j + 1]
-                    : max($matches[$i + 1][$j], $matches[$i][$j + 1]);
+        $matches = [];
+        if ($oldCount > 0 && $newCount > 0 && $oldCount * $newCount <= 40_000) {
+            $matches = array_fill(0, $oldCount + 1, array_fill(0, $newCount + 1, 0));
+            for ($i = $oldCount - 1; $i >= 0; $i--) {
+                for ($j = $newCount - 1; $j >= 0; $j--) {
+                    $matches[$i][$j] = $oldChange[$i] === $newChange[$j]
+                        ? 1 + $matches[$i + 1][$j + 1]
+                        : max($matches[$i + 1][$j], $matches[$i][$j + 1]);
+                }
             }
         }
 
@@ -77,7 +80,7 @@ class RepositoryDiff
             if ($i < $oldCount && $j < $newCount && $oldChange[$i] === $newChange[$j]) {
                 $this->append($lines, ' ', $oldChange[$i++]);
                 $j++;
-            } elseif ($i < $oldCount && ($j === $newCount || $matches[$i + 1][$j] >= $matches[$i][$j + 1])) {
+            } elseif ($i < $oldCount && ($j === $newCount || $matches === [] || $matches[$i + 1][$j] >= $matches[$i][$j + 1])) {
                 $this->append($lines, '-', $oldChange[$i++]);
                 $deletions++;
             } else {

@@ -23,6 +23,8 @@ return [
     'gemini_tool_pace_ms' => (int) env('GEMINI_TOOL_PACE_MS', 12000),
     'gemini_api_keys' => [env('GEMINI_API_KEY_1'), env('GEMINI_API_KEY_2'), env('GEMINI_API_KEY_3')],
     'gemini_models' => env('GEMINI_MODELS') ? explode(',', env('GEMINI_MODELS')) : $googleModels,
+    'gemini_base_url' => env('GEMINI_BASE_URL'),
+    'gemini_proxy_url' => env('GEMINI_PROXY_URL'),
     'senopati_api_key' => env('SENOPATI_API_KEY'),
     'senopati_model' => env('SENOPATI_MODEL', 'qwen3:14b'),
     'browser_url' => $worker,

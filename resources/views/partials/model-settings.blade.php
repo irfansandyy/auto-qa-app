@@ -9,7 +9,6 @@
     <div class="section-heading">
         <div>
             <h2 id="model-settings-heading">{{ __('model-settings.heading') }}</h2>
-            <p>{{ __('model-settings.description') }}</p>
         </div>
     </div>
 

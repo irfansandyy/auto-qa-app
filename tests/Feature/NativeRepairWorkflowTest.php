@@ -160,14 +160,14 @@ class NativeRepairWorkflowTest extends TestCase
         $this->assertSame([$run->findings()->sole()->id], $run->report['proposal_targets']);
         $this->assertSame([$run->findings()->sole()->id], $run->report['rule_results'][$rule]['finding_ids']);
 
-        $link = route('projects.workspace', [$project, 'changes', $run->id, 'candidate' => $candidate->id]);
+        $link = route('projects.workspace', [$project, 'changes', $run->publicReference()]);
         $this->get($link)->assertNotFound();
-        $this->actingAs($owner)->get(route('projects.workspace', [$project, 'runs', $run->id]))
+        $this->actingAs($owner)->get(route('projects.workspace', [$project, 'runs', $run->publicReference()]))
             ->assertOk()->assertSee($link, false)->assertSee('Run #1');
         $github->shouldReceive('readWorkspaceFile')->once()->with($repo, $sha, $path)
             ->andReturn(['content' => $before]);
         Livewire::actingAs($owner)->test(RepositoryWorkspace::class, ['section' => 'changes', 'projectId' => $project->id, 'runId' => $run->id,
             'candidateId' => $candidate->id])
-            ->call('openRepositoryChange', $path)->assertSee($before)->assertSee($after);
+            ->assertSee($before)->assertSee($after);
     }
 }

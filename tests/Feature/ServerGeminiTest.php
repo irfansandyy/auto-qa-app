@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\GeminiModelPool;
 use App\Services\GuidedBrowserReview;
 use App\Services\ModelClient;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
@@ -446,6 +447,33 @@ class ServerGeminiTest extends TestCase
         }
 
         $this->assertSame([[$personal, 'personal-key']], $this->recordedAttempts());
+    }
+
+    public function test_configured_gemini_base_url_and_proxy_are_validated_and_applied_only_to_google_requests(): void
+    {
+        config([
+            'autoqa.gemini_base_url' => 'https://gateway.example.test/v1beta/google-ai-studio/',
+            'autoqa.gemini_proxy_url' => 'http://egress:proxy-pass-99@proxy.example.test:3128',
+        ]);
+        $this->assertSame('https://gateway.example.test/v1beta/google-ai-studio', GeminiModelPool::baseUrl());
+        $this->assertSame('http://egress:proxy-pass-99@proxy.example.test:3128', GeminiModelPool::proxyUrl());
+        $this->assertTrue(app(GeminiModelPool::class)->containsCredential('leaked proxy-pass-99'));
+
+        Http::fake([
+            'https://gateway.example.test/v1beta/google-ai-studio/models/gemini-preferred-model:generateContent' => Http::response($this->geminiDecision()),
+        ]);
+
+        $result = $this->serverGemini()->decide('Check.', []);
+
+        $this->assertSame(self::DECISION, $result);
+        Http::assertSent(fn (Request $request) => str_starts_with($request->url(), 'https://gateway.example.test/v1beta/google-ai-studio/models/'));
+
+        config([
+            'autoqa.gemini_base_url' => 'http://insecure.example.test',
+            'autoqa.gemini_proxy_url' => 'ftp://invalid.example.test',
+        ]);
+        $this->assertSame(GeminiModelPool::BASE_URL, GeminiModelPool::baseUrl());
+        $this->assertNull(GeminiModelPool::proxyUrl());
     }
 
     private function serverGemini(): ModelClient

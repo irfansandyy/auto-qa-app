@@ -10,7 +10,7 @@
     <summary class="repo-diff-summary">
         <x-icon name="description" />
         <span class="repo-diff-file">
-            <strong>{{ $change['path'] }}</strong>
+            <strong>{!! str_replace('/', '/<wbr>', e($change['path'])) !!}</strong>
             @if (! empty($change['previous_path']))<small>{{ $change['previous_path'] }}</small>@endif
         </span>
         <span class="repo-diff-counts">
@@ -32,7 +32,7 @@
                             @php
                                 [$oldLine, $newLine] = [(int) $hunk[1], (int) $hunk[2]];
                             @endphp
-                            <tr class="repo-diff-hunk"><td></td><td></td><td><code>{{ $line }}</code></td></tr>
+                            <tr class="repo-diff-hunk"><td class="repo-diff-line"></td><td class="repo-diff-line"></td><td><code>{{ $line }}</code></td></tr>
                         @else
                             @php
                                 $lineType = match ($line[0] ?? '') {

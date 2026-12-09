@@ -2,7 +2,6 @@
     <div class="section-heading">
         <div>
             <h2 id="profile-photo-heading">{{ __('profile.photo') }}</h2>
-            <p>{{ __('profile.photo_description') }}</p>
         </div>
     </div>
 
@@ -13,7 +12,7 @@
     <div class="form-stack">
         <form method="POST" action="{{ route('settings.profile-photo.update') }}" enctype="multipart/form-data" class="form-stack">
             @csrf
-            <div class="field">
+            <div class="field profile-photo-field">
                 <label for="profile-photo">{{ __('profile.photo_choose') }}</label>
                 <input id="profile-photo" name="profile_photo" type="file" accept="image/jpeg,image/png,image/webp" required
                     aria-describedby="profile-photo-requirements @error('profile_photo') profile-photo-error @enderror"
