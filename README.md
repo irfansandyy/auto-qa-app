@@ -84,7 +84,7 @@ Enter the actual Linux username and the absolute path of the existing checkout. 
 DEPLOY_USER=YOUR_LINUX_USER
 REPO_DIR=/home/YOUR_LINUX_USER/auto-qa-app
 GITHUB_REPOSITORY=irfansandyy/auto-qa-app
-HEALTH_URL=https://qa-app.eastasia.cloudapp.azure.com/up
+HEALTH_URL=https://trace-agentic.southeastasia.cloudapp.azure.com/up
 HEALTH_ADDRESS=127.0.0.1
 ```
 

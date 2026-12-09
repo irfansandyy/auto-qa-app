@@ -2,7 +2,7 @@
 set -eu
 
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
-domain=qa-app.eastasia.cloudapp.azure.com
+domain=trace-agentic.southeastasia.cloudapp.azure.com
 
 usage() {
     printf '%s\n' 'Usage: ./deploy/tls.sh issue EMAIL | check | renew' \

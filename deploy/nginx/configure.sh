@@ -2,7 +2,7 @@
 set -eu
 
 configuration_dir=/opt/autoqa/nginx
-certificate_dir=/etc/letsencrypt/live/qa-app.eastasia.cloudapp.azure.com
+certificate_dir=/etc/letsencrypt/live/trace-agentic.southeastasia.cloudapp.azure.com
 active=/etc/nginx/conf.d/default.conf
 
 has_certificate() {
