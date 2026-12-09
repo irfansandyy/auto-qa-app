@@ -29,28 +29,17 @@ GITHUB_APP_PRIVATE_KEY_PATH=/run/autoqa-secrets/github-app.pem
 GITHUB_APP_INSTALLATION_ID=
 ```
 
-## Grant repository access to the Auto QA account
+## Repository permissions and dynamic account access
 
-The server operator should confirm who can use each repository. To find an existing account's numeric ID from a private SSH session, replace `user@example.com` with its registered Auto QA email. The command displays only the ID or `null` if there is no match.
+In the GitHub App's **Repository permissions**, request the full TRACE permission set upfront:
 
-```bash
-docker compose exec -T -e XDG_CONFIG_HOME=/tmp -e XDG_DATA_HOME=/tmp app \
-  php artisan tinker --execute 'dump(\App\Models\User::query()->where("email", "user@example.com")->value("id"));'
-```
+- **Contents**: **Read and write** (for source reading, branches, repair commits, and merges)
+- **Pull requests**: **Read and write** (for opening drafts, marking ready, inline comments, and auto-merge)
+- **Checks**: **Read-only** (for CI check status in the pull request workspace)
+- **Commit statuses**: **Read-only** (for commit status checks in the pull request workspace)
+- **Metadata**: **Read-only** (granted automatically by GitHub)
 
-In the same `.env`, add the repository under that account ID. This example authorizes one repository for account `7`. Use the actual numeric Auto QA account ID, keep existing grants, and use an array for each account's repositories.
-
-```dotenv
-AUTOQA_REPOSITORY_ACCESS='{"7":["owner/target-repo"]}'
-```
-
-For operators who should create branches, commit files, open drafts, or merge in Auto QA, grant both repository access and explicit workspace write access to the same account and repository. Leave this setting empty for read-only workspace accounts. Use Contents and Pull requests read/write on the GitHub App and approve any updated permissions on the installation. [Change GitHub App permissions](https://docs.github.com/en/apps/maintaining-github-apps/modifying-a-github-app-registration#changing-the-permissions-of-a-github-app)
-
-Enable optional Checks and Commit statuses read permissions to show GitHub CI details on the pull request review screen. The app requests these permissions as read-only when it creates a repository-scoped token. [GitHub status checks](https://docs.github.com/en/pull-requests/reference/status-checks)
-
-```dotenv
-AUTOQA_REPOSITORY_WRITE_ACCESS='{"7":["owner/target-repo"]}'
-```
+Users connect their GitHub account in TRACE **Settings** and install the GitHub App on their repositories. TRACE resolves, stores, and refreshes repository access and permission verification dynamically in the database alongside the user's linked GitHub account and installation state—no `.env` access lists or server restarts are needed.
 
 Apply the configuration and verify that the app can read the key.
 
@@ -75,7 +64,7 @@ The GitHub client supports at most five text files and 64 KB of combined changes
 | --- | --- |
 | **Install on GitHub** is missing | Set `GITHUB_APP_SLUG` and recreate the Compose services. |
 | **Setup needed** under **GitHub App** | Set the numeric App ID and configure the server-side PEM path. Check that the file exists and is readable inside the app container. |
-| Auto QA denies repository access | Verify the account's numeric Auto QA ID and the exact `owner/repository` grant. Apply the `.env` changes, then run **Check connection** again. |
+| Auto QA denies repository access | Confirm the user connected their GitHub account in Settings, installed the GitHub App on the repository, and approved all requested permissions, then run **Check connection** again. |
 | GitHub HTTP 401 | Check the numeric App ID, RSA key, and server clock. |
 | GitHub HTTP 403 or read-only access | Check whether the installation owner approved the updated permissions. For writes, check Contents and Pull requests access, repository rules, and GitHub rate limits. |
 | GitHub HTTP 404 or empty repository | Use the repository's root URL and confirm the installation includes it. Add an initial commit if the repository is empty. |

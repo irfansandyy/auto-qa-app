@@ -1,6 +1,6 @@
 <div class="workspace" x-data="traceWorkspace" x-on:qa-run-queued.window="useRunUrl($event.detail.url)">
     @if ($pollRuns)
-        <span wire:key="active-run-poller" wire:poll.5s="refreshRunStatus" hidden></span>
+        <span wire:key="active-run-poller" wire:poll.3s="refreshRunStatus" hidden></span>
     @endif
 
     <aside class="sidebar" aria-label="{{ __('ui.workspace_navigation') }}">
@@ -304,6 +304,14 @@
                             @elseif ($runConfigurationIssue === __('qa-workflow.repair_requires_focus'))
                                 <button class="inline-link" type="button" wire:click="setPanel('rules')">{{ __('qa-workflow.edit_focus') }}</button>
                             @endif
+                            @if ($runMode === \App\Models\QaRun::CHECK_AND_FIX && in_array($runConfigurationIssue, [
+                                __('qa-workflow.repair_reasons.model_unavailable'),
+                                __('repository-access.denied'),
+                                __('qa-workflow.repair_requires_focus'),
+                                __('qa-workflow.repair_requires_project'),
+                            ], true))
+                                <button class="inline-link" type="button" wire:click="switchToChecksOnly">{{ __('ui.switch_to_checks_only') }}</button>
+                            @endif
                         </div>
                     @elseif (filled($runGuidance) && ! $modelReady)
                         <div class="notice notice-warning">
@@ -327,7 +335,17 @@
                                     </a>
                                 </div>
                             </div>
-                            <span class="project-target">{{ $project->target_mode === 'local' ? __('ui.local_target') : __('ui.public_target') }}</span>
+                            <div class="project-connection-bar">
+                                <span class="project-target">{{ $project->target_mode === 'local' ? __('ui.local_target') : __('ui.public_target') }}</span>
+                                <span class="badge badge-{{ $repositoryReadiness['tone'] }}" data-connection-state="{{ $repositoryReadiness['state'] }}">
+                                    {{ $repositoryReadiness['label'] }}
+                                </span>
+                                <button class="button button-secondary button-compact" type="button" wire:click="checkConnection" wire:loading.attr="disabled" wire:target="checkConnection">
+                                    <x-icon name="refresh" />
+                                    <span wire:loading.remove wire:target="checkConnection">{{ __('ui.check_connection') }}</span>
+                                    <span wire:loading wire:target="checkConnection">{{ __('ui.checking_access') }}</span>
+                                </button>
+                            </div>
                         </div>
                         <details class="run-options" wire:ignore.self @if (! $run) open @endif
                             x-on:keydown.escape.stop="if ($el.open) { $el.open = false; $el.querySelector(':scope > summary')?.focus() }">
@@ -352,39 +370,11 @@
                                 @if ($canFixProject && $runMode === 'check_and_fix')
                                     <p>{{ __($project->repair_policy === 'suggest_only' ? 'ui.suggest_only_description' : 'qa-workflow.publication_help.'.$publicationMode) }}</p>
                                 @endif
-                                <button class="text-link" type="button" wire:click="checkConnection" wire:loading.attr="disabled" wire:target="checkConnection">
-                                    {{ __('ui.check_connection') }}
-                                </button>
                             </div>
                         </details>
                     </section>
 
-                    @if ($connection)
-                        <div class="notice {{ $connection['ok'] && ($connection['can_push'] || ! $project->repository_url) ? 'notice-success' : 'notice-warning' }}" role="status">
-                            <p>{{ $connection['message'] }}</p>
-                            @if (! empty($connection['needs_repository_grant']))
-                                <div class="managed-project-actions">
-                                    @if (config('github.client_id') && config('github.client_secret'))
-                                        <a class="inline-link" href="{{ route('dashboard', ['panel' => 'settings']) }}#github-connection">{{ __('dashboard-panels.github.account_settings') }}</a>
-                                    @endif
-                                    <a class="inline-link" href="{{ route('docs.github-app') }}#approve">{{ __('dashboard-panels.project.get_repository_access') }}</a>
-                                </div>
-                            @elseif (filled($connection['head_sha'] ?? null))
-                                <dl class="connection-details">
-                                    @if (filled($connection['branch'] ?? null))
-                                        <div>
-                                            <dt>{{ __('ui.base_branch') }}</dt>
-                                            <dd><code>{{ $connection['branch'] }}</code></dd>
-                                        </div>
-                                    @endif
-                                    <div>
-                                        <dt>{{ __('dashboard-panels.runs.branch_head') }}</dt>
-                                        <dd><code>{{ $connection['head_sha'] }}</code></dd>
-                                    </div>
-                                </dl>
-                            @endif
-                        </div>
-                    @endif
+                    @include('partials.connection-status-notice', ['connection' => $connection, 'repositoryUrl' => $project->repository_url])
                     <div class="run-layout {{ $runs->isEmpty() ? 'is-empty' : '' }}">
                         @if ($runs->isNotEmpty())
                             <aside class="run-aside">
@@ -485,6 +475,10 @@
                                         <button class="text-link danger-link" type="button" wire:click="cancelRun({{ $run->id }})" wire:loading.attr="disabled" wire:target="cancelRun">{{ __('ui.cancel_run') }}</button>
                                     @endif
                                 </div>
+
+                                @if (! $runFinished)
+                                    @include('partials.run-live-progress')
+                                @endif
 
                                 @if ($run->error)
                                     <div class="notice notice-error" role="alert">{{ $run->error }}</div>

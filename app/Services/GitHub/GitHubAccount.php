@@ -60,11 +60,42 @@ class GitHubAccount
         $user->forceFill(['github_id' => $id, 'github_login' => $login, 'github_credentials' => $credentials])->save();
     }
 
-    /** @return array{read: bool, write: bool} */
+    /**
+     * Inspect both the user's OAuth repository access and the GitHub App installation permissions.
+     *
+     * @return array{
+     *     read: bool,
+     *     write: bool,
+     *     full_access: bool,
+     *     oauth_connected: bool,
+     *     installation_id: ?int,
+     *     installation_url: ?string,
+     *     permissions: array<string, string>,
+     *     missing_permissions: list<string>,
+     *     pending_permissions: list<string>,
+     *     user_can_write: bool,
+     *     archived: bool,
+     *     disabled: bool,
+     * }
+     */
     public function repositoryPermissions(User $user, string $url): array
     {
-        $denied = ['read' => false, 'write' => false];
-        if (! $user->exists || $user->github_id === null || ! self::hasOAuthCredentials()) {
+        $oauthConnected = $user->exists && $user->github_id !== null && is_string($user->getRawOriginal('github_credentials'));
+        $denied = [
+            'read' => false,
+            'write' => false,
+            'full_access' => false,
+            'oauth_connected' => $oauthConnected,
+            'installation_id' => null,
+            'installation_url' => GitHubAppClient::installationUrl(),
+            'permissions' => [],
+            'missing_permissions' => array_keys(GitHubAppClient::REQUIRED_PERMISSIONS),
+            'pending_permissions' => [],
+            'user_can_write' => false,
+            'archived' => false,
+            'disabled' => false,
+        ];
+        if (! $oauthConnected || ! self::hasOAuthCredentials()) {
             return $denied;
         }
 
@@ -74,9 +105,9 @@ class GitHubAccount
             if ($token === null) {
                 return $denied;
             }
-            $installation = $this->app->installationIdForRepository($url);
+            $installation = $this->app->installationSummaryForRepository($url);
             for ($page = 1; $page <= 10; $page++) {
-                $response = $this->api('/user/installations/'.$installation.'/repositories', $token, ['per_page' => 100, 'page' => $page]);
+                $response = $this->api('/user/installations/'.$installation['id'].'/repositories', $token, ['per_page' => 100, 'page' => $page]);
                 $repositories = $response->json('repositories');
                 if (! $response->ok() || ! is_array($repositories)) {
                     return $denied;
@@ -84,11 +115,36 @@ class GitHubAccount
                 foreach ($repositories as $entry) {
                     $name = $entry['full_name'] ?? null;
                     if (is_string($name) && strcasecmp($name, $repository['full_name']) === 0) {
-                        $read = ($entry['permissions']['pull'] ?? false) === true;
-                        $write = $read && ($entry['permissions']['push'] ?? false) === true
-                            && ! ($entry['archived'] ?? false) && ! ($entry['disabled'] ?? false);
+                        $userRead = ($entry['permissions']['pull'] ?? false) === true;
+                        $archived = (bool) ($entry['archived'] ?? false);
+                        $disabled = (bool) ($entry['disabled'] ?? false);
+                        $userWrite = $userRead && ($entry['permissions']['push'] ?? false) === true && ! $archived && ! $disabled;
+                        if (! $userRead) {
+                            return $denied;
+                        }
 
-                        return ['read' => $read, 'write' => $write];
+                        $appRead = in_array($installation['permissions']['contents'] ?? 'none', ['read', 'write'], true)
+                            && ($installation['can_read_metadata'] ?? false);
+                        $appWrite = ($installation['can_write_contents'] ?? false)
+                            && ($installation['can_write_pull_requests'] ?? false);
+                        $read = $userRead && $appRead;
+                        $write = $read && $userWrite && $appWrite;
+                        $fullAccess = $write && ($installation['all_granted'] ?? false);
+
+                        return [
+                            'read' => $read,
+                            'write' => $write,
+                            'full_access' => $fullAccess,
+                            'oauth_connected' => true,
+                            'installation_id' => $installation['id'],
+                            'installation_url' => $installation['installation_url'],
+                            'permissions' => $installation['permissions'],
+                            'missing_permissions' => $installation['missing_permissions'],
+                            'pending_permissions' => $installation['pending_permissions'],
+                            'user_can_write' => $userWrite,
+                            'archived' => $archived,
+                            'disabled' => $disabled,
+                        ];
                     }
                 }
                 if (count($repositories) < 100 || (is_int($response->json('total_count')) && $response->json('total_count') <= $page * 100)) {

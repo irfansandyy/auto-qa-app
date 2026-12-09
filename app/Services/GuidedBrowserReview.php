@@ -50,7 +50,7 @@ PROMPT;
         ];
     }
 
-    public function review(QaRun $run, callable $assertActive, callable $progress, ?callable $sourceReference = null, ?callable $observeRules = null, ?ModelClient $model = null): array
+    public function review(QaRun $run, callable $assertActive, callable $progress, ?callable $sourceReference = null, ?callable $observeRules = null, ?ModelClient $model = null, ?callable $observeLink = null): array
     {
         $credentials = $run->target_credentials ?? [];
         $secrets = GuidedRunInput::secrets($credentials);
@@ -59,7 +59,7 @@ PROMPT;
         $timeLimit = $extended ? 960 : 360;
         $deadline = microtime(true) + $timeLimit;
         $steps = $observations = 0;
-        $history = $scenarios = $diagnostics = $artifacts = $pages = $source = $rules = [];
+        $history = $scenarios = $diagnostics = $artifacts = $pages = $observedUrls = $source = $rules = [];
         $session = $sourceSha = $summary = $preview = null;
         $sourceConflict = false;
         $signingIn = false;
@@ -87,8 +87,11 @@ PROMPT;
                 $pages[$state['snapshot']['url']] = true;
             }
             if ($observeRules !== null) {
-                $state['snapshot'] = $observeRules($session, $state['snapshot']);
+                $state['snapshot'] = $observeRules($session, $state['snapshot'], true);
                 $sourceSha = $this->observeRevision($state, $sourceSha, $sourceConflict);
+                if (isset($state['snapshot']['url'])) {
+                    $observedUrls[$state['snapshot']['url']] = true;
+                }
             }
             $guidance = $this->clean(GuidedRunInput::guidance($run->guidance), $secrets);
             $rules = array_map(fn (array $rule): array => array_intersect_key($rule, array_flip(['id', 'sector', 'check'])),
@@ -159,8 +162,14 @@ PROMPT;
                                 $sourceSha = $this->observeRevision($state, $sourceSha, $sourceConflict);
                                 $preview = $state['preview_artifact'] ?? null;
                                 $observations++;
-                                if (isset($state['snapshot']['url'])) {
-                                    $pages[$state['snapshot']['url']] = true;
+                                $currentUrl = $state['snapshot']['url'] ?? null;
+                                if (is_string($currentUrl)) {
+                                    $pages[$currentUrl] = true;
+                                    if ($observeRules !== null && ! isset($observedUrls[$currentUrl])) {
+                                        $state['snapshot'] = $observeRules($session, $state['snapshot'], false);
+                                        $sourceSha = $this->observeRevision($state, $sourceSha, $sourceConflict);
+                                        $observedUrls[$currentUrl] = true;
+                                    }
                                 }
                                 $output = $this->observation($state);
                                 $progress(match ($name) {
@@ -192,6 +201,14 @@ PROMPT;
                 $old = count($history) - 3;
                 foreach ($history[$old]['results'] ?? [] as $index => $result) {
                     unset($history[$old]['results'][$index]['output']['images']);
+                }
+            }
+            if ($observeLink !== null && is_string($session) && is_array($state['snapshot'] ?? null)) {
+                $assertActive();
+                try {
+                    $observeLink($session, $state['snapshot']);
+                } catch (RuntimeException) {
+                    // Preserve already observed browser coverage if link verification throws.
                 }
             }
         } catch (RuntimeException $exception) {

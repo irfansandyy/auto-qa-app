@@ -56,8 +56,11 @@ class QaSectors
 
                 continue;
             }
+            $completed = ['reviewed', 'empty', 'no_supported_lockfiles'];
             $status = match (true) {
-                count(array_filter($results, static fn (string $status): bool => $status === 'reviewed')) === count($results) => 'reviewed',
+                count(array_filter($results, static fn (string $status): bool => in_array($status, $completed, true))) === count($results)
+                    && in_array('reviewed', $results, true) => 'reviewed',
+                count(array_filter($results, static fn (string $status): bool => in_array($status, ['empty', 'no_supported_lockfiles'], true))) === count($results) => 'empty',
                 array_intersect($results, ['reviewed', 'partial']) !== [] => 'partial',
                 array_intersect($results, ['unavailable', 'unauthorized']) !== [] => 'unavailable',
                 default => 'skipped',

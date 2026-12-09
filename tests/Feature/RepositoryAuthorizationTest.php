@@ -11,6 +11,7 @@ use App\Services\GitHub\GitHubAppClient;
 use App\Services\ModelClient;
 use App\Services\QaAgent;
 use App\Services\RepairSandbox;
+use App\Services\RepositoryAccess;
 use App\Services\TargetPolicy;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Http;
@@ -30,7 +31,6 @@ class RepositoryAuthorizationTest extends TestCase
     {
         parent::setUp();
         $this->withoutVite();
-        config()->set('repository-access.grants', []);
         Http::preventStrayRequests();
     }
 
@@ -40,7 +40,7 @@ class RepositoryAuthorizationTest extends TestCase
         $other = User::factory()->create();
         Project::factory()->for($owner)->create(['repository_url' => self::REPOSITORY]);
         $copied = Project::factory()->for($other)->create(['repository_url' => self::REPOSITORY]);
-        config()->set('repository-access.grants', [$owner->id => ['example/private-repository']]);
+        app(RepositoryAccess::class)->grant($owner, 'example/private-repository');
         $this->mock(TargetPolicy::class)->shouldReceive('assertAllowed')->once()->with($copied->website_url, $copied->target_mode);
         $this->mock(GitHubAppClient::class)->shouldNotReceive('inspectRepository');
 
@@ -57,8 +57,7 @@ class RepositoryAuthorizationTest extends TestCase
     {
         $owner = User::factory()->create();
         $project = Project::factory()->for($owner)->create(['repository_url' => self::REPOSITORY]);
-        config(['repository-access.grants' => [$owner->id => ['example/private-repository']],
-            'repository-access.write_grants' => [$owner->id => ['example/private-repository']]]);
+        app(RepositoryAccess::class)->grant($owner, 'example/private-repository', write: true);
         $this->mock(TargetPolicy::class)->shouldReceive('assertAllowed')->once()->with($project->website_url, $project->target_mode);
         $this->mock(GitHubAppClient::class)->shouldReceive('inspectRepository')->once()->with(self::REPOSITORY)->andReturn([
             'full_name' => 'example/private-repository', 'can_push' => true, 'default_branch' => 'main', 'head_sha' => self::BASE_SHA,
@@ -75,7 +74,7 @@ class RepositoryAuthorizationTest extends TestCase
     {
         $owner = User::factory()->create();
         $other = User::factory()->create();
-        config()->set('repository-access.grants', [$owner->id => ['example/private-repository']]);
+        app(RepositoryAccess::class)->grant($owner, 'example/private-repository');
         $project = Project::factory()->for($other)->local()->publishing()->create(['repository_url' => self::REPOSITORY]);
         $run = QaRun::factory()->for($project)->create();
         [$model, $github, $sandbox] = $this->prepareInitialServerFailure($run);
@@ -102,8 +101,7 @@ class RepositoryAuthorizationTest extends TestCase
     public function test_revoking_repository_access_during_verification_prevents_commit_and_pull_request_publication(): void
     {
         $owner = User::factory()->create();
-        config(['repository-access.grants' => [$owner->id => ['example/private-repository']],
-            'repository-access.write_grants' => [$owner->id => ['example/private-repository']]]);
+        app(RepositoryAccess::class)->grant($owner, 'example/private-repository', write: true);
         $project = Project::factory()->for($owner)->local()->publishing()->create(['repository_url' => self::REPOSITORY]);
         $run = QaRun::factory()->for($project)->create();
         [$model, $github, $sandbox] = $this->prepareInitialServerFailure($run);
@@ -125,8 +123,8 @@ class RepositoryAuthorizationTest extends TestCase
             $github->shouldNotReceive($method);
         }
         $sandbox->shouldReceive('ready')->once()->andReturn(true);
-        $sandbox->shouldReceive('verify')->once()->andReturnUsing(function () use ($files): array {
-            config()->set('repository-access.grants', []);
+        $sandbox->shouldReceive('verify')->once()->andReturnUsing(function () use ($files, $owner): array {
+            app(RepositoryAccess::class)->revoke($owner, 'example/private-repository');
 
             return [
                 'passed' => true, 'source_sha' => self::BASE_SHA, 'patch_sha256' => hash('sha256', json_encode($files)),

@@ -8,6 +8,7 @@ use App\Models\Project;
 use App\Models\QaRun;
 use App\Models\User;
 use App\Services\GitHub\GitHubAppClient;
+use App\Services\RepositoryAccess;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
@@ -97,12 +98,24 @@ class RepositoryWorkspaceTest extends TestCase
 
     public function test_file_explorer_offers_connection_help_and_opens_with_a_verified_github_grant(): void
     {
-        config(['repository-access.grants' => [], 'repository-access.write_grants' => [],
-            'github.client_id' => 'example-client', 'github.client_secret' => 'example-secret']);
+        config(['github.client_id' => 'example-client', 'github.client_secret' => 'example-secret']);
         $project = Project::factory()->create(['repository_url' => self::REPOSITORY]);
         $settingsUrl = route('dashboard', ['project' => $project->id, 'panel' => 'settings']).'#github-connection';
         $github = $this->mockFileWorkspace();
-        $github->shouldReceive('installationIdForRepository')->with(self::REPOSITORY)->andReturn(42);
+        $github->shouldReceive('installationSummaryForRepository')->with(self::REPOSITORY)->andReturn([
+            'id' => 42,
+            'installation_url' => 'https://github.com/settings/installations/42',
+            'permissions' => ['contents' => 'read', 'metadata' => 'read', 'pull_requests' => 'none', 'checks' => 'none', 'statuses' => 'none'],
+            'missing_permissions' => ['contents', 'pull_requests', 'checks', 'statuses'],
+            'pending_permissions' => [],
+            'all_missing' => ['contents', 'pull_requests', 'checks', 'statuses'],
+            'all_granted' => false,
+            'can_write_contents' => false,
+            'can_write_pull_requests' => false,
+            'can_read_checks' => false,
+            'can_read_statuses' => false,
+            'can_read_metadata' => true,
+        ]);
         Http::fake(['https://api.github.com/user/installations/42/repositories*' => Http::response([
             'repositories' => [['full_name' => 'example/workspace', 'permissions' => ['pull' => true, 'push' => false]]],
         ])]);
@@ -131,7 +144,7 @@ class RepositoryWorkspaceTest extends TestCase
         $github->shouldNotReceive('commitWorkspaceFile');
         $workspace = Livewire::actingAs($project->user)->test(RepositoryWorkspace::class, ['section' => 'files', 'projectId' => $project->id]);
 
-        config(['repository-access.grants' => []]);
+        app(RepositoryAccess::class)->revoke($project->user, 'example/workspace');
 
         $workspace->call('loadRepository')->assertForbidden();
     }
@@ -149,7 +162,7 @@ class RepositoryWorkspaceTest extends TestCase
             ->set('repositoryEditorContent', "<?php echo 'Changed';\n")
             ->set('repositoryCommitMessage', 'Fix form');
 
-        config(['repository-access.grants' => [$project->user_id => ['example/workspace', 'example/new-workspace']]]);
+        app(RepositoryAccess::class)->grant($project->user, 'example/new-workspace', write: true);
         $project->update(['repository_url' => 'https://github.com/example/new-workspace']);
 
         $workspace->call('commitRepositoryFile')->assertStatus(409);
@@ -352,10 +365,7 @@ class RepositoryWorkspaceTest extends TestCase
     private function projectWithGrant(bool $write = true): Project
     {
         $operator = User::factory()->create();
-        config([
-            'repository-access.grants' => [$operator->id => ['example/workspace']],
-            'repository-access.write_grants' => $write ? [$operator->id => ['example/workspace']] : [],
-        ]);
+        app(RepositoryAccess::class)->grant($operator, 'example/workspace', write: $write);
 
         return Project::factory()->for($operator)->create(['repository_url' => self::REPOSITORY]);
     }

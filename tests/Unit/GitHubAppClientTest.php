@@ -111,6 +111,40 @@ class GitHubAppClientTest extends TestCase
         $this->assertFalse((new GitHubAppClient)->inspectRepository(self::REPOSITORY)['can_push']);
     }
 
+    public function test_partial_permissions_never_report_can_push_and_distinguish_missing_from_pending(): void
+    {
+        $this->fakeApi([
+            'GET /repos/student/demo/installation' => [
+                'id' => 42,
+                'html_url' => 'https://github.com/settings/installations/42',
+                'permissions' => ['contents' => 'write', 'metadata' => 'read'],
+            ],
+            'POST /app/installations/42/access_tokens' => [
+                'token' => 'installation-token',
+                'expires_at' => gmdate('c', time() + 3600),
+                'permissions' => ['contents' => 'write', 'metadata' => 'read'],
+            ],
+            'GET /app' => [
+                'slug' => 'student-autoqa',
+                'permissions' => [
+                    'contents' => 'write',
+                    'pull_requests' => 'write',
+                    'checks' => 'read',
+                    'statuses' => 'read',
+                    'metadata' => 'read',
+                ],
+            ],
+        ]);
+
+        $inspected = (new GitHubAppClient)->inspectRepository(self::REPOSITORY);
+
+        $this->assertFalse($inspected['can_push']);
+        $this->assertFalse($inspected['all_permissions_granted']);
+        $this->assertSame([], $inspected['missing_permissions']);
+        $this->assertSame(['pull_requests', 'checks', 'statuses'], $inspected['pending_permissions']);
+        $this->assertSame('https://github.com/settings/installations/42', $inspected['installation_url']);
+    }
+
     public function test_app_installation_grants_allow_publication_without_a_generic_repository_push_role(): void
     {
         $this->fakeApi(['GET /repos/student/demo' => ['default_branch' => 'main', 'permissions' => ['push' => false]]]);
@@ -733,6 +767,8 @@ class GitHubAppClientTest extends TestCase
     public function test_missing_optional_check_permissions_do_not_mislabel_unavailable_checks_as_failed(): void
     {
         $this->fakeApi([
+            'GET /repos/student/demo/installation' => ['id' => 42, 'permissions' => ['contents' => 'write', 'pull_requests' => 'write', 'metadata' => 'read']],
+            'POST /app/installations/42/access_tokens' => ['token' => 'installation-token', 'expires_at' => gmdate('c', time() + 3600), 'permissions' => ['contents' => 'write', 'pull_requests' => 'write', 'metadata' => 'read']],
             'POST /graphql' => $this->pullQualityFixture(self::BASE),
             'GET /repos/student/demo/rules/branches/main' => [['type' => 'required_status_checks', 'parameters' => [
                 'required_status_checks' => [['context' => 'Unit tests']],
@@ -955,8 +991,8 @@ class GitHubAppClientTest extends TestCase
     private function fakeApi(array $overrides = []): void
     {
         $fixtures = [
-            'GET /repos/student/demo/installation' => ['id' => 42, 'permissions' => ['contents' => 'write', 'pull_requests' => 'write', 'metadata' => 'read', 'actions' => 'write']],
-            'POST /app/installations/42/access_tokens' => ['token' => 'installation-token', 'expires_at' => gmdate('c', time() + 3600), 'permissions' => ['contents' => 'write', 'pull_requests' => 'write']],
+            'GET /repos/student/demo/installation' => ['id' => 42, 'permissions' => ['contents' => 'write', 'pull_requests' => 'write', 'checks' => 'read', 'statuses' => 'read', 'metadata' => 'read', 'actions' => 'write']],
+            'POST /app/installations/42/access_tokens' => ['token' => 'installation-token', 'expires_at' => gmdate('c', time() + 3600), 'permissions' => ['contents' => 'write', 'pull_requests' => 'write', 'checks' => 'read', 'statuses' => 'read', 'metadata' => 'read']],
             'GET /repos/student/demo' => ['default_branch' => 'main', 'permissions' => ['push' => true]],
             'GET /repos/student/demo/git/ref/heads/main' => ['object' => ['sha' => self::BASE]],
             'GET /repos/student/demo/git/commits/'.self::BASE => ['tree' => ['sha' => self::TREE]],

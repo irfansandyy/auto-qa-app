@@ -108,6 +108,24 @@
                 <p class="guide-callout">{{ __('ui.website_only_description') }}</p>
             @endif
 
+            @if ($editingProjectId)
+                <div class="project-form-connection">
+                    <div class="project-connection-bar">
+                        <span class="field-hint">{{ __('ui.connection_status_label') }}</span>
+                        <span class="badge badge-{{ $repositoryReadiness['tone'] }}" data-connection-state="{{ $repositoryReadiness['state'] }}">
+                            {{ $repositoryReadiness['label'] }}
+                        </span>
+                    </div>
+                    <button class="button button-secondary button-compact" type="button" wire:click="checkConnection" wire:loading.attr="disabled" wire:target="checkConnection">
+                        <x-icon name="refresh" />
+                        <span wire:loading.remove wire:target="checkConnection">{{ __('ui.check_connection') }}</span>
+                        <span wire:loading wire:target="checkConnection">{{ __('ui.checking_access') }}</span>
+                    </button>
+                </div>
+
+                @include('partials.connection-status-notice', ['connection' => $connection, 'repositoryUrl' => $repositoryUrl])
+            @endif
+
             <div class="form-actions">
                 <button class="button button-primary" type="submit" wire:loading.attr="disabled" wire:target="saveProject">
                     <span wire:loading.remove wire:target="saveProject">{{ $editingProjectId ? __('ui.save_changes') : __('ui.save_project') }}</span>

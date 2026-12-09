@@ -9,6 +9,7 @@ use App\Services\GitHub\GitHubAppClient;
 use App\Services\ModelClient;
 use App\Services\QaAgent;
 use App\Services\RepairSandbox;
+use App\Services\RepositoryAccess;
 use App\Services\RepositoryReview;
 use App\Services\TargetPolicy;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
@@ -1184,8 +1185,7 @@ class QaAgentTest extends TestCase
     private function expectAutomaticRepairProposal(QaRun $run, MockInterface $model, MockInterface $github, string $failedPage, bool $usesLatest = false, ?array $expectedMemory = null): array
     {
         $project = $run->project;
-        config(['repository-access.grants' => [$project->user_id => ['example/laravel-demo']],
-            'repository-access.write_grants' => [$project->user_id => ['example/laravel-demo']]]);
+        app(RepositoryAccess::class)->grant($project->user, 'example/laravel-demo', write: true);
         $files = [self::SOURCE_PATH => '<?php // Repair observed page output', self::TEST_PATH => '<?php // Exercise the failing GET page'];
         $model->shouldReceive('forUser')->once()->withArgs(fn ($user): bool => $user->is($project->user))->andReturnSelf();
         $model->shouldReceive('ready')->once()->andReturnTrue();
@@ -1261,8 +1261,7 @@ class QaAgentTest extends TestCase
     private function prepareRepair(QaRun $run, array $verificationOverrides = [], bool $serverError = false): array
     {
         $project = $run->project;
-        config(['repository-access.grants' => [$project->user_id => ['example/laravel-demo']],
-            'repository-access.write_grants' => [$project->user_id => ['example/laravel-demo']]]);
+        app(RepositoryAccess::class)->grant($project->user, 'example/laravel-demo', write: true);
         $snapshot = array_merge($this->snapshot($project), ['source_sha' => self::BASE_SHA]);
         if ($serverError) {
             $snapshot['elements'][] = ['id' => 'e1-2', 'tag' => 'button', 'role' => '', 'label' => '', 'text' => 'Register', 'type' => 'submit'];

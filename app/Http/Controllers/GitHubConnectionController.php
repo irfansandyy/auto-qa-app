@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\GitHub\GitHubAccount;
+use App\Services\RepositoryAccess;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -45,6 +46,7 @@ class GitHubConnectionController extends Controller
 
         try {
             $github->connect($request->user(), $code, $link['verifier'], $callback);
+            app(RepositoryAccess::class)->syncUserProjects($request->user());
         } catch (ConnectionException|RuntimeException) {
             return $this->settings()->withErrors(['github' => __('repository-access.connection_failed')]);
         }
@@ -56,6 +58,7 @@ class GitHubConnectionController extends Controller
     {
         $request->session()->forget('github_link');
         $request->user()->forceFill(['github_id' => null, 'github_login' => null, 'github_credentials' => null])->save();
+        app(RepositoryAccess::class)->clearGitHubGrants($request->user());
 
         return $this->settings()->with('githubStatus', __('repository-access.disconnected'));
     }

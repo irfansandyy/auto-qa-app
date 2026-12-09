@@ -74,6 +74,7 @@ class QaAgent
                 $this->targets->assertAllowed($project->website_url, $project->target_mode);
             }
             $this->updateActive($run, ['status' => 'testing', 'started_at' => now(), 'error' => null]);
+            $this->recordProgress($run, 'scanning_website', 'Opening the website and starting browser checks.', 15, ['pages_audited' => 0]);
             if (! $run->automatic) {
                 $this->userModel($project);
             }
@@ -237,8 +238,111 @@ class QaAgent
         $sourceSha = $journey['snapshot']['source_sha'] ?? null;
         $guided = null;
         $planningReference = null;
+        $guidedAudit = [
+            'frontend' => ['status' => 'not_checked', 'pages_reviewed' => 0],
+            'hardening' => ['status' => 'not_checked'],
+            'performance' => ['status' => 'not_checked', 'pages_reviewed' => 0, 'metrics' => []],
+        ];
+        $guidedFrontendAttempts = 0;
+        $guidedPerformanceAttempts = 0;
+        $guidedPerformancePartial = false;
+        $guidedPagesObserved = 0;
+        $guidedVisitedUrls = [];
+
         if ($usesNativeBrowser) {
-            $guided = app(GuidedBrowserReview::class)->review($run, fn () => $this->assertActive($run),
+            $observeRules = function (string $session, array $snapshot, bool $isFirstPage = false) use (
+                $run,
+                $sectors,
+                &$guidedAudit,
+                &$guidedFrontendAttempts,
+                &$guidedPerformanceAttempts,
+                &$guidedPerformancePartial,
+                &$guidedPagesObserved,
+                &$guidedVisitedUrls
+            ): array {
+                app(RuleExecution::class)->document($run, $snapshot);
+                $pageSectors = $isFirstPage
+                    ? array_values(array_intersect($sectors, ['security', 'ui', 'ux', 'performance']))
+                    : array_values(array_intersect($sectors, ['ui', 'ux', 'performance']));
+                $url = $snapshot['url'] ?? null;
+                if (is_string($url)) {
+                    $guidedVisitedUrls[] = $url;
+                }
+                if ($pageSectors !== [] && is_string($url)
+                    && is_int($snapshot['document_status'] ?? null) && $snapshot['document_status'] >= 200 && $snapshot['document_status'] < 300) {
+                    $guidedFrontendAttempts += array_intersect($pageSectors, ['ui', 'ux']) !== [] ? 1 : 0;
+                    $guidedPerformanceAttempts += in_array('performance', $pageSectors, true) ? 1 : 0;
+                    $guidedPagesObserved++;
+                    $review = $this->inspectPage($run, $session, $url, $pageSectors);
+                    if ($review['frontend']['status'] === 'reviewed') {
+                        $guidedAudit['frontend'] = [
+                            ...$review['frontend'],
+                            'pages_reviewed' => $guidedAudit['frontend']['pages_reviewed'] + 1,
+                        ];
+                    }
+                    if ($isFirstPage && $review['hardening']['status'] !== 'not_checked') {
+                        $guidedAudit['hardening'] = $review['hardening'];
+                    }
+                    if (in_array($review['performance']['status'], ['reviewed', 'partial'], true)) {
+                        $guidedAudit['performance']['pages_reviewed']++;
+                        $guidedPerformancePartial = $guidedPerformancePartial || $review['performance']['status'] === 'partial';
+                        foreach ($review['performance']['metrics'] as $metric => $value) {
+                            $guidedAudit['performance']['metrics'][$metric] = max($value, $guidedAudit['performance']['metrics'][$metric] ?? 0);
+                        }
+                    }
+                    $this->recordProgress(
+                        $run,
+                        'scanning_website',
+                        'Scanned website page and audited accessibility, layout, and security signals.',
+                        min(45, 18 + ($guidedPagesObserved * 6)),
+                        ['pages_audited' => $guidedPagesObserved],
+                    );
+
+                    return $review['snapshot'] ?? $snapshot;
+                }
+
+                return $snapshot;
+            };
+
+            $observeLink = function (string $session, array $snapshot) use ($run, $sectors, &$guidedVisitedUrls): void {
+                if (! in_array('ux', $sectors, true)) {
+                    return;
+                }
+                $linkRule = $run->fresh()?->report['rule_results']['ux.visible-link-destination'] ?? null;
+                if (($linkRule['status'] ?? null) !== 'pending') {
+                    return;
+                }
+                $visited = array_values(array_unique(array_filter([...$guidedVisitedUrls, $snapshot['url'] ?? null], 'is_string')));
+                $link = $this->nextAutomaticLink($snapshot, $this->targets->origin($run->project->website_url), $visited, GuidedRunInput::guidance($run->guidance), []);
+                if ($link === null || ! isset($link['target']['id'])) {
+                    return;
+                }
+                $linkState = $this->browser->act($session, ['tool' => 'follow_link', 'url' => $link['url'], 'id' => $link['target']['id']]);
+                if (($linkState['assertion']['type'] ?? null) === 'link') {
+                    $success = ($linkState['assertion']['passed'] ?? false) === true;
+                    app(RuleExecution::class)->link($run, $linkState['snapshot'], $link['url'], $success);
+                    if (! $success && (($linkState['assertion']['navigated'] ?? false) === false || ($linkState['snapshot']['document_status'] ?? 500) < 400)) {
+                        $run->findings()->create([
+                            'title' => 'A visible link did not open its page',
+                            'severity' => 'medium',
+                            'status' => 'observed',
+                            'expected' => 'Activating the link opens an ordinary page with visible content.',
+                            'actual' => 'The browser did not observe the expected page after activating the link.',
+                            'evidence' => [
+                                'sector' => 'ux',
+                                'rule' => 'ux.visible-link-destination',
+                                'category' => 'frontend',
+                                'url' => $link['url'],
+                                'artifact' => $this->previewArtifact($linkState),
+                            ],
+                        ]);
+                    }
+                }
+            };
+
+            $guided = app(GuidedBrowserReview::class)->review(
+                $run,
+                fn () => $this->assertActive($run),
                 fn (string $summary, array $state = []) => $this->step($run, 'action', $summary, $state === [] ? [] : [
                     ...($this->previewArtifact($state) ? ['preview_artifact' => $this->previewArtifact($state)] : []),
                     'guided' => true,
@@ -249,17 +353,22 @@ class QaAgent
                     }
 
                     return $planningReference = $this->resolveSourceReference($run, $guidedSha ?? $sourceSha) ?? [];
-                }, isset($run->report['setup']) ? function (string $session, array $snapshot) use ($run, $sectors): array {
-                    app(RuleExecution::class)->document($run, $snapshot);
-                    $selected = array_values(array_intersect($sectors, ['ui', 'ux', 'security', 'performance']));
-                    if ($selected !== [] && is_string($snapshot['url'] ?? null)
-                        && is_int($snapshot['document_status'] ?? null) && $snapshot['document_status'] >= 200 && $snapshot['document_status'] < 300) {
-                        return $this->inspectPage($run, $session, $snapshot['url'], $selected)['snapshot'] ?? $snapshot;
-                    }
-
-                    return $snapshot;
-                } : null, $this->userModel($run->project));
+                },
+                $observeRules,
+                $this->userModel($run->project),
+                $observeLink,
+            );
             $this->updateActive($run, ['target_credentials' => null]);
+            if ($guidedFrontendAttempts > 0 && $guidedAudit['frontend']['pages_reviewed'] !== $guidedFrontendAttempts) {
+                $guidedAudit['frontend']['status'] = $guidedAudit['frontend']['pages_reviewed'] === 0 ? 'unavailable' : 'partial';
+            }
+            if ($guidedPerformanceAttempts > 0) {
+                $guidedAudit['performance']['status'] = match (true) {
+                    $guidedAudit['performance']['pages_reviewed'] === 0 => 'unavailable',
+                    $guidedPerformancePartial || $guidedAudit['performance']['pages_reviewed'] < $guidedPerformanceAttempts => 'partial',
+                    default => 'reviewed',
+                };
+            }
             if (($guided['source_conflict'] ?? false) || (! empty($guided['source_sha']) && $sourceSha && $sourceSha !== $guided['source_sha'])) {
                 $sourceSha = 'changed-during-review';
             } else {
@@ -286,12 +395,12 @@ class QaAgent
             $this->updateActive($run, ['base_sha' => $reference['sha']]);
         }
         $audit = [
-            'frontend' => $journey['frontend'] ?? ['status' => 'not_checked', 'pages_reviewed' => 0],
-            'hardening' => $journey['hardening'] ?? ['status' => 'not_checked'],
-            'performance' => $journey['performance'] ?? ['status' => 'not_checked', 'pages_reviewed' => 0],
+            'frontend' => $journey['frontend'] ?? $guidedAudit['frontend'],
+            'hardening' => $journey['hardening'] ?? $guidedAudit['hardening'],
+            'performance' => $journey['performance'] ?? $guidedAudit['performance'],
             'browser_status' => match (true) {
                 ! $needsBrowser => 'disabled',
-                ($guided['observed'] ?? false) => 'reviewed',
+                ($guided['observed'] ?? false) || $guidedPagesObserved > 0 => 'reviewed',
                 $journey === null => 'unavailable',
                 $journey['checked_pages'] === [] && $journey['failure'] === null => 'unavailable',
                 default => 'reviewed',
@@ -335,10 +444,8 @@ class QaAgent
         $failed = array_values(array_filter($guided['scenarios'], fn (array $result): bool => $result['status'] === 'failed'));
         $passed = count(array_filter($guided['scenarios'], fn (array $result): bool => $result['status'] === 'passed'));
         $incomplete = count($guided['scenarios']) - $passed - count($failed);
-        if ($failed === [] && isset($run->report['setup'])) {
-            $failed = $run->findings()->where('status', 'observed')->where('evidence->category', 'frontend')->limit(6)->get()
-                ->map(fn ($finding): array => ['title' => $finding->title, 'expected' => $finding->expected, 'observed' => $finding->actual,
-                    'severity' => $finding->severity, 'url' => $finding->evidence['url'] ?? null])->all();
+        if ($failed === [] && $run->run_mode === QaRun::CHECK_AND_FIX && filled($run->project->repository_url)) {
+            $failed = array_slice($this->repairableFindings($run), 0, 6);
         }
         $summary = $guided['summary'] ?? sprintf('Browser review recorded %d passing, %d failing and %d unverified results.', $passed, count($failed), $incomplete);
         $report = [...$sourceReport, 'summary' => $summary, 'audit' => $audit, 'artifacts' => $artifacts,
@@ -455,32 +562,40 @@ class QaAgent
     private function reviewRepository(QaRun $run, ?array $reference, array $sectors): array
     {
         if (! QaSectors::needsRepository($sectors)) {
-            return ['source_status' => 'disabled', 'advisory_status' => 'disabled', 'database_status' => 'disabled', 'readability_status' => 'disabled'];
+            return ['source_status' => 'disabled', 'configuration_status' => 'disabled', 'advisory_status' => 'disabled', 'database_status' => 'disabled', 'query_status' => 'disabled', 'readability_status' => 'disabled'];
         }
         if (blank($run->project->repository_url)) {
-            return ['source_status' => 'not_connected', 'advisory_status' => 'not_connected', 'database_status' => 'not_connected', 'readability_status' => 'not_connected'];
+            $coverage = ['source_status' => 'not_connected', 'configuration_status' => 'not_connected', 'advisory_status' => 'not_connected', 'database_status' => 'not_connected', 'query_status' => 'not_connected', 'readability_status' => 'not_connected'];
+            app(RuleExecution::class)->repository($run, $coverage, []);
+
+            return $coverage;
         }
 
         $this->assertActive($run);
+        $this->recordProgress($run, 'auditing_source', 'Auditing repository source, configuration, and dependency advisories.', 54);
         $this->step($run, 'diagnosis', 'Reviewing approved source files and dependency advisories.', ['message' => 'repository_scan']);
         if (! isset($reference['sha'])) {
             $status = ($reference['origin'] ?? null) === 'unauthorized' ? 'unauthorized' : 'unavailable';
 
-            return ['source_status' => $status, 'advisory_status' => $status, 'database_status' => $status, 'readability_status' => $status];
+            return ['source_status' => $status, 'configuration_status' => $status, 'advisory_status' => $status, 'database_status' => $status, 'query_status' => $status, 'readability_status' => $status];
         }
         try {
             $review = app(RepositoryReview::class)->review($run->project, $reference['sha'], $run->guidance !== null ? GuidedRunInput::guidance($run->guidance) : null, $sectors);
         } catch (RuntimeException|AuthorizationException) {
             $this->assertActive($run);
 
-            return ['source_status' => 'unavailable', 'advisory_status' => 'unavailable', 'database_status' => 'unavailable', 'readability_status' => 'unavailable'];
+            return ['source_status' => 'unavailable', 'configuration_status' => 'unavailable', 'advisory_status' => 'unavailable', 'database_status' => 'unavailable', 'query_status' => 'unavailable', 'readability_status' => 'unavailable'];
         }
         $this->assertActive($run);
         $run->findings()->createMany($review['findings']);
-        app(RuleExecution::class)->readability($run, $review['coverage']['readability_files_reviewed'] ?? 0, $review['findings']);
+        app(RuleExecution::class)->repository($run, $review['coverage'], $review['findings']);
         if ($reference['origin'] === 'github_latest') {
             $review['coverage']['source_matches_deployment'] = false;
         }
+        $filesReviewed = (int) ($review['coverage']['files_reviewed'] ?? 0)
+            + (int) ($review['coverage']['migrations_reviewed'] ?? 0)
+            + (int) ($review['coverage']['readability_files_reviewed'] ?? 0);
+        $this->recordProgress($run, 'auditing_source', 'Completed source and dependency audit.', 64, ['files_audited' => $filesReviewed]);
 
         return $review['coverage'];
     }
@@ -557,6 +672,13 @@ class QaAgent
             }
             $checkedPages[] = $snapshot['url'];
             $visited[] = $snapshot['url'];
+            $this->recordProgress(
+                $run,
+                'scanning_website',
+                'Scanned '.count($checkedPages).' website page(s).',
+                min(45, 18 + (count($checkedPages) * 6)),
+                ['pages_audited' => count($checkedPages)],
+            );
             if ($followedLinks >= $linkLimit) {
                 break;
             }
@@ -639,8 +761,11 @@ class QaAgent
         if (($observation['snapshot']['url'] ?? null) !== $url) {
             $observation = [];
         }
-        app(RuleExecution::class)->frontend($run, $observation['frontend'] ?? [], $url);
+        $rules = app(RuleExecution::class);
+        $rules->frontend($run, $observation['frontend'] ?? [], $url);
+        $rules->hardening($run, $observation['hardening'] ?? [], $run->project->target_mode, $url);
         $review = app(WebsiteReview::class)->summarize($observation, $run->project->target_mode, $this->previewArtifact($observation), $sectors);
+        $rules->performance($run, $review['performance']['metrics'] ?? [], $url);
         foreach ($review['findings'] as $finding) {
             $run->findings()->create([...$finding, 'evidence' => [...$finding['evidence'], 'url' => $url]]);
         }
@@ -744,12 +869,14 @@ class QaAgent
             'artifacts' => $artifacts, 'coverage' => $audit === null ? self::AUTOMATIC_COVERAGE : self::ADVANCED_COVERAGE,
             ...($journey['memory_revisits'] > 0 ? ['project_memory' => ['revisited_pages' => $journey['memory_revisits']]] : []),
             ...($audit !== null ? ['audit' => $audit, 'rule_guide' => $run->report['rule_guide'] ?? []] : []), ...$sourceReport];
-        if ($failure === null && isset($run->report['setup']) && $run->run_mode === QaRun::CHECK_AND_FIX && filled($run->project->repository_url)) {
-            $frontend = $run->findings()->where('status', 'observed')->where('evidence->category', 'frontend')->oldest('id')->first();
-            if ($frontend !== null) {
+        if ($failure === null && $run->run_mode === QaRun::CHECK_AND_FIX && filled($run->project->repository_url)) {
+            $repairable = $this->repairableFindings($run);
+            if ($repairable !== []) {
+                $primary = $repairable[0];
                 $this->updateActive($run, ['report' => [...$report, 'failure' => [
-                    'kind' => 'guided_behavior', 'url' => $frontend->evidence['url'] ?? $run->project->website_url,
-                    'title' => $frontend->title, 'expected' => $frontend->expected, 'observed' => $frontend->actual,
+                    'kind' => 'guided_behavior', 'url' => $primary['url'] ?? $run->project->website_url,
+                    'title' => $primary['title'], 'expected' => $primary['expected'], 'observed' => $primary['observed'],
+                    'related_failures' => array_slice($repairable, 1, 5),
                 ]]]);
                 $this->repair($run, [], $snapshot, [], []);
 
@@ -791,7 +918,7 @@ class QaAgent
     private function completeSectorCoverage(array $audit): bool
     {
         return collect($audit['sectors'])->contains('status', 'reviewed')
-            && collect($audit['sectors'])->every(static fn (array $sector): bool => in_array($sector['status'], ['disabled', 'reviewed'], true));
+            && collect($audit['sectors'])->every(static fn (array $sector): bool => in_array($sector['status'], ['disabled', 'reviewed', 'empty'], true));
     }
 
     private function previewArtifact(array $state): ?string
@@ -866,6 +993,7 @@ class QaAgent
             }
         }
         $this->updateActive($run, ['status' => 'diagnosing', 'base_sha' => $sha]);
+        $this->recordProgress($run, 'diagnosing_repairing', 'Diagnosing observed findings and drafting a source repair.', 72);
         if ($run->automatic) {
             $this->step($run, 'diagnosis', 'Looking for the source of the observed page error.', ['message' => 'source_review']);
         }
@@ -1136,6 +1264,7 @@ class QaAgent
                 if ($code === null) {
                     $remainingChecks--;
                     $this->updateActive($run, ['status' => 'repairing']);
+                    $this->recordProgress($run, 'verifying_publishing', 'Verifying proposed repair in isolated sandbox.', 86);
                     try {
                         $verification = $this->sandbox->verify($run, $files, $test, $fullReplay ? $actions : []);
                     } catch (RuntimeException|InvalidArgumentException) {
@@ -1180,10 +1309,14 @@ class QaAgent
         $findings = $run->findings()->get(['id', 'evidence']);
         $verified = $this->verifiedPatch($run, $sha);
         $failure = $run->report['failure'] ?? [];
-        $verifiedFindings = $verified && is_int($failure['document_status'] ?? null)
+        $statusMatchedFindings = $verified && is_int($failure['document_status'] ?? null)
             ? $findings->filter(fn ($finding): bool => ($finding->evidence['url'] ?? null) === ($failure['url'] ?? null)
                 && ($finding->evidence['document_status'] ?? null) === $failure['document_status'])->pluck('id')->all()
             : [];
+        $candidateAddressed = $verified
+            ? array_values(array_intersect($findings->pluck('id')->all(), $result['addressed'] !== [] ? $result['addressed'] : $result['attempted']))
+            : [];
+        $verifiedFindings = array_values(array_unique([...$statusMatchedFindings, ...$candidateAddressed]));
         $report = [...$run->report,
             'diagnosis' => $result['diagnosis'],
             'attempted_findings' => $result['attempted'],
@@ -1207,6 +1340,7 @@ class QaAgent
         }
 
         $this->updateActive($run, ['status' => 'publishing', 'report' => [...$report, 'base_branch' => $base]]);
+        $this->recordProgress($run, 'verifying_publishing', 'Publishing verified pull request on GitHub.', 94);
         try {
             $this->publishVerifiedRepair($run, $sha, $base);
         } catch (RuntimeException|InvalidArgumentException|AuthorizationException) {
@@ -1575,7 +1709,7 @@ class QaAgent
     private function updateActive(QaRun $run, array $attributes): void
     {
         if (isset($attributes['report'])) {
-            $attributes['report'] += array_intersect_key($run->report ?? [], array_flip(['setup', 'rule_results', 'rule_guide']));
+            $attributes['report'] += array_intersect_key($run->report ?? [], array_flip(['setup', 'rule_results', 'rule_guide', 'progress']));
         }
         foreach (['report', 'verification', 'error'] as $key) {
             if (array_key_exists($key, $attributes)) {
@@ -1646,5 +1780,49 @@ class QaAgent
         $name = $element['label'] ?? $element['text'] ?? $element['tag'] ?? '';
 
         return ucfirst(str_replace('_', ' ', $action['tool'])).($name ? ' · '.mb_substr($name, 0, 100) : '');
+    }
+
+    private function recordProgress(QaRun $run, string $stage, string $activity, int $percent, array $extra = []): void
+    {
+        $latestReport = $run->fresh()?->report ?? ($run->report ?? []);
+        $progress = [
+            ...($latestReport['progress'] ?? []),
+            'stage' => $stage,
+            'activity' => $activity,
+            'percent' => max(1, min(99, $percent)),
+            'updated_at' => now()->toIso8601String(),
+            ...$extra,
+        ];
+        $this->updateActive($run, ['report' => [...$latestReport, 'progress' => $progress]]);
+    }
+
+    /** @return list<array{id: int, title: string, expected: string, observed: string, severity: string, sector: ?string, url: ?string, path: ?string}> */
+    private function repairableFindings(QaRun $run): array
+    {
+        $statusOrder = ['observed' => 0, 'needs_review' => 1, 'recommendation' => 2];
+        $severityOrder = ['critical' => 0, 'high' => 1, 'medium' => 2, 'low' => 3];
+
+        return $run->findings()
+            ->whereIn('status', ['observed', 'needs_review', 'recommendation'])
+            ->orderBy('id')
+            ->get(['id', 'title', 'severity', 'status', 'expected', 'actual', 'evidence'])
+            ->filter(fn ($finding): bool => ($finding->evidence['category'] ?? null) !== 'dependency')
+            ->sortBy(fn ($finding): array => [
+                $statusOrder[$finding->status] ?? 9,
+                $severityOrder[$finding->severity] ?? 9,
+                $finding->id,
+            ])
+            ->map(fn ($finding): array => [
+                'id' => $finding->id,
+                'title' => $finding->title,
+                'expected' => $finding->expected,
+                'observed' => $finding->actual,
+                'severity' => $finding->severity,
+                'sector' => is_string($finding->evidence['sector'] ?? null) ? $finding->evidence['sector'] : null,
+                'url' => is_string($finding->evidence['url'] ?? null) ? $finding->evidence['url'] : null,
+                'path' => is_string($finding->evidence['path'] ?? null) ? $finding->evidence['path'] : null,
+            ])
+            ->values()
+            ->all();
     }
 }

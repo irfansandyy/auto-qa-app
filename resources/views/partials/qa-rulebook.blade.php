@@ -73,7 +73,7 @@
             @foreach (\App\Services\RuleExecution::CHECKS as $id => $check)
                 <li>
                     <code>{{ $id }}</code>
-                    <span class="badge badge-neutral">{{ __(! in_array($check['sector'], $runSectors, true) ? 'qa-workflow.rule_status.skipped' : (($check['prerequisite'] === 'php_source' ? $ruleSourceReady : $browserReady) ? 'qa-workflow.rule_executable' : 'qa-workflow.rule_status.unavailable')) }}</span>
+                    <span class="badge badge-neutral">{{ __(! in_array($check['sector'], $runSectors, true) ? 'qa-workflow.rule_status.skipped' : (in_array($check['prerequisite'], ['php_source', 'php_config', 'lockfiles', 'migrations'], true) ? ($ruleSourceReady ? 'qa-workflow.rule_executable' : 'qa-workflow.rule_status.unavailable') : ($browserReady ? 'qa-workflow.rule_executable' : 'qa-workflow.rule_status.unavailable'))) }}</span>
                 </li>
             @endforeach
         </ul>

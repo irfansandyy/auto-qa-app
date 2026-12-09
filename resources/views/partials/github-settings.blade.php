@@ -37,9 +37,6 @@
             @unless ($githubOAuthReady)
                 <p>{{ __('dashboard-panels.github.oauth_setup') }}</p>
             @endunless
-            @if (! $githubLogin && ! $githubOAuthReady)
-                <p>{{ __('dashboard-panels.github.manual_access') }}</p>
-            @endif
         </div>
         @if ($githubOAuthReady || $githubLogin)
             <div class="github-settings-actions">
@@ -66,28 +63,13 @@
         <div>
             <h3>{{ __('dashboard-panels.github.installation_heading') }}</h3>
             <p>{{ __('dashboard-panels.github.installation_help') }}</p>
+            <p class="fine-print">{{ __('dashboard-panels.github.permissions_upfront') }}</p>
         </div>
         <div class="github-settings-actions">
             @if ($installationUrl)
                 <a class="button button-secondary" href="{{ $installationUrl }}" target="_blank" rel="noopener noreferrer">{{ __('ui.install_on_github') }}</a>
             @endif
             <a class="text-link" href="{{ route('docs.github-app') }}">{{ __('ui.github_app_guide') }}</a>
-        </div>
-    </div>
-
-    <div class="preference-row">
-        <div class="field">
-            @if ($githubCallbackUrl)
-                <label for="github-callback-url">{{ __('dashboard-panels.github.callback_label') }}</label>
-                <input id="github-callback-url" type="text" value="{{ $githubCallbackUrl }}" dir="ltr" readonly spellcheck="false" aria-describedby="github-callback-help" x-data x-on:focus="$el.select()">
-                <span class="field-hint" id="github-callback-help">{{ __('dashboard-panels.github.callback_help') }}</span>
-            @else
-                <h3>{{ __('dashboard-panels.github.callback_label') }}</h3>
-                <p>{{ __('dashboard-panels.github.callback_unavailable') }}</p>
-            @endif
-        </div>
-        <div class="github-settings-actions">
-            <a class="text-link" href="https://github.com/settings/apps" target="_blank" rel="noopener noreferrer">{{ __('dashboard-panels.github.registration_link') }}</a>
         </div>
     </div>
 </section>

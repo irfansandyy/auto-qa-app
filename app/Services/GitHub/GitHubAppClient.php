@@ -35,7 +35,16 @@ class GitHubAppClient
 
     private const INLINE_COMMENT_LIMIT = 40;
 
-    /** @var array<string, array{token: string, installation_id: int, permissions: array, expires_at: int}> */
+    /** @var array<string, 'read'|'write'> */
+    public const REQUIRED_PERMISSIONS = [
+        'contents' => 'write',
+        'pull_requests' => 'write',
+        'checks' => 'read',
+        'statuses' => 'read',
+        'metadata' => 'read',
+    ];
+
+    /** @var array<string, array{token: string, installation_id: int, installation_url: ?string, permissions: array, installation_permissions: array, expires_at: int}> */
     private array $tokens = [];
 
     public static function installationUrl(): ?string
@@ -45,6 +54,83 @@ class GitHubAppClient
         return is_string($slug) && trim($slug) !== ''
             ? 'https://github.com/apps/'.rawurlencode(trim($slug)).'/installations/new'
             : null;
+    }
+
+    public static function installationManageUrl(?int $installationId = null, ?string $htmlUrl = null): ?string
+    {
+        if (is_string($htmlUrl)
+            && preg_match('~^https://github\.com/(?:settings/installations/[1-9][0-9]*|organizations/[A-Za-z0-9-]+/settings/installations/[1-9][0-9]*)$~D', $htmlUrl) === 1) {
+            return $htmlUrl;
+        }
+
+        if ($installationId !== null && $installationId > 0) {
+            return 'https://github.com/settings/installations/'.$installationId;
+        }
+
+        return self::installationUrl();
+    }
+
+    /**
+     * Evaluate granted permissions against the full TRACE requirement set.
+     *
+     * @param  array<string, mixed>  $granted
+     * @param  array<string, mixed>|null  $appRegisteredPermissions
+     * @return array{
+     *     permissions: array<string, string>,
+     *     missing_permissions: list<string>,
+     *     pending_permissions: list<string>,
+     *     all_missing: list<string>,
+     *     all_granted: bool,
+     *     can_write_contents: bool,
+     *     can_write_pull_requests: bool,
+     *     can_read_checks: bool,
+     *     can_read_statuses: bool,
+     *     can_read_metadata: bool,
+     * }
+     */
+    public static function evaluatePermissions(array $granted, ?array $appRegisteredPermissions = null): array
+    {
+        $normalized = [];
+        $missing = [];
+        $pending = [];
+
+        foreach (self::REQUIRED_PERMISSIONS as $permission => $requiredLevel) {
+            $level = $granted[$permission] ?? 'none';
+            if (! in_array($level, ['read', 'write'], true)) {
+                $level = 'none';
+            }
+            $normalized[$permission] = $level;
+
+            $satisfied = $requiredLevel === 'write'
+                ? $level === 'write'
+                : in_array($level, ['read', 'write'], true);
+
+            if (! $satisfied) {
+                $appLevel = $appRegisteredPermissions[$permission] ?? 'none';
+                $appSatisfies = $appRegisteredPermissions !== null && ($requiredLevel === 'write'
+                    ? $appLevel === 'write'
+                    : in_array($appLevel, ['read', 'write'], true));
+
+                if ($appSatisfies) {
+                    $pending[] = $permission;
+                } else {
+                    $missing[] = $permission;
+                }
+            }
+        }
+
+        return [
+            'permissions' => $normalized,
+            'missing_permissions' => $missing,
+            'pending_permissions' => $pending,
+            'all_missing' => array_values(array_unique([...$missing, ...$pending])),
+            'all_granted' => $missing === [] && $pending === [],
+            'can_write_contents' => $normalized['contents'] === 'write',
+            'can_write_pull_requests' => $normalized['pull_requests'] === 'write',
+            'can_read_checks' => in_array($normalized['checks'], ['read', 'write'], true),
+            'can_read_statuses' => in_array($normalized['statuses'], ['read', 'write'], true),
+            'can_read_metadata' => in_array($normalized['metadata'], ['read', 'write'], true),
+        ];
     }
 
     public static function hasSigningKey(): bool
@@ -58,7 +144,29 @@ class GitHubAppClient
         }
     }
 
-    /** @return array{owner: string, name: string, full_name: string, default_branch: string, head_sha: string, installation_id: int, can_push: bool} */
+    /**
+     * @return array{
+     *     owner: string,
+     *     name: string,
+     *     full_name: string,
+     *     default_branch: string,
+     *     head_sha: string,
+     *     installation_id: int,
+     *     installation_url: ?string,
+     *     permissions: array<string, string>,
+     *     missing_permissions: list<string>,
+     *     pending_permissions: list<string>,
+     *     all_permissions_granted: bool,
+     *     can_write_contents: bool,
+     *     can_write_pull_requests: bool,
+     *     can_read_checks: bool,
+     *     can_read_statuses: bool,
+     *     can_read_metadata: bool,
+     *     archived: bool,
+     *     disabled: bool,
+     *     can_push: bool,
+     * }
+     */
     public function inspectRepository(string $repositoryUrl): array
     {
         $repository = RepositoryUrl::parse($repositoryUrl);
@@ -69,14 +177,36 @@ class GitHubAppClient
             throw new RuntimeException('This repository has no default branch. Add an initial commit before connecting it.');
         }
 
+        $evaluation = self::evaluatePermissions($access['permissions'] ?? []);
+        if (! $evaluation['all_granted']) {
+            $registered = $this->registeredAppPermissions($this->jwt());
+            if ($registered !== null) {
+                $evaluation = self::evaluatePermissions($access['permissions'] ?? [], $registered);
+            }
+        }
+
+        $archived = (bool) ($data['archived'] ?? false);
+        $disabled = (bool) ($data['disabled'] ?? false);
+        $writable = ! $archived && ! $disabled;
+
         return [
             ...$repository,
             'default_branch' => $branch,
             'head_sha' => $this->branchHeadSha($repository, $branch, $access['token']),
             'installation_id' => $access['installation_id'],
-            'can_push' => ($access['permissions']['contents'] ?? null) === 'write'
-                && ! ($data['archived'] ?? false)
-                && ! ($data['disabled'] ?? false),
+            'installation_url' => $access['installation_url'] ?? self::installationManageUrl($access['installation_id']),
+            'permissions' => $evaluation['permissions'],
+            'missing_permissions' => $evaluation['missing_permissions'],
+            'pending_permissions' => $evaluation['pending_permissions'],
+            'all_permissions_granted' => $evaluation['all_granted'],
+            'can_write_contents' => $writable && $evaluation['can_write_contents'],
+            'can_write_pull_requests' => $writable && $evaluation['can_write_pull_requests'],
+            'can_read_checks' => $evaluation['can_read_checks'],
+            'can_read_statuses' => $evaluation['can_read_statuses'],
+            'can_read_metadata' => $evaluation['can_read_metadata'],
+            'archived' => $archived,
+            'disabled' => $disabled,
+            'can_push' => $writable && $evaluation['all_granted'],
         ];
     }
 
@@ -429,18 +559,22 @@ class GitHubAppClient
         return ['items' => $commits, 'has_more' => $this->hasNextPage($response)];
     }
 
-    /** @return array{default_branch: string, can_write_contents: bool, can_write_pull_requests: bool, size_bytes: ?int} */
+    /** @return array{default_branch: string, can_write_contents: bool, can_write_pull_requests: bool, permissions: array<string, string>, missing_permissions: list<string>, all_permissions_granted: bool, size_bytes: ?int} */
     public function workspacePermissions(string $repositoryUrl): array
     {
         [$repo, $access] = $this->workspaceAccess($repositoryUrl);
         $data = $this->request('GET', $repo, $access['token'])->json();
         $writable = ! ($data['archived'] ?? false) && ! ($data['disabled'] ?? false);
         $size = $data['size'] ?? null;
+        $evaluation = self::evaluatePermissions($access['permissions'] ?? []);
 
         return [
             'default_branch' => $this->workspaceString($data['default_branch'] ?? null, 255),
-            'can_write_contents' => $writable && ($access['permissions']['contents'] ?? null) === 'write',
-            'can_write_pull_requests' => $writable && ($access['permissions']['pull_requests'] ?? null) === 'write',
+            'can_write_contents' => $writable && $evaluation['can_write_contents'],
+            'can_write_pull_requests' => $writable && $evaluation['can_write_pull_requests'],
+            'permissions' => $evaluation['permissions'],
+            'missing_permissions' => $evaluation['missing_permissions'],
+            'all_permissions_granted' => $writable && $evaluation['all_granted'],
             'size_bytes' => is_int($size) && $size >= 0 && $size <= intdiv(PHP_INT_MAX, 1024) ? $size * 1024 : null,
         ];
     }
@@ -1517,8 +1651,8 @@ class GitHubAppClient
         $installation = $this->repositoryInstallation($repository, $jwt);
         $id = (int) $installation['id'];
 
-        $permissions = array_intersect_key($installation['permissions'] ?? [], array_flip(['contents', 'pull_requests', 'metadata']));
-        foreach (['checks', 'statuses'] as $permission) {
+        $permissions = array_intersect_key($installation['permissions'] ?? [], array_flip(['contents', 'pull_requests']));
+        foreach (['metadata', 'checks', 'statuses'] as $permission) {
             if (in_array($installation['permissions'][$permission] ?? null, ['read', 'write'], true)) {
                 $permissions[$permission] = 'read';
             }
@@ -1538,14 +1672,69 @@ class GitHubAppClient
         }
 
         return $this->tokens[$key] = [
-            'token' => $data['token'], 'installation_id' => (int) $id,
-            'permissions' => $data['permissions'] ?? [], 'expires_at' => $expires,
+            'token' => $data['token'],
+            'installation_id' => $id,
+            'installation_url' => self::installationManageUrl($id, is_string($installation['html_url'] ?? null) ? $installation['html_url'] : null),
+            'permissions' => $data['permissions'] ?? [],
+            'installation_permissions' => $installation['permissions'] ?? [],
+            'expires_at' => $expires,
         ];
     }
 
     public function installationIdForRepository(string $repositoryUrl): int
     {
         return (int) $this->repositoryInstallation(RepositoryUrl::parse($repositoryUrl), $this->jwt())['id'];
+    }
+
+    /**
+     * Inspect the App installation on a repository and verify the complete TRACE permission set.
+     *
+     * @return array{
+     *     id: int,
+     *     installation_url: ?string,
+     *     permissions: array<string, string>,
+     *     missing_permissions: list<string>,
+     *     pending_permissions: list<string>,
+     *     all_missing: list<string>,
+     *     all_granted: bool,
+     *     can_write_contents: bool,
+     *     can_write_pull_requests: bool,
+     *     can_read_checks: bool,
+     *     can_read_statuses: bool,
+     *     can_read_metadata: bool,
+     * }
+     */
+    public function installationSummaryForRepository(string $repositoryUrl): array
+    {
+        $jwt = $this->jwt();
+        $installation = $this->repositoryInstallation(RepositoryUrl::parse($repositoryUrl), $jwt);
+        $id = (int) $installation['id'];
+        $granted = is_array($installation['permissions'] ?? null) ? $installation['permissions'] : [];
+        $evaluation = self::evaluatePermissions($granted);
+        if (! $evaluation['all_granted']) {
+            $registered = $this->registeredAppPermissions($jwt);
+            if ($registered !== null) {
+                $evaluation = self::evaluatePermissions($granted, $registered);
+            }
+        }
+
+        return [
+            'id' => $id,
+            'installation_url' => self::installationManageUrl($id, is_string($installation['html_url'] ?? null) ? $installation['html_url'] : null),
+            ...$evaluation,
+        ];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function registeredAppPermissions(string $jwt): ?array
+    {
+        try {
+            $permissions = $this->request('GET', '/app', $jwt)->json('permissions');
+
+            return is_array($permissions) ? $permissions : null;
+        } catch (RuntimeException) {
+            return null;
+        }
     }
 
     private function repositoryInstallation(array $repository, string $jwt): array

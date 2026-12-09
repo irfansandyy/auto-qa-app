@@ -30,6 +30,36 @@ document.addEventListener('alpine:init', () => {
         },
     }));
 
+    Alpine.data('traceElapsedTimer', (startedAt) => ({
+        formatted: '00:00',
+        timerId: null,
+
+        init() {
+            this.update();
+            this.timerId = setInterval(() => this.update(), 1000);
+        },
+
+        destroy() {
+            if (this.timerId !== null) {
+                clearInterval(this.timerId);
+                this.timerId = null;
+            }
+        },
+
+        update() {
+            const parsed = startedAt ? Date.parse(startedAt) : NaN;
+            const origin = Number.isFinite(parsed) ? parsed : Date.now();
+            const total = Math.max(0, Math.floor((Date.now() - origin) / 1000));
+            const hours = Math.floor(total / 3600);
+            const minutes = Math.floor((total % 3600) / 60);
+            const seconds = total % 60;
+            const pad = (value) => String(value).padStart(2, '0');
+            this.formatted = hours > 0
+                ? `${hours}:${pad(minutes)}:${pad(seconds)}`
+                : `${pad(minutes)}:${pad(seconds)}`;
+        },
+    }));
+
     Alpine.data('traceRunSetup', (operator, project, version) => ({
         fields: [],
         nextFieldId: 0,

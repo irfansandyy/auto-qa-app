@@ -5,6 +5,7 @@ namespace App\Livewire;
 use App\Jobs\ExecuteQaRun;
 use App\Models\Project;
 use App\Models\QaRun;
+use App\Models\User;
 use App\Services\BrowserWorker;
 use App\Services\GitHub\GitHubAccount;
 use App\Services\GitHub\GitHubAppClient;
@@ -241,6 +242,7 @@ class Dashboard extends Component
         $this->deployedSha = $project->deployed_sha ?? '';
         $this->repairPolicy = $project->repair_policy === 'report_only' ? 'verified_pr' : $project->repair_policy;
         $this->showingProjectForm = true;
+        $this->connection = null;
         $this->notice = null;
         $this->resetValidation();
     }
@@ -339,57 +341,179 @@ class Dashboard extends Component
 
     public function checkConnection(GitHubAppClient $github, TargetPolicy $targets): void
     {
-        $project = $this->selectedProject();
+        $user = auth()->user();
+        $editing = $this->panel === 'projects' && $this->editingProjectId !== null;
+        $project = $editing
+            ? $this->projects()->find($this->editingProjectId)
+            : ($this->selectedProjectId ? $this->selectedProject() : null);
+
+        if ($project === null && ! $editing) {
+            return;
+        }
+
+        $websiteUrl = $editing ? trim($this->websiteUrl) : (string) ($project?->website_url ?? '');
+        $targetMode = $editing ? $this->targetMode : (string) ($project?->target_mode ?? 'public');
+        $repositoryUrl = rtrim($editing ? trim($this->repositoryUrl) : (string) ($project?->repository_url ?? ''), '/');
+        $baseBranch = $editing ? trim($this->baseBranch) : (string) ($project?->base_branch ?? '');
+        $owner = $project?->user ?? ($user instanceof User ? $user : null);
+
         $this->connection = null;
 
         try {
-            $targets->assertAllowed($project->website_url, $project->target_mode);
-            if (blank($project->repository_url)) {
+            $targets->assertAllowed($websiteUrl, $targetMode);
+            if (blank($repositoryUrl)) {
                 $this->connection = [
                     'ok' => true,
+                    'ready' => true,
                     'can_push' => false,
                     'message' => __('messages.website_connection_ready'),
                 ];
 
                 return;
             }
+
+            if (! $owner instanceof User) {
+                throw new AuthorizationException(__('repository-access.denied'));
+            }
+
             $access = app(RepositoryAccess::class);
-            $access->assertAllowed($project->user, $project->repository_url);
-            $repository = $github->inspectRepository($project->repository_url);
-            $branch = $project->base_branch ?: $repository['default_branch'];
-            $canPush = $repository['can_push'] && $access->canWrite($project->user, $project->repository_url);
+            $grants = $access->workspaceGrants($owner, $repositoryUrl, refresh: true);
+            $access->assertAllowed($owner, $repositoryUrl);
+
+            try {
+                $repository = $github->inspectRepository($repositoryUrl);
+            } catch (\Throwable $inspectException) {
+                $summary = null;
+                try {
+                    $summary = $github->installationSummaryForRepository($repositoryUrl);
+                } catch (\Throwable) {
+                    $summary = null;
+                }
+
+                if (is_array($summary) && ($summary['all_missing'] ?? []) !== []) {
+                    $access->syncVerifiedInspection($owner, $repositoryUrl, $summary, (bool) ($grants['user_can_write'] ?? false));
+                    $missing = array_values(array_filter($summary['missing_permissions'] ?? [], 'is_string'));
+                    $pending = array_values(array_filter($summary['pending_permissions'] ?? [], 'is_string'));
+                    $this->connection = [
+                        'ok' => true,
+                        'ready' => false,
+                        'repository' => RepositoryUrl::parse($repositoryUrl)['full_name'],
+                        'can_push' => false,
+                        'branch' => $baseBranch !== '' ? $baseBranch : null,
+                        'missing_permissions' => $missing,
+                        'pending_permissions' => $pending,
+                        'user_can_write' => (bool) ($grants['user_can_write'] ?? false),
+                        'archived' => false,
+                        'action_url' => $summary['installation_url'] ?? GitHubAppClient::installationUrl(),
+                        'message' => $missing !== []
+                            ? __('messages.connection_missing_permissions')
+                            : __('messages.connection_pending_approval'),
+                    ];
+
+                    return;
+                }
+
+                throw $inspectException;
+            }
+
+            $branch = $baseBranch !== '' ? $baseBranch : $repository['default_branch'];
+            $headSha = $branch === $repository['default_branch']
+                ? $repository['head_sha']
+                : $github->branchHead($repositoryUrl, $branch);
+
+            $archived = (bool) ($repository['archived'] ?? false);
+            $disabled = (bool) ($repository['disabled'] ?? false);
+            $hasDetailedPermissions = array_key_exists('all_permissions_granted', $repository);
+            $missingPermissions = $hasDetailedPermissions
+                ? array_values(array_filter($repository['missing_permissions'] ?? [], 'is_string'))
+                : [];
+            $pendingPermissions = $hasDetailedPermissions
+                ? array_values(array_filter($repository['pending_permissions'] ?? [], 'is_string'))
+                : [];
+            $allGranted = $hasDetailedPermissions
+                ? (bool) $repository['all_permissions_granted']
+                : (bool) ($repository['can_push'] ?? false);
+
+            $userCanWrite = (bool) ($grants['user_can_write'] ?? false) || $access->canWrite($owner, $repositoryUrl);
+            $access->syncVerifiedInspection($owner, $repositoryUrl, $repository, $userCanWrite);
+
+            $canPush = ! $archived && ! $disabled && $allGranted && (bool) ($repository['can_push'] ?? false) && $userCanWrite;
+            $ready = $canPush && $missingPermissions === [] && $pendingPermissions === [];
+            $actionUrl = is_string($repository['installation_url'] ?? null)
+                ? $repository['installation_url']
+                : ($grants['installation_url'] ?? GitHubAppClient::installationUrl());
+
+            $message = match (true) {
+                $archived || $disabled => __('messages.connection_archived'),
+                $missingPermissions !== [] => __('messages.connection_missing_permissions'),
+                $pendingPermissions !== [] => __('messages.connection_pending_approval'),
+                ! $userCanWrite || ! $canPush => __('messages.connection_readonly'),
+                default => __('messages.connection_ready'),
+            };
+
             $this->connection = [
                 'ok' => true,
+                'ready' => $ready,
                 'repository' => $repository['full_name'],
                 'can_push' => $canPush,
                 'branch' => $branch,
-                'head_sha' => $branch === $repository['default_branch'] ? $repository['head_sha'] : $github->branchHead($project->repository_url, $branch),
-                'message' => $canPush
-                    ? __('messages.connection_ready')
-                    : __('messages.connection_readonly'),
+                'head_sha' => $headSha,
+                'missing_permissions' => $missingPermissions,
+                'pending_permissions' => $pendingPermissions,
+                'user_can_write' => $userCanWrite,
+                'archived' => $archived || $disabled,
+                'action_url' => $actionUrl,
+                'message' => $message,
             ];
         } catch (AuthorizationException $exception) {
+            $summary = null;
+            $oauthConnected = false;
+            if ($owner instanceof User) {
+                $oauthConnected = $owner->github_id !== null && is_string($owner->getRawOriginal('github_credentials'));
+                if ($oauthConnected) {
+                    try {
+                        $summary = $github->installationSummaryForRepository($repositoryUrl);
+                    } catch (\Throwable) {
+                        $summary = null;
+                    }
+                }
+            }
+
             $this->connection = [
                 'ok' => false,
+                'ready' => false,
                 'can_push' => false,
                 'needs_repository_grant' => true,
+                'oauth_connected' => $oauthConnected,
+                'missing_permissions' => is_array($summary['missing_permissions'] ?? null) ? $summary['missing_permissions'] : [],
+                'pending_permissions' => is_array($summary['pending_permissions'] ?? null) ? $summary['pending_permissions'] : [],
+                'action_url' => is_string($summary['installation_url'] ?? null) ? $summary['installation_url'] : GitHubAppClient::installationUrl(),
                 'message' => $exception->getMessage(),
             ];
         } catch (\Throwable $exception) {
             report($exception);
             $this->connection = [
                 'ok' => false,
+                'ready' => false,
                 'can_push' => false,
+                'action_url' => GitHubAppClient::installationUrl(),
                 'message' => __('messages.connection_failed'),
             ];
         }
+    }
+
+    private function defaultRunMode(Project $project): string
+    {
+        return $project->repair_policy === 'verified_pr' && filled($project->repository_url)
+            ? QaRun::CHECK_AND_FIX
+            : QaRun::CHECKS_ONLY;
     }
 
     private function restoreRunSetup(Project $project): void
     {
         $saved = $project->run_preferences ?? [];
         $this->runPreferencesVersion = $project->run_preferences_version;
-        $this->runMode = $saved['mode'] ?? QaRun::CHECKS_ONLY;
+        $this->runMode = $saved['mode'] ?? $this->defaultRunMode($project);
         $this->publicationMode = $saved['publication'] ?? 'draft';
         $this->reviewDepth = $saved['depth'] ?? 'extended';
         $this->runGuidance = GuidedRunInput::guidance($saved['guidance'] ?? null);
@@ -445,6 +569,16 @@ class Dashboard extends Component
     public function resetRunSetup(): void
     {
         $this->reset(['runMode', 'publicationMode', 'reviewDepth', 'runGuidance', 'allowTestWrites', 'runSectors', 'focusRuleIds']);
+        $project = $this->selectedProjectId ? $this->selectedProject() : null;
+        if ($project !== null) {
+            $this->runMode = $this->defaultRunMode($project);
+        }
+        $this->saveRunSetup();
+    }
+
+    public function switchToChecksOnly(): void
+    {
+        $this->runMode = QaRun::CHECKS_ONLY;
         $this->saveRunSetup();
     }
 
@@ -488,12 +622,24 @@ class Dashboard extends Component
 
     private function runStatusVersion(Project $project): string
     {
-        $latest = $project->runs()->first(['id', 'status', 'updated_at']);
+        $latest = $project->runs()->first(['id', 'status', 'report', 'updated_at']);
         $selected = $this->historicalRun && $this->selectedRunId
-            ? $project->runs()->find($this->selectedRunId, ['id', 'status', 'updated_at']) : $latest;
+            ? $project->runs()->find($this->selectedRunId, ['id', 'status', 'report', 'updated_at']) : $latest;
         $lastStep = $selected?->steps()->reorder()->max('id');
+        $stepCount = $selected?->steps()->count() ?? 0;
+        $findingCount = $selected?->findings()->count() ?? 0;
 
-        return hash('sha256', serialize([$latest?->getAttributes(), $selected?->getAttributes(), $lastStep]));
+        return hash('sha256', serialize([
+            $latest?->status,
+            $latest?->updated_at?->toIso8601String(),
+            $latest?->report['progress'] ?? null,
+            $selected?->status,
+            $selected?->updated_at?->toIso8601String(),
+            $selected?->report['progress'] ?? null,
+            $lastStep,
+            $stepCount,
+            $findingCount,
+        ]));
     }
 
     public function changeHistoryPage(int $page): void
@@ -855,7 +1001,7 @@ class Dashboard extends Component
         return match (true) {
             $sectors === [] => __('qa-sectors.select_one'),
             $mode === QaRun::CHECK_AND_FIX && ! $this->canFixProject($project) => __('qa-workflow.repair_requires_project'),
-            $mode === QaRun::CHECK_AND_FIX && array_intersect($sectors, ['ui', 'ux', 'backend']) === [] => __('qa-workflow.repair_requires_focus'),
+            $mode === QaRun::CHECK_AND_FIX && array_intersect($sectors, QaSectors::ALL) === [] => __('qa-workflow.repair_requires_focus'),
             $mode === QaRun::CHECK_AND_FIX && ! app(ModelClient::class)->forUser(auth()->user())->ready() => __('qa-workflow.repair_reasons.model_unavailable'),
             $mode === QaRun::CHECK_AND_FIX && ! app(RepositoryAccess::class)->workspaceGrants(auth()->user(), $project->repository_url)['read'] => __('repository-access.denied'),
             ! QaSectors::needsBrowser($sectors) && QaSectors::needsRepository($sectors) && ! $project->repository_url => __('qa-workflow.focus_requires_repository'),
@@ -901,8 +1047,11 @@ class Dashboard extends Component
             ? $project->runs()->with(['steps', 'findings'])->findOrFail($this->selectedRunId)
             : null;
 
-        $githubCallbackUrl = $this->panel === 'settings' ? GitHubAccount::callbackUrl() : null;
+        $githubOAuthReady = $this->panel === 'settings' && GitHubAccount::callbackUrl() !== null && GitHubAccount::hasOAuthCredentials();
         $runConfigurationIssue = $project ? $this->runConfigurationIssue($project, QaSectors::selected($this->runSectors), $this->runMode) : null;
+        $readinessUrl = $this->panel === 'projects' && $this->editingProjectId !== null
+            ? rtrim(trim($this->repositoryUrl), '/')
+            : $project?->repository_url;
 
         $catalogs = [];
         if ($this->panel === 'rules') {
@@ -942,8 +1091,8 @@ class Dashboard extends Component
             'canPublishRun' => $project && $run && $this->canPublishRun($project, $run),
             'repositorySections' => RepositoryWorkspace::SECTIONS,
             'githubReady' => $this->panel === 'settings' && GitHubAppClient::hasSigningKey(),
-            'githubOAuthReady' => $githubCallbackUrl !== null && GitHubAccount::hasOAuthCredentials(),
-            'githubCallbackUrl' => $githubCallbackUrl,
+            'githubOAuthReady' => $githubOAuthReady,
+            'repositoryReadiness' => $this->repositoryReadiness($readinessUrl !== '' ? $readinessUrl : null),
             'modelReady' => app(ModelClient::class)->forUser(auth()->user())->ready(),
             'browserReady' => app(BrowserWorker::class)->ready(),
             'canStartRun' => $runConfigurationIssue === null,
@@ -959,5 +1108,73 @@ class Dashboard extends Component
             'installationUrl' => GitHubAppClient::installationUrl(),
             ...$catalogs,
         ])->layout('layouts.app');
+    }
+
+    /**
+     * Resolve cached repository connection readiness without blocking render on GitHub HTTP requests.
+     *
+     * @return array{state: string, label: string, tone: 'success'|'warning'|'neutral', action_url: ?string}
+     */
+    private function repositoryReadiness(?string $repositoryUrl): array
+    {
+        if (blank($repositoryUrl)) {
+            return [
+                'state' => 'website_only',
+                'label' => __('ui.connection_states.website_only'),
+                'tone' => 'neutral',
+                'action_url' => null,
+            ];
+        }
+
+        if ($this->connection !== null) {
+            $missing = $this->connection['missing_permissions'] ?? [];
+            $pending = $this->connection['pending_permissions'] ?? [];
+            $actionUrl = is_string($this->connection['action_url'] ?? null) ? $this->connection['action_url'] : GitHubAppClient::installationUrl();
+            $state = match (true) {
+                ($this->connection['ready'] ?? false) === true => 'ready',
+                ($this->connection['archived'] ?? false) === true => 'archived',
+                $pending !== [] && $missing === [] => 'pending_approval',
+                $missing !== [] || ($this->connection['ok'] ?? false) === true => 'permissions_needed',
+                default => 'connect_github',
+            };
+
+            return [
+                'state' => $state,
+                'label' => __('ui.connection_states.'.$state),
+                'tone' => $state === 'ready' ? 'success' : 'warning',
+                'action_url' => $actionUrl,
+            ];
+        }
+
+        $user = auth()->user();
+        $grant = $user instanceof User
+            ? app(RepositoryAccess::class)->storedGrantForProject($user, $repositoryUrl)
+            : null;
+
+        if ($grant === null) {
+            $needsAccount = $user instanceof User && $user->github_id === null && GitHubAccount::hasOAuthCredentials();
+            $state = $needsAccount ? 'connect_github' : 'unverified';
+
+            return [
+                'state' => $state,
+                'label' => __('ui.connection_states.'.$state),
+                'tone' => $needsAccount ? 'warning' : 'neutral',
+                'action_url' => GitHubAppClient::installationUrl(),
+            ];
+        }
+
+        $state = match (true) {
+            $grant->hasFullAccess() => 'ready',
+            ! $grant->can_read => 'connect_github',
+            $grant->pending_permissions_update && empty($grant->missing_permissions) => 'pending_approval',
+            default => 'permissions_needed',
+        };
+
+        return [
+            'state' => $state,
+            'label' => __('ui.connection_states.'.$state),
+            'tone' => $state === 'ready' ? 'success' : 'warning',
+            'action_url' => $grant->installation_url ?? GitHubAppClient::installationUrl(),
+        ];
     }
 }

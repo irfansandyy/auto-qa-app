@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Project;
 use App\Services\DependencyAdvisories;
 use App\Services\GitHub\GitHubAppClient;
+use App\Services\RepositoryAccess;
 use App\Services\RepositoryReview;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
@@ -25,7 +26,6 @@ class RepositoryReviewTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config()->set('repository-access.grants', []);
         Http::preventStrayRequests();
     }
 
@@ -328,7 +328,7 @@ class RepositoryReviewTest extends TestCase
     private function approvedProject(): Project
     {
         $project = Project::factory()->create(['repository_url' => self::REPOSITORY]);
-        config()->set('repository-access.grants', [$project->user_id => ['example/review']]);
+        app(RepositoryAccess::class)->grant($project->user, 'example/review');
 
         return $project;
     }

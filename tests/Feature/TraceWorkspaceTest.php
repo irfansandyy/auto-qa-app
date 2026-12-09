@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\BrowserWorker;
 use App\Services\GitHub\GitHubAppClient;
 use App\Services\QaAgent;
+use App\Services\RepositoryAccess;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Livewire\Livewire;
@@ -91,7 +92,7 @@ class TraceWorkspaceTest extends TestCase
     {
         $owner = User::factory()->create();
         $project = Project::factory()->for($owner)->create();
-        config(['repository-access.grants' => [$owner->id => ['example/laravel-demo']]]);
+        app(RepositoryAccess::class)->grant($owner, 'example/laravel-demo');
         $candidate = QaRun::factory()->for($project)->create(['status' => 'suggestion_ready',
             'patch_files' => ['app/Reports.php' => '<?php return "updated";'],
             'report' => ['patch_repository' => $project->repository_url]]);
@@ -221,10 +222,7 @@ class TraceWorkspaceTest extends TestCase
             'deployed_sha' => $sha,
             'base_branch' => 'main',
         ]);
-        config([
-            'repository-access.grants' => [$owner->id => ['example/trace-demo']],
-            'repository-access.write_grants' => [$owner->id => ['example/trace-demo']],
-        ]);
+        app(RepositoryAccess::class)->grant($owner, 'example/trace-demo', write: true);
         $files = ['resources/views/app.blade.php' => "<main>Fixed</main>\n"];
         $verification = [
             'passed' => true, 'status' => 'passed', 'source_sha' => $sha,

@@ -95,4 +95,115 @@ class QaRun extends Model
     {
         return $this->hasMany(Finding::class, 'run_id');
     }
+
+    /**
+     * Build structured live progress metadata for an active run.
+     *
+     * @return array{
+     *     stages: list<array{key: string, label: string, state: 'done'|'active'|'pending'}>,
+     *     current_stage: string,
+     *     percent: int,
+     *     activity: string,
+     *     steps_count: int,
+     *     pages_audited: int,
+     *     files_audited: int,
+     *     findings_count: int,
+     *     started_at_iso: ?string,
+     *     estimate_key: string,
+     * }
+     */
+    public function progressSummary(): array
+    {
+        $progress = is_array($this->report['progress'] ?? null) ? $this->report['progress'] : [];
+        $sectors = $this->qaSectors();
+        $hasRepository = filled($this->project?->repository_url);
+        $needsBrowser = ! $this->advanced || QaSectors::needsBrowser($sectors);
+        $needsRepository = $hasRepository && (! $this->advanced || QaSectors::needsRepository($sectors));
+        $canRepair = $this->run_mode === self::CHECK_AND_FIX && $hasRepository;
+
+        $stageKeys = ['queued'];
+        if ($needsBrowser) {
+            $stageKeys[] = 'scanning_website';
+        }
+        if ($needsRepository) {
+            $stageKeys[] = 'auditing_source';
+        }
+        if ($canRepair) {
+            $stageKeys[] = 'diagnosing_repairing';
+            $stageKeys[] = 'verifying_publishing';
+        }
+
+        $fallbackStage = match ($this->status) {
+            'queued' => 'queued',
+            'testing' => in_array('scanning_website', $stageKeys, true) ? 'scanning_website' : ($stageKeys[1] ?? 'queued'),
+            'diagnosing', 'repairing' => in_array('diagnosing_repairing', $stageKeys, true) ? 'diagnosing_repairing' : end($stageKeys),
+            'publication_queued', 'publishing' => in_array('verifying_publishing', $stageKeys, true) ? 'verifying_publishing' : end($stageKeys),
+            default => $stageKeys[0],
+        };
+
+        $recordedStage = is_string($progress['stage'] ?? null) ? $progress['stage'] : null;
+        $currentStage = $recordedStage !== null && in_array($recordedStage, $stageKeys, true)
+            ? $recordedStage
+            : (string) $fallbackStage;
+
+        $currentIndex = array_search($currentStage, $stageKeys, true);
+        $currentIndex = is_int($currentIndex) ? $currentIndex : 0;
+
+        $stages = [];
+        foreach ($stageKeys as $index => $key) {
+            $state = match (true) {
+                $index < $currentIndex => 'done',
+                $index === $currentIndex => 'active',
+                default => 'pending',
+            };
+            $stages[] = [
+                'key' => $key,
+                'label' => __('ui.run_progress.stages.'.$key),
+                'state' => $state,
+            ];
+        }
+
+        $stepsCount = $this->steps->count();
+        $basePercent = match ($currentStage) {
+            'queued' => 8,
+            'scanning_website' => min(42, 18 + ($stepsCount * 4)),
+            'auditing_source' => 56,
+            'diagnosing_repairing' => min(80, 68 + ($stepsCount * 2)),
+            'verifying_publishing' => 90,
+            default => 12,
+        };
+        $recordedPercent = is_int($progress['percent'] ?? null) ? $progress['percent'] : null;
+        $percent = $recordedPercent !== null ? max(5, min(98, $recordedPercent)) : $basePercent;
+
+        $latestStepSummary = $this->steps->last()?->summary;
+        $activity = is_string($progress['activity'] ?? null) && $progress['activity'] !== ''
+            ? $progress['activity']
+            : ($latestStepSummary ?: match ($this->status) {
+                'queued' => __('ui.browser_stage.queued'),
+                'testing' => $stepsCount > 0 ? __('ui.browser_stage.testing', ['number' => $stepsCount]) : __('ui.browser_stage.opening'),
+                'diagnosing' => __('ui.browser_stage.diagnosing'),
+                'repairing' => __('ui.browser_stage.repairing'),
+                'publication_queued', 'publishing' => __('ui.browser_stage.publishing'),
+                default => __('ui.browser_stage.opening'),
+            });
+
+        $pagesAudited = (int) ($progress['pages_audited'] ?? count($this->report['checked_pages'] ?? []));
+        $filesAudited = (int) ($progress['files_audited'] ?? ($this->report['audit']['repository']['files_reviewed'] ?? 0));
+        $findingsCount = $this->findings->count();
+
+        return [
+            'stages' => $stages,
+            'current_stage' => $currentStage,
+            'percent' => $percent,
+            'activity' => $activity,
+            'steps_count' => $stepsCount,
+            'pages_audited' => $pagesAudited,
+            'files_audited' => $filesAudited,
+            'findings_count' => $findingsCount,
+            'started_at_iso' => ($this->started_at ?? $this->created_at)?->toIso8601String(),
+            'estimate_key' => $this->run_mode === self::CHECK_AND_FIX
+                ? 'check_and_fix'
+                : ($this->review_depth === 'extended' ? 'extended' : 'standard'),
+        ];
+    }
 }

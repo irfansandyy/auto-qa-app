@@ -1,8 +1,18 @@
-@if ($results)
+@php
+    $executableResults = array_values(array_filter($results ?? [], fn (array $rule): bool => ($rule['status'] ?? null) !== 'guidance_only'));
+    $passedCount = count(array_filter($executableResults, fn (array $rule): bool => ($rule['status'] ?? null) === 'passed'));
+    $failedCount = count(array_filter($executableResults, fn (array $rule): bool => ($rule['status'] ?? null) === 'failed'));
+    $skippedCount = count(array_filter($executableResults, fn (array $rule): bool => in_array($rule['status'] ?? null, ['skipped', 'unavailable'], true)));
+@endphp
+
+@if ($executableResults !== [])
     <details class="result-details rule-run-results">
-        <summary>{{ __('qa-workflow.rule_results') }}</summary>
+        <summary>
+            <span>{{ __('qa-workflow.rule_results') }}</span>
+            <span class="rule-summary-counts">{{ __('qa-workflow.rule_summary_counts', ['passed' => $passedCount, 'failed' => $failedCount, 'skipped' => $skippedCount]) }}</span>
+        </summary>
         <ul class="rule-result-list">
-            @foreach ($results as $rule)
+            @foreach ($executableResults as $rule)
                 <li wire:key="rule-result-{{ $run->id }}-{{ $rule['id'] }}">
                     <div class="rule-result-heading">
                         <div>
@@ -14,6 +24,9 @@
                             {{ __('qa-workflow.rule_status.'.$rule['status']) }}
                         </span>
                     </div>
+                    @if (filled($rule['reason'] ?? null) && in_array($rule['status'], ['skipped', 'unavailable'], true))
+                        <p class="field-hint">{{ __('qa-workflow.skip_reasons.'.$rule['reason']) }}</p>
+                    @endif
                     @foreach ($rule['evidence'] ?? [] as $sample)
                         <p class="field-hint">
                             @isset($sample['page']) <code>{{ $sample['page'] }}</code> @endisset

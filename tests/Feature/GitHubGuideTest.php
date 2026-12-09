@@ -61,7 +61,9 @@ class GitHubGuideTest extends TestCase
         $this->actingAs($user)->get(route('dashboard', ['panel' => 'settings']))
             ->assertOk()
             ->assertSee('href="'.route('docs.github-app').'"', false)
-            ->assertSee('https://qa-app.example.test/settings/github/callback')
+            ->assertDontSee('github-callback-url')
+            ->assertDontSee('https://qa-app.example.test/settings/github/callback')
+            ->assertDontSee('AUTOQA_REPOSITORY_ACCESS')
             ->assertSee('Bantuan')
             ->assertSee('Panduan GitHub App');
 
@@ -69,7 +71,8 @@ class GitHubGuideTest extends TestCase
             ->assertOk()
             ->assertSee('lang="id"', false)
             ->assertSee('data-theme="dark"', false)
-            ->assertSee('https://qa-app.example.test/settings/github/callback')
+            ->assertDontSee('https://qa-app.example.test/settings/github/callback')
+            ->assertDontSee('AUTOQA_REPOSITORY_ACCESS')
             ->assertSee('Hubungkan repositori GitHub')
             ->assertSee('Buka ruang kerja');
     }

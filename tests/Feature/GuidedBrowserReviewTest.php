@@ -10,6 +10,7 @@ use App\Services\GuidedBrowserReview;
 use App\Services\ModelClient;
 use App\Services\QaAgent;
 use App\Services\RepairSandbox;
+use App\Services\RepositoryAccess;
 use App\Services\RepositoryReview;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use PHPUnit\Framework\Attributes\TestWith;
@@ -145,7 +146,7 @@ class GuidedBrowserReviewTest extends TestCase
         if ($expandedContext) {
             $project->user->update(['model_provider' => 'server_gemini']);
         }
-        config(['repository-access.grants' => [$project->user_id => ['example/laravel-demo']]]);
+        app(RepositoryAccess::class)->grant($project->user, 'example/laravel-demo');
         $run = QaRun::factory()->for($project)->create([
             'automatic' => true,
             'advanced' => true,

@@ -13,6 +13,7 @@ use App\Services\ModelClient;
 use App\Services\QaAgent;
 use App\Services\QaRuleCatalog;
 use App\Services\QaSectors;
+use App\Services\RepositoryAccess;
 use App\Services\RepositoryReview;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Http;
@@ -95,6 +96,7 @@ class QaSectorsTest extends TestCase
             ->set('repositoryUrl', self::REPOSITORY)
             ->set('targetMode', 'local')
             ->call('saveProject')->assertHasNoErrors()
+            ->set('runMode', QaRun::CHECKS_ONLY)
             ->set('runSectors', ['database', 'ui', 'observability'])
             ->call('startRun')->assertHasNoErrors();
 
@@ -177,7 +179,7 @@ class QaSectorsTest extends TestCase
         $project = Project::factory()->create([
             'qa_sectors' => ['database'], 'repository_url' => self::REPOSITORY, 'deployed_sha' => self::SOURCE_SHA,
         ]);
-        config(['repository-access.grants' => [$project->user_id => ['example/laravel-demo']]]);
+        app(RepositoryAccess::class)->grant($project->user, 'example/laravel-demo');
         Queue::fake([ExecuteQaRun::class]);
         $browser = $this->mock(BrowserWorker::class);
         $browser->shouldReceive('ready')->andReturnFalse();

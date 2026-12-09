@@ -8,6 +8,7 @@ use App\Models\Project;
 use App\Models\QaRun;
 use App\Models\User;
 use App\Services\GitHub\GitHubAppClient;
+use App\Services\RepositoryAccess;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Livewire\Livewire;
@@ -101,7 +102,7 @@ class DashboardTest extends TestCase
         $owner = User::factory()->create();
         $project = Project::factory()->for($owner)->local()->publishing()->create();
         $reportOnly = Project::factory()->for($owner)->local()->create(['repository_url' => null, 'repair_policy' => 'report_only']);
-        config(['repository-access.grants' => [$owner->id => ['example/laravel-demo']]]);
+        app(RepositoryAccess::class)->grant($owner, 'example/laravel-demo');
         Queue::fake([ExecuteQaRun::class]);
 
         $component = Livewire::actingAs($owner)->test(Dashboard::class)
@@ -109,8 +110,8 @@ class DashboardTest extends TestCase
             ->set('runMode', QaRun::CHECK_AND_FIX)->call('startRun')->assertHasErrors('run');
         $this->assertSame(0, $reportOnly->runs()->count());
 
-        $component->call('switchProject', $project->id)->assertSet('runMode', QaRun::CHECKS_ONLY)
-            ->set('runMode', QaRun::CHECK_AND_FIX)->set('publicationMode', 'review_first')
+        $component->call('switchProject', $project->id)->assertSet('runMode', QaRun::CHECK_AND_FIX)
+            ->set('publicationMode', 'review_first')
             ->call('startRun')->assertHasNoErrors();
 
         $run = $project->runs()->sole();
@@ -131,7 +132,7 @@ class DashboardTest extends TestCase
                 'baseline_suite' => true, 'baseline_regression_assertion' => true, 'patched_regression' => true, 'patched_suite' => true,
                 'original_replay' => true, 'control_replay' => true],
         ]);
-        config(['repository-access.grants' => [$owner->id => ['example/laravel-demo']], 'repository-access.write_grants' => [$owner->id => ['example/laravel-demo']]]);
+        app(RepositoryAccess::class)->grant($owner, 'example/laravel-demo', write: true);
         $private = QaRun::factory()->create(['status' => 'ready_to_publish', 'run_mode' => QaRun::CHECK_AND_FIX]);
         Queue::fake([ExecuteQaRun::class]);
 

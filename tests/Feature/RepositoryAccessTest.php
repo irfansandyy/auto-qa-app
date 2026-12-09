@@ -2,13 +2,15 @@
 
 namespace Tests\Feature;
 
+use App\Models\RepositoryAccessGrant;
 use App\Models\User;
 use App\Services\GitHub\GitHubAccount;
+use App\Services\GitHub\GitHubAppClient;
 use App\Services\RepositoryAccess;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Http;
-use PHPUnit\Framework\Attributes\DataProvider;
+use InvalidArgumentException;
 use Tests\TestCase;
 
 class RepositoryAccessTest extends TestCase
@@ -18,11 +20,10 @@ class RepositoryAccessTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config()->set('repository-access.grants', []);
         Http::preventStrayRequests();
     }
 
-    public function test_denies_repository_access_when_no_server_grant_exists(): void
+    public function test_denies_repository_access_when_no_database_or_github_grant_exists(): void
     {
         $user = User::factory()->create();
 
@@ -35,10 +36,17 @@ class RepositoryAccessTest extends TestCase
     public function test_allows_only_the_canonical_repository_explicitly_granted_to_that_user(): void
     {
         $user = User::factory()->create();
-        config()->set('repository-access.grants', [$user->id => ['Example/Repository']]);
+        app(RepositoryAccess::class)->grant($user, 'Example/Repository');
 
         app(RepositoryAccess::class)->assertAllowed($user, 'https://github.com/EXAMPLE/repository.git/');
 
+        $this->assertDatabaseHas('repository_access_grants', [
+            'user_id' => $user->id,
+            'repository' => 'example/repository',
+            'can_read' => true,
+            'can_write' => false,
+            'source' => 'database',
+        ]);
         Http::assertNothingSent();
     }
 
@@ -46,7 +54,7 @@ class RepositoryAccessTest extends TestCase
     {
         $owner = User::factory()->create();
         $other = User::factory()->create();
-        config()->set('repository-access.grants', [$owner->id => ['example/private-repository']]);
+        app(RepositoryAccess::class)->grant($owner, 'example/private-repository', write: true);
 
         $this->expectException(AuthorizationException::class);
 
@@ -56,51 +64,26 @@ class RepositoryAccessTest extends TestCase
     public function test_granted_user_cannot_access_a_different_repository_under_the_same_github_owner(): void
     {
         $user = User::factory()->create();
-        config()->set('repository-access.grants', [$user->id => ['example/approved-repository']]);
+        app(RepositoryAccess::class)->grant($user, 'example/approved-repository');
 
         $this->expectException(AuthorizationException::class);
 
         app(RepositoryAccess::class)->assertAllowed($user, 'https://github.com/example/private-repository');
     }
 
-    public function test_a_json_list_is_not_treated_as_a_user_id_grant_mapping(): void
+    public function test_malformed_repository_strings_are_rejected_when_creating_grants(): void
     {
         $user = User::factory()->create();
-        config()->set('repository-access.grants', array_fill(0, $user->id + 1, ['example/private-repository']));
 
-        $this->expectException(AuthorizationException::class);
+        $this->expectException(InvalidArgumentException::class);
 
-        app(RepositoryAccess::class)->assertAllowed($user, 'https://github.com/example/private-repository');
-    }
-
-    #[DataProvider('invalidGrants')]
-    public function test_malformed_grants_never_authorize_repository_access(mixed $grant): void
-    {
-        $user = User::factory()->create();
-        config()->set('repository-access.grants', [$user->id => $grant]);
-
-        $this->expectException(AuthorizationException::class);
-
-        app(RepositoryAccess::class)->assertAllowed($user, 'https://github.com/example/private-repository');
-    }
-
-    public static function invalidGrants(): array
-    {
-        return [
-            'wildcard' => [['*']],
-            'owner wildcard' => [['example/*']],
-            'URL instead of repository name' => [['https://github.com/example/private-repository']],
-            'wrong value shape' => ['example/private-repository'],
-            'map instead of list' => [['example/private-repository' => true]],
-            'boolean grant' => [true],
-            'nested grant' => [[['example/private-repository']]],
-        ];
+        app(RepositoryAccess::class)->grant($user, 'example/*');
     }
 
     public function test_invalid_repository_urls_are_denied_without_contacting_github(): void
     {
         $user = User::factory()->create();
-        config()->set('repository-access.grants', [$user->id => ['example/private-repository']]);
+        app(RepositoryAccess::class)->grant($user, 'example/private-repository');
 
         $this->expectException(AuthorizationException::class);
 
@@ -110,10 +93,12 @@ class RepositoryAccessTest extends TestCase
     public function test_revoking_a_grant_takes_effect_on_the_next_access_check(): void
     {
         $user = User::factory()->create();
-        config()->set('repository-access.grants', [$user->id => ['example/private-repository']]);
         $access = app(RepositoryAccess::class);
+        $access->grant($user, 'example/private-repository', write: true);
         $access->assertAllowed($user, 'https://github.com/example/private-repository');
-        config()->set('repository-access.grants', []);
+        $this->assertTrue($access->canWrite($user, 'https://github.com/example/private-repository'));
+
+        $access->revoke($user, 'https://github.com/example/private-repository');
 
         $this->expectException(AuthorizationException::class);
 
@@ -131,40 +116,70 @@ class RepositoryAccessTest extends TestCase
         app(RepositoryAccess::class)->assertAllowed($user, 'https://github.com/example/private-repository');
     }
 
-    public function test_workspace_grants_reuse_reads_but_check_writes_live_and_stop_after_disconnect(): void
+    public function test_workspace_grants_reuse_reads_within_window_check_writes_live_and_clear_on_disconnect(): void
     {
         $url = 'https://github.com/example/private-repository';
-        config(['github.client_id' => 'test-app', 'github.client_secret' => 'test-secret', 'repository-access.write_grants' => []]);
+        config(['github.client_id' => 'test-app', 'github.client_secret' => 'test-secret']);
         $user = User::factory()->create();
         $user->forceFill(['github_id' => 123, 'github_credentials' => ['token' => 'synthetic']])->save();
         $this->mock(GitHubAccount::class)->shouldReceive('repositoryPermissions')->twice()->with($user, $url)->andReturn(
-            ['read' => true, 'write' => true],
-            ['read' => true, 'write' => false],
+            [
+                'read' => true,
+                'write' => true,
+                'full_access' => true,
+                'oauth_connected' => true,
+                'installation_id' => 42,
+                'installation_url' => 'https://github.com/settings/installations/42',
+                'permissions' => GitHubAppClient::REQUIRED_PERMISSIONS,
+                'missing_permissions' => [],
+                'pending_permissions' => [],
+                'user_can_write' => true,
+            ],
+            [
+                'read' => true,
+                'write' => false,
+                'full_access' => false,
+                'oauth_connected' => true,
+                'installation_id' => 42,
+                'installation_url' => 'https://github.com/settings/installations/42',
+                'permissions' => ['contents' => 'read', 'metadata' => 'read'],
+                'missing_permissions' => ['contents', 'pull_requests', 'checks', 'statuses'],
+                'pending_permissions' => [],
+                'user_can_write' => false,
+            ],
         );
         $access = app(RepositoryAccess::class);
 
-        $this->assertSame(['read' => true, 'write' => true], $access->workspaceGrants($user, $url));
-        $this->assertSame(['read' => true, 'write' => true], $access->workspaceGrants($user, $url.'.git'));
+        $initial = $access->workspaceGrants($user, $url);
+        $this->assertTrue($initial['read']);
+        $this->assertTrue($initial['write']);
+        $this->assertTrue($initial['full_access']);
+        $this->assertTrue($access->workspaceGrants($user, $url.'.git')['read']);
         $this->assertFalse($access->canWrite($user, $url));
 
         $user->forceFill(['github_id' => null, 'github_credentials' => null])->save();
-        $this->assertSame(['read' => false, 'write' => false], $access->workspaceGrants($user, $url));
+        $access->clearGitHubGrants($user);
+        $after = $access->workspaceGrants($user, $url);
+        $this->assertFalse($after['read']);
+        $this->assertFalse($after['write']);
+        $this->assertFalse($after['full_access']);
     }
 
     public function test_workspace_stops_reusing_a_github_grant_after_its_short_check_window(): void
     {
         $url = 'https://github.com/example/private-repository';
-        config(['github.client_id' => 'test-app', 'github.client_secret' => 'test-secret', 'repository-access.write_grants' => []]);
+        config(['github.client_id' => 'test-app', 'github.client_secret' => 'test-secret']);
         $user = User::factory()->create();
         $user->forceFill(['github_id' => 123, 'github_credentials' => ['token' => 'synthetic']])->save();
         $this->mock(GitHubAccount::class)->shouldReceive('repositoryPermissions')->twice()->with($user, $url)->andReturn(
-            ['read' => true, 'write' => false],
-            ['read' => false, 'write' => false],
+            ['read' => true, 'write' => false, 'full_access' => false],
+            ['read' => false, 'write' => false, 'full_access' => false],
         );
         $access = app(RepositoryAccess::class);
 
         $this->assertTrue($access->workspaceGrants($user, $url)['read']);
         $this->travel(46)->seconds();
         $this->assertFalse($access->workspaceGrants($user, $url)['read']);
+        $this->assertSame(0, RepositoryAccessGrant::query()->where('user_id', $user->id)->where('source', 'github')->count());
     }
 }

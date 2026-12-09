@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Project;
 use App\Models\RepositoryAuditEvent;
 use App\Models\User;
+use App\Services\RepositoryAccess;
 use App\Services\RepositoryAudit;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
@@ -73,7 +74,7 @@ class RepositoryAuditTest extends TestCase
     public function test_an_owner_without_write_access_cannot_invoke_the_audited_write(): void
     {
         $project = Project::factory()->create(['repository_url' => self::REPOSITORY_URL]);
-        config(['repository-access.grants' => [$project->user_id => ['example/project']]]);
+        app(RepositoryAccess::class)->grant($project->user, 'example/project');
 
         try {
             app(RepositoryAudit::class)->run($project, $project->user, 'branch_created', fn () => $this->fail('The write must be blocked.'));
@@ -96,9 +97,9 @@ class RepositoryAuditTest extends TestCase
 
     private function grant(User $operator, array $repositories): void
     {
-        config([
-            'repository-access.grants' => [$operator->id => $repositories],
-            'repository-access.write_grants' => [$operator->id => $repositories],
-        ]);
+        $access = app(RepositoryAccess::class);
+        foreach ($repositories as $repository) {
+            $access->grant($operator, $repository, write: true);
+        }
     }
 }

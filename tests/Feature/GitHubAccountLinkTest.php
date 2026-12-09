@@ -24,9 +24,7 @@ class GitHubAccountLinkTest extends TestCase
     {
         parent::setUp();
         Http::preventStrayRequests();
-        config(['github.client_id' => 'example-client', 'github.client_secret' => 'test-secret',
-            'repository-access.grants' => [], 'repository-access.write_grants' => [],
-        ]);
+        config(['github.client_id' => 'example-client', 'github.client_secret' => 'test-secret']);
     }
 
     public function test_owner_can_link_and_disconnect_with_an_encrypted_user_token(): void
@@ -94,7 +92,21 @@ class GitHubAccountLinkTest extends TestCase
         $linked->forceFill(['github_id' => 456, 'github_login' => 'linked-user',
             'github_credentials' => ['token' => 'test-user-token', 'refresh' => null, 'expires_at' => null],
         ])->save();
-        $this->mock(GitHubAppClient::class)->shouldReceive('installationIdForRepository')->times(4)->with(self::REPOSITORY)->andReturn(42);
+        $summary = [
+            'id' => 42,
+            'installation_url' => 'https://github.com/settings/installations/42',
+            'permissions' => GitHubAppClient::REQUIRED_PERMISSIONS,
+            'missing_permissions' => [],
+            'pending_permissions' => [],
+            'all_missing' => [],
+            'all_granted' => true,
+            'can_write_contents' => true,
+            'can_write_pull_requests' => true,
+            'can_read_checks' => true,
+            'can_read_statuses' => true,
+            'can_read_metadata' => true,
+        ];
+        $this->mock(GitHubAppClient::class)->shouldReceive('installationSummaryForRepository')->times(4)->with(self::REPOSITORY)->andReturn($summary);
         Http::fake([self::INSTALLATION_REPOSITORIES => Http::sequence()
             ->push(['repositories' => [['full_name' => 'owner/qa-demo', 'permissions' => ['pull' => true, 'push' => false]]]])
             ->push(['repositories' => [['full_name' => 'owner/qa-demo', 'permissions' => ['pull' => true, 'push' => false]]]])
@@ -116,7 +128,21 @@ class GitHubAccountLinkTest extends TestCase
         $linked->forceFill(['github_id' => 456, 'github_login' => 'linked-user', 'github_credentials' => [
             'token' => 'expired-test-token', 'refresh' => 'original-test-refresh', 'expires_at' => now()->subMinute()->getTimestamp(),
         ]])->save();
-        $this->mock(GitHubAppClient::class)->shouldReceive('installationIdForRepository')->once()->with(self::REPOSITORY)->andReturn(42);
+        $summary = [
+            'id' => 42,
+            'installation_url' => 'https://github.com/settings/installations/42',
+            'permissions' => GitHubAppClient::REQUIRED_PERMISSIONS,
+            'missing_permissions' => [],
+            'pending_permissions' => [],
+            'all_missing' => [],
+            'all_granted' => true,
+            'can_write_contents' => true,
+            'can_write_pull_requests' => true,
+            'can_read_checks' => true,
+            'can_read_statuses' => true,
+            'can_read_metadata' => true,
+        ];
+        $this->mock(GitHubAppClient::class)->shouldReceive('installationSummaryForRepository')->once()->with(self::REPOSITORY)->andReturn($summary);
         Http::fake([
             self::TOKEN_ENDPOINT => Http::response(['access_token' => 'rotated-token', 'refresh_token' => 'rotated-refresh', 'expires_in' => 28800]),
             self::INSTALLATION_REPOSITORIES => Http::response(['repositories' => [['full_name' => 'owner/qa-demo', 'permissions' => ['pull' => true]]]]),

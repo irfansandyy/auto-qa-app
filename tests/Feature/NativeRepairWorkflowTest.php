@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\GitHub\GitHubAppClient;
 use App\Services\QaAgent;
 use App\Services\RepairSandbox;
+use App\Services\RepositoryAccess;
 use App\Services\RepositoryReview;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -42,8 +43,8 @@ class NativeRepairWorkflowTest extends TestCase
             'autoqa.local_targets' => [$url],
             'autoqa.browser_worker_url' => 'http://127.0.0.1:3001',
             'autoqa.browser_worker_token' => str_repeat('t', 32),
-            'repository-access.grants' => [$owner->id => ['fixture/repair']],
         ]);
+        app(RepositoryAccess::class)->grant($owner, 'fixture/repair');
         Livewire::actingAs($owner)->test(Dashboard::class)
             ->set('name', 'Fixture QA')
             ->set('websiteUrl', $url)
