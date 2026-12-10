@@ -4,10 +4,13 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use App\Services\GeminiModelPool;
+use App\Services\GeminiPoolState;
 use App\Services\GuidedBrowserReview;
 use App\Services\ModelClient;
+use Carbon\Carbon;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
@@ -41,6 +44,9 @@ class ServerGeminiTest extends TestCase
         parent::setUp();
         config()->set('autoqa.gemini_api_keys', self::KEYS);
         config()->set('autoqa.gemini_models', ['gemini-preferred-model', 'gemini-fallback-model']);
+        config()->set('autoqa.gemini_tool_pace_ms', 0);
+        config()->set('autoqa.gemini_rpd_limits', []);
+        config()->set('autoqa.gemini_rpm_limits', []);
         config()->set('autoqa.senopati_api_key', null);
         Http::preventStrayRequests();
     }
@@ -115,12 +121,13 @@ class ServerGeminiTest extends TestCase
         }
     }
 
-    public function test_a_limited_pair_cools_down_for_later_decisions_without_affecting_a_new_run(): void
+    public function test_a_limited_pair_cools_down_across_decisions_and_runs_until_cooldown_expires(): void
     {
         $this->freezeTime();
         Http::fake([
             self::PREFERRED => Http::sequence()
                 ->push(['error' => ['status' => 'RESOURCE_EXHAUSTED']], 429, ['Retry-After' => '120'])
+                ->push($this->geminiDecision())
                 ->push($this->geminiDecision())
                 ->push($this->geminiDecision())
                 ->push($this->geminiDecision())
@@ -130,15 +137,17 @@ class ServerGeminiTest extends TestCase
 
         $client->decide('Inspect.', []);
         $client->decide('Continue.', []);
-        $this->serverGemini()->decide('New run.', []);
+        $this->serverGemini()->decide('New run skips cooled key.', []);
         $this->travel(120)->seconds();
-        $client->decide('Try after the cooldown.', []);
+        $client->decide('Next round-robin slot after cooldown.', []);
+        $client->decide('Recovered slot.', []);
 
         $this->assertSame([
             [self::PREFERRED, 'first-server-key'],
             [self::PREFERRED, 'second-server-key'],
+            [self::PREFERRED, 'third-server-key'],
             [self::PREFERRED, 'second-server-key'],
-            [self::PREFERRED, 'first-server-key'],
+            [self::PREFERRED, 'third-server-key'],
             [self::PREFERRED, 'first-server-key'],
         ], $this->recordedAttempts());
     }
@@ -160,7 +169,7 @@ class ServerGeminiTest extends TestCase
         Sleep::assertSequence([Sleep::for(1)->second()]);
     }
 
-    public function test_a_second_503_cools_down_the_model_and_uses_the_first_key_for_the_next_model(): void
+    public function test_a_second_503_cools_down_the_model_and_cycles_keys_on_the_next_model(): void
     {
         $this->freezeTime();
         Sleep::fake();
@@ -177,8 +186,8 @@ class ServerGeminiTest extends TestCase
         $this->assertSame([
             [self::PREFERRED, self::KEYS[0]],
             [self::PREFERRED, self::KEYS[0]],
-            [self::FALLBACK, self::KEYS[0]],
-            [self::FALLBACK, self::KEYS[0]],
+            [self::FALLBACK, self::KEYS[1]],
+            [self::FALLBACK, self::KEYS[2]],
         ], $this->recordedAttempts());
         Sleep::assertSleptTimes(1);
     }
@@ -206,10 +215,10 @@ class ServerGeminiTest extends TestCase
         $this->assertSame(self::DECISION, $fallbackDecision);
         $this->assertSame([
             [self::PREFERRED, 'first-server-key'],
-            [self::PREFERRED, 'first-server-key'],
+            [self::PREFERRED, 'second-server-key'],
+            [self::FALLBACK, 'third-server-key'],
             [self::FALLBACK, 'first-server-key'],
-            [self::FALLBACK, 'first-server-key'],
-            [self::PREFERRED, 'first-server-key'],
+            [self::PREFERRED, 'second-server-key'],
         ], $this->recordedAttempts());
         Sleep::assertNeverSlept();
     }
@@ -474,6 +483,340 @@ class ServerGeminiTest extends TestCase
         ]);
         $this->assertSame(GeminiModelPool::BASE_URL, GeminiModelPool::baseUrl());
         $this->assertNull(GeminiModelPool::proxyUrl());
+    }
+
+    public function test_default_managed_model_hierarchy_matches_exact_seven_google_models_followed_by_senopati(): void
+    {
+        $expectedModels = [
+            'gemini-4-hydrogen',
+            'gemini-3.8-flash',
+            'gemini-3.6-flash',
+            'gemini-3.5-flash-lite',
+            'gemini-3.1-flash-lite',
+            'gemma-4-31b-it',
+            'gemma-4-26b-a4b-it',
+        ];
+        $previousEnv = getenv('GEMINI_MODELS');
+        putenv('GEMINI_MODELS');
+        unset($_ENV['GEMINI_MODELS'], $_SERVER['GEMINI_MODELS']);
+        try {
+            $defaults = require config_path('autoqa.php');
+        } finally {
+            if ($previousEnv !== false) {
+                putenv('GEMINI_MODELS='.$previousEnv);
+                $_ENV['GEMINI_MODELS'] = $previousEnv;
+                $_SERVER['GEMINI_MODELS'] = $previousEnv;
+            }
+        }
+
+        $this->assertSame($expectedModels, $defaults['gemini_models']);
+        $this->assertSame('qwen3:14b', $defaults['senopati_model']);
+
+        config()->set('autoqa.gemini_models', $expectedModels);
+        config()->set('autoqa.gemini_api_keys', ['only-managed-key']);
+        config()->set('autoqa.senopati_api_key', self::SENOPATI_KEY);
+        config()->set('autoqa.senopati_model', 'qwen3:14b');
+
+        $fakes = [self::SENOPATI => Http::response($this->senopatiDecision())];
+        foreach ($expectedModels as $model) {
+            $fakes[self::GOOGLE_MODELS.$model.':generateContent'] = Http::response(['error' => ['status' => 'RESOURCE_EXHAUSTED']], 429);
+        }
+        Http::fake($fakes);
+
+        $decision = $this->serverGemini()->decide('Walk hierarchy.', []);
+
+        $this->assertSame(self::DECISION, $decision);
+        $expectedOrder = array_map(
+            static fn (string $model): array => [self::GOOGLE_MODELS.$model.':generateContent', 'only-managed-key'],
+            $expectedModels,
+        );
+        $expectedOrder[] = [self::SENOPATI, null];
+        $this->assertSame($expectedOrder, $this->recordedAttempts());
+    }
+
+    public function test_stateless_decisions_cycle_evenly_across_all_three_keys_on_best_model(): void
+    {
+        Http::fake([
+            self::PREFERRED => Http::response($this->geminiDecision()),
+        ]);
+
+        $this->serverGemini()->decide('Call 1.', []);
+        $this->serverGemini()->decide('Call 2.', []);
+        $this->serverGemini()->decide('Call 3.', []);
+        $this->serverGemini()->decide('Call 4.', []);
+
+        $this->assertSame([
+            [self::PREFERRED, self::KEYS[0]],
+            [self::PREFERRED, self::KEYS[1]],
+            [self::PREFERRED, self::KEYS[2]],
+            [self::PREFERRED, self::KEYS[0]],
+        ], $this->recordedAttempts());
+    }
+
+    public function test_rpd_exhaustion_persists_until_midnight_pacific_across_runs_and_falls_back_model_first(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 10, 10, 0, 0, 'America/Los_Angeles'));
+        config()->set('autoqa.senopati_api_key', self::SENOPATI_KEY);
+        config()->set('autoqa.senopati_model', 'qwen3:14b');
+
+        $perDayError = [
+            'error' => [
+                'code' => 429,
+                'status' => 'RESOURCE_EXHAUSTED',
+                'message' => 'You exceeded your current quota for first-server-key.',
+                'details' => [
+                    [
+                        '@type' => 'type.googleapis.com/google.rpc.QuotaFailure',
+                        'violations' => [[
+                            'quotaId' => 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+                            'quotaMetric' => 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+                            'quotaValue' => '20',
+                        ]],
+                    ],
+                    [
+                        '@type' => 'type.googleapis.com/google.rpc.RetryInfo',
+                        'retryDelay' => '30s',
+                    ],
+                ],
+            ],
+        ];
+        $zeroQuotaError = [
+            'error' => [
+                'code' => 429,
+                'status' => 'RESOURCE_EXHAUSTED',
+                'message' => 'Free tier requests limit: 0 for second-server-key.',
+                'details' => [[
+                    '@type' => 'type.googleapis.com/google.rpc.QuotaFailure',
+                    'violations' => [[
+                        'quotaId' => 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+                        'quotaValue' => '0',
+                    ]],
+                ]],
+            ],
+        ];
+
+        Http::fake([
+            self::PREFERRED => Http::sequence()
+                ->push($perDayError, 429)
+                ->push($zeroQuotaError, 429)
+                ->push($this->geminiDecision())
+                ->push($this->geminiDecision())
+                ->push($perDayError, 429)
+                ->push($this->geminiDecision()),
+            self::FALLBACK => Http::sequence()
+                ->push($this->geminiDecision())
+                ->push($perDayError, 429)
+                ->push($perDayError, 429)
+                ->push($perDayError, 429),
+            self::SENOPATI => Http::response($this->senopatiDecision()),
+        ]);
+
+        // Call 1: K1 hits PerDay, K2 hits zero-quota, K3 succeeds on PREFERRED.
+        $this->assertSame(self::DECISION, $this->serverGemini()->decide('Call 1.', []));
+
+        // Travel 2 hours (well beyond 60s and 3600s): K1 and K2 remain exhausted across new runs; K3 serves PREFERRED.
+        Carbon::setTestNow(Carbon::create(2026, 12, 10, 12, 0, 0, 'America/Los_Angeles'));
+        $this->assertSame(self::DECISION, $this->serverGemini()->decide('Call 2.', []));
+
+        // Call 3: K3 also hits PerDay -> steps down to FALLBACK on K1!
+        $this->assertSame(self::DECISION, $this->serverGemini()->decide('Call 3.', []));
+
+        // Call 4: all 3 keys on FALLBACK hit PerDay -> falls back to Senopati qwen3:14b.
+        $this->assertSame(self::DECISION, $this->serverGemini()->decide('Call 4.', []));
+
+        // Ensure raw keys never appear in cache storage.
+        $store = Cache::store()->getStore();
+        $ref = new \ReflectionProperty($store, 'storage');
+        $serializedCache = json_encode($ref->getValue($store), JSON_THROW_ON_ERROR);
+        foreach (self::KEYS as $key) {
+            $this->assertStringNotContainsString($key, $serializedCache);
+        }
+
+        // Travel past midnight America/Los_Angeles + 60s buffer -> PREFERRED K1 recovers!
+        Carbon::setTestNow(Carbon::create(2026, 12, 11, 0, 1, 5, 'America/Los_Angeles'));
+        $this->assertSame(self::DECISION, $this->serverGemini()->decide('After daily reset.', []));
+
+        $this->assertSame([
+            [self::PREFERRED, self::KEYS[0]],
+            [self::PREFERRED, self::KEYS[1]],
+            [self::PREFERRED, self::KEYS[2]],
+            [self::PREFERRED, self::KEYS[2]],
+            [self::PREFERRED, self::KEYS[2]],
+            [self::FALLBACK, self::KEYS[0]],
+            [self::FALLBACK, self::KEYS[1]],
+            [self::FALLBACK, self::KEYS[2]],
+            [self::FALLBACK, self::KEYS[0]],
+            [self::SENOPATI, null],
+            [self::PREFERRED, self::KEYS[1]],
+        ], $this->recordedAttempts());
+    }
+
+    public function test_proactive_daily_rpd_counter_routes_away_without_firing_doomed_requests(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 10, 14, 0, 0, 'America/Los_Angeles'));
+        config()->set('autoqa.gemini_rpd_limits', ['gemini-preferred-model' => 1]);
+        Http::fake([
+            self::PREFERRED => Http::response($this->geminiDecision()),
+            self::FALLBACK => Http::response($this->geminiDecision()),
+        ]);
+
+        $this->serverGemini()->decide('Call 1.', []);
+        $this->serverGemini()->decide('Call 2.', []);
+        $this->serverGemini()->decide('Call 3.', []);
+        $this->serverGemini()->decide('Call 4 routes directly to fallback.', []);
+
+        // Next Pacific calendar day resets proactive counters.
+        Carbon::setTestNow(Carbon::create(2026, 12, 11, 0, 2, 0, 'America/Los_Angeles'));
+        $this->serverGemini()->decide('Call 5 next day.', []);
+
+        $this->assertSame([
+            [self::PREFERRED, self::KEYS[0]],
+            [self::PREFERRED, self::KEYS[1]],
+            [self::PREFERRED, self::KEYS[2]],
+            [self::FALLBACK, self::KEYS[0]],
+            [self::PREFERRED, self::KEYS[1]],
+        ], $this->recordedAttempts());
+    }
+
+    public function test_rpm_429_cools_down_slot_for_at_least_sixty_seconds_and_rotates_without_burst_retrying(): void
+    {
+        $this->freezeTime();
+        Sleep::fake(syncWithCarbon: true);
+        $rpmError = [
+            'error' => [
+                'code' => 429,
+                'status' => 'RESOURCE_EXHAUSTED',
+                'message' => 'Requests per minute quota exceeded.',
+                'details' => [
+                    [
+                        '@type' => 'type.googleapis.com/google.rpc.QuotaFailure',
+                        'violations' => [[
+                            'quotaId' => 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+                            'quotaValue' => '5',
+                        ]],
+                    ],
+                    [
+                        '@type' => 'type.googleapis.com/google.rpc.RetryInfo',
+                        'retryDelay' => '12s',
+                    ],
+                ],
+            ],
+        ];
+        Http::fake([
+            self::PREFERRED => Http::sequence()
+                ->push($rpmError, 429)
+                ->push($this->geminiDecision())
+                ->push($this->geminiDecision())
+                ->push($this->geminiDecision())
+                ->push($this->geminiDecision()),
+        ]);
+
+        $this->serverGemini()->decide('Call 1.', []);
+        $this->travel(59)->seconds();
+        $this->serverGemini()->decide('Call 2 during cooldown.', []);
+        $this->serverGemini()->decide('Call 3 still skips K1.', []);
+        $this->travel(2)->seconds();
+        $this->serverGemini()->decide('Call 4 after 61s cooldown.', []);
+
+        Sleep::assertNeverSlept();
+        $this->assertSame([
+            [self::PREFERRED, self::KEYS[0]],
+            [self::PREFERRED, self::KEYS[1]],
+            [self::PREFERRED, self::KEYS[2]],
+            [self::PREFERRED, self::KEYS[1]],
+            [self::PREFERRED, self::KEYS[2]],
+        ], $this->recordedAttempts());
+        $this->assertFalse(app(GeminiPoolState::class)->isSlotCooledDown('gemini-preferred-model', app(GeminiPoolState::class)->keyFingerprint(self::KEYS[0])));
+    }
+
+    public function test_proactive_rpm_pacing_is_shared_between_decide_and_tool_turn_and_prefers_ready_keys(): void
+    {
+        $this->freezeTime();
+        Sleep::fake(syncWithCarbon: true);
+        config([
+            'autoqa.gemini_tool_pace_ms' => 12_000,
+            'autoqa.browser_worker_token' => 'fixture-worker-token-32-characters',
+        ]);
+        $t0 = now()->getPreciseTimestamp(3) / 1000.0;
+        $timeline = [];
+        $toolEndpoint = 'http://127.0.0.1:3001/internal/gemini-turn';
+        $signed = '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}';
+        Http::fake([
+            self::PREFERRED => function (Request $request) use (&$timeline, $t0) {
+                $timeline[] = ['kind' => 'decide', 'key' => $request->header('x-goog-api-key')[0], 't' => round((now()->getPreciseTimestamp(3) / 1000.0) - $t0, 1)];
+
+                return Http::response($this->geminiDecision());
+            },
+            $toolEndpoint => function (Request $request) use (&$timeline, $t0, $signed) {
+                $timeline[] = ['kind' => 'tool', 'key' => $request['api_key'], 't' => round((now()->getPreciseTimestamp(3) / 1000.0) - $t0, 1)];
+
+                return Http::response(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]]);
+            },
+        ]);
+
+        $this->serverGemini()->decide('Call 1.', []);
+        $this->serverGemini()->toolTurn('Review.', '{}', [], GuidedBrowserReview::tools(), microtime(true) + 60, static fn () => null);
+        $this->serverGemini()->decide('Call 3.', []);
+        $this->serverGemini()->decide('Call 4 paces calmly on K1.', []);
+
+        $this->assertSame([
+            ['kind' => 'decide', 'key' => self::KEYS[0], 't' => 0.0],
+            ['kind' => 'tool', 'key' => self::KEYS[1], 't' => 0.0],
+            ['kind' => 'decide', 'key' => self::KEYS[2], 't' => 0.0],
+            ['kind' => 'decide', 'key' => self::KEYS[0], 't' => 12.5],
+        ], $timeline);
+    }
+
+    public function test_personal_gemini_never_touches_managed_pool_cursor_counters_or_cooldowns(): void
+    {
+        config([
+            'autoqa.gemini_rpd_limits' => ['gemini-preferred-model' => 1],
+            'autoqa.browser_worker_token' => 'fixture-worker-token-32-characters',
+        ]);
+        $personalUrl = self::GOOGLE_MODELS.'gemini-preferred-model:generateContent';
+        $toolEndpoint = 'http://127.0.0.1:3001/internal/gemini-turn';
+        Http::fake([
+            $personalUrl => Http::sequence()
+                ->push(['error' => ['status' => 'RESOURCE_EXHAUSTED', 'message' => 'Per day limit exceeded']], 429)
+                ->push($this->geminiDecision()),
+            $toolEndpoint => Http::response(['error' => ['status' => 429, 'issue' => 'daily_quota']]),
+        ]);
+
+        $personalUser = User::factory()->make([
+            'model_provider' => 'gemini',
+            'model_name' => 'gemini-preferred-model',
+            'model_api_key' => 'personal-only-key',
+        ]);
+        $personalClient = app(ModelClient::class)->forUser($personalUser);
+
+        try {
+            $personalClient->decide('Personal check.', []);
+            $this->fail('Expected personal 429.');
+        } catch (RuntimeException) {
+        }
+
+        try {
+            $personalClient->toolTurn('Personal tool.', '{}', [], GuidedBrowserReview::tools(), microtime(true) + 10, static fn () => null);
+            $this->fail('Expected personal tool 429.');
+        } catch (RuntimeException) {
+        }
+
+        $state = app(GeminiPoolState::class);
+        $this->assertSame(0, $state->cursor(self::KEYS));
+        foreach (self::KEYS as $key) {
+            $fp = $state->keyFingerprint($key);
+            $this->assertSame(0, $state->dailyRequestCount('gemini-preferred-model', $fp));
+            $this->assertFalse($state->isSlotDailyExhausted('gemini-preferred-model', $fp));
+            $this->assertFalse($state->isSlotCooledDown('gemini-preferred-model', $fp));
+        }
+
+        // Managed client still starts cleanly at K1 on gemini-preferred-model.
+        $this->assertSame(self::DECISION, $this->serverGemini()->decide('Managed check.', []));
+        $this->assertSame([
+            [$personalUrl, 'personal-only-key'],
+            [$toolEndpoint, null],
+            [$personalUrl, self::KEYS[0]],
+        ], $this->recordedAttempts());
     }
 
     private function serverGemini(): ModelClient

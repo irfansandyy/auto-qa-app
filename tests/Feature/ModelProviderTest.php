@@ -128,14 +128,22 @@ class ModelProviderTest extends TestCase
         $this->assertSame('inspect-1', $request->messages[2]->content[0]->tool_use_id);
     }
 
-    public function test_scoping_is_per_user_and_resets_previous_remote_configuration_for_local_users(): void
+    public function test_scoping_is_per_user_and_resets_previous_remote_configuration_for_server_users(): void
     {
+        config([
+            'autoqa.gemini_api_keys' => ['managed-server-key'],
+            'autoqa.gemini_models' => ['gemini-4-hydrogen'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_api_key' => null,
+        ]);
         $cloud = User::factory()->make(['model_provider' => 'openai', 'model_name' => 'cloud-model', 'model_api_key' => 'cloud-secret']);
         $local = User::factory()->make(['model_provider' => 'local']);
         $chat = ['choices' => [['message' => ['content' => '{"tool":"finish"}'], 'finish_reason' => 'stop']]];
+        $gemini = ['candidates' => [['finishReason' => 'STOP', 'content' => ['parts' => [['text' => '{"tool":"finish"}']]]]]];
         Http::fake([
             'https://api.openai.com/v1/chat/completions' => Http::response($chat),
             'http://127.0.0.1:11434/v1/chat/completions' => Http::response($chat),
+            'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent' => Http::response($gemini),
         ]);
         $root = new ModelClient;
         $remote = $root->forUser($cloud);
@@ -148,12 +156,15 @@ class ModelProviderTest extends TestCase
         Http::assertSent(fn (Request $request) => $request->url() === 'https://api.openai.com/v1/chat/completions'
             && $request->hasHeader('Authorization', 'Bearer cloud-secret') && $request['model'] === 'cloud-model');
         $localRequests = Http::recorded(fn (Request $request) => $request->url() === 'http://127.0.0.1:11434/v1/chat/completions');
-        $this->assertCount(2, $localRequests);
+        $this->assertCount(1, $localRequests);
         foreach ($localRequests as [$request]) {
             $this->assertTrue($request->hasHeader('Authorization', 'Bearer server-private-key'));
             $this->assertSame('server-model', $request['model']);
             $this->assertSame('none', $request['reasoning_effort']);
         }
+        Http::assertSent(fn (Request $request) => $request->url() === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent'
+            && $request->hasHeader('x-goog-api-key', 'managed-server-key')
+            && ! $request->hasHeader('Authorization'));
     }
 
     #[DataProvider('blockedResponses')]

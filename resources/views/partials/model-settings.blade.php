@@ -1,6 +1,6 @@
 @php
     $modelUser = auth()->user();
-    $selectedProvider = old('model_provider', $modelUser->model_provider ?: 'local');
+    $selectedProvider = old('model_provider', $modelUser->model_provider ?: \App\Services\ModelClient::DEFAULT_PROVIDER);
     $hasModelKey = filled($modelUser->getRawOriginal('model_api_key'));
     $serverProviders = \App\Services\ModelClient::SERVER_PROVIDERS;
 @endphp
@@ -28,7 +28,7 @@
             @error('model_provider')<span class="field-error" id="model-provider-error">{{ $message }}</span>@enderror
         </div>
 
-        <p class="field-hint" x-show="provider === 'local'">{{ __('model-settings.local_help') }}</p>
+        <p class="field-hint" x-show="provider === 'local'" @if ($selectedProvider !== 'local') x-cloak @endif>{{ __('model-settings.local_help') }}</p>
 
         <div x-show="provider === 'server_gemini'" @if ($selectedProvider !== 'server_gemini') x-cloak @endif>
             <p class="field-hint">{{ __('model-settings.server_gemini_help') }}</p>

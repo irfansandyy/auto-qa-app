@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\GeminiModelPool;
 use App\Services\ModelClient;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -25,7 +26,9 @@ class GeminiThinkingTest extends TestCase
 
     #[TestWith(['gemini-4-hydrogen', ['thinkingLevel' => 'xhigh'], 65_536])]
     #[TestWith(['gemini-3.8-flash', ['thinkingLevel' => 'high'], 65_536])]
+    #[TestWith(['gemini-3.6-flash', ['thinkingLevel' => 'high'], 65_536])]
     #[TestWith(['gemini-3.5-flash-lite', ['thinkingLevel' => 'high'], 65_536])]
+    #[TestWith(['gemini-3.1-flash-lite', ['thinkingLevel' => 'high'], 65_536])]
     #[TestWith(['gemini-2.5-flash-lite', ['thinkingBudget' => 24_576], 32_768])]
     #[TestWith(['gemini-2.5-pro', ['thinkingBudget' => 32_768], 40_960])]
     #[TestWith(['gemma-4-31b-it', ['thinkingLevel' => 'high'], 32_768])]
@@ -98,6 +101,18 @@ class GeminiThinkingTest extends TestCase
         Http::assertSent(fn (Request $request): bool => $request->url() === $url
             && $request->hasHeader('x-goog-api-key', self::PERSONAL_KEY)
             && $request['generationConfig']['thinkingConfig'] === ['thinkingLevel' => 'xhigh']);
+    }
+
+    #[TestWith(['gemini-4-hydrogen', ['thinkingLevel' => 'MEDIUM']])]
+    #[TestWith(['gemini-3.8-flash', ['thinkingLevel' => 'MEDIUM']])]
+    #[TestWith(['gemini-3.6-flash', ['thinkingLevel' => 'HIGH']])]
+    #[TestWith(['gemini-3.5-flash-lite', ['thinkingLevel' => 'HIGH']])]
+    #[TestWith(['gemini-3.1-flash-lite', ['thinkingLevel' => 'HIGH']])]
+    #[TestWith(['gemma-4-31b-it', ['thinkingLevel' => 'HIGH']])]
+    #[TestWith(['gemma-4-26b-a4b-it', ['thinkingLevel' => 'HIGH']])]
+    public function test_tool_thinking_supports_every_managed_google_model(string $model, array $expected): void
+    {
+        $this->assertSame($expected, app(GeminiModelPool::class)->toolThinking($model));
     }
 
     private function managedClient(string $model): ModelClient

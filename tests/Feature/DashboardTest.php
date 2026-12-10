@@ -26,6 +26,8 @@ class DashboardTest extends TestCase
         config([
             'autoqa.local_targets' => ['http://127.0.0.1:9000'],
             'autoqa.model_url' => 'http://127.0.0.1:8080/v1',
+            'autoqa.gemini_api_keys' => ['fixture-server-key'],
+            'autoqa.senopati_api_key' => null,
             'autoqa.browser_url' => 'http://127.0.0.1:3001',
             'autoqa.browser_worker_url' => 'http://127.0.0.1:3001',
             'autoqa.browser_worker_token' => str_repeat('t', 32),
@@ -149,7 +151,7 @@ class DashboardTest extends TestCase
     public function test_website_only_project_saves_and_queues_an_automatic_run_without_a_model_or_source_binding(): void
     {
         $operator = User::factory()->create();
-        config(['autoqa.model_url' => '']);
+        config(['autoqa.model_url' => '', 'autoqa.gemini_api_keys' => [], 'autoqa.senopati_api_key' => null]);
         Queue::fake([ExecuteQaRun::class]);
 
         Livewire::actingAs($operator)->test(Dashboard::class)
@@ -369,7 +371,7 @@ class DashboardTest extends TestCase
     {
         $operator = User::factory()->create();
         Project::factory()->for($operator)->create();
-        config(['autoqa.model_url' => '']);
+        config(['autoqa.model_url' => '', 'autoqa.gemini_api_keys' => [], 'autoqa.senopati_api_key' => null]);
         Queue::fake([ExecuteQaRun::class]);
 
         Livewire::actingAs($operator)->test(Dashboard::class)
@@ -447,7 +449,7 @@ class DashboardTest extends TestCase
             'model_provider' => 'openai', 'model_name' => 'test-model', 'model_api_key' => 'owner-key',
         ]);
         Project::factory()->for($operator)->create();
-        config(['autoqa.model_url' => '']);
+        config(['autoqa.model_url' => '', 'autoqa.gemini_api_keys' => [], 'autoqa.senopati_api_key' => null]);
         Queue::fake([ExecuteQaRun::class]);
 
         Livewire::actingAs($operator)->test(Dashboard::class)

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\User;
 use App\Services\ModelClient;
 use App\Services\QaAgent;
 use Illuminate\Support\Facades\Http;
@@ -94,7 +95,9 @@ class LocalModelTest extends TestCase
     {
         $started = microtime(true);
         try {
-            $decision = app(ModelClient::class)->decide($instruction, $context);
+            $decision = app(ModelClient::class)
+                ->forUser(new User(['model_provider' => 'local']))
+                ->decide($instruction, $context);
             fwrite(STDERR, 'LOCAL_MODEL_DECISION:'.json_encode($decision, JSON_THROW_ON_ERROR)."\n");
 
             return $decision;

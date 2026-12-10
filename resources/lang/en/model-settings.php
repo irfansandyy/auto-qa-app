@@ -2,11 +2,11 @@
 
 return [
     'server_gemini' => 'Google AI Studio (managed)',
-    'server_gemini_help' => 'Starts with Google AI Studio and can fall back to Senopati ITS when configured. The selected service receives page content and relevant code during runs.',
+    'server_gemini_help' => 'Default connection. Starts with managed Google AI Studio and falls back to Senopati ITS when configured. The selected service receives page content and relevant code during runs.',
     'gemini_exhausted' => 'The managed model connections are at their limits or unavailable. Try again later or choose another model connection in Settings.',
     'senopati_unreachable' => 'The managed fallback could not reach Senopati ITS. Try again later or choose another model connection in Settings.',
     'heading' => 'Model connection',
-    'description' => 'Use the server model, or connect an AI provider with your own API key.',
+    'description' => 'Uses managed Google AI Studio by default (with Senopati ITS fallback), or connect an AI provider with your own API key.',
     'provider' => 'Provider',
     'local' => 'Server model',
     'openai' => 'OpenAI',

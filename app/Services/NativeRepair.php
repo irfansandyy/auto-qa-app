@@ -163,7 +163,7 @@ final class NativeRepair
                     'billing_required', 'failed_precondition' => 'provider_prerequisite',
                     'model_unavailable' => 'model_unavailable',
                     'unavailable' => 'provider_unavailable',
-                    'rate_limit' => 'provider_rate_limited',
+                    'daily_quota', 'rate_limit' => 'provider_rate_limited',
                     'timeout' => 'provider_timeout',
                     default => match ($exception->getCode()) {
                         400, 422 => 'provider_rejected_tools',

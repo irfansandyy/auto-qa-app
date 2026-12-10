@@ -7,8 +7,6 @@ $googleModels = [
     'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
     'gemini-3.1-flash-lite',
-    'gemini-3-flash-preview',
-    'gemini-2.5-flash-lite',
     'gemma-4-31b-it',
     'gemma-4-26b-a4b-it',
 ];
@@ -24,6 +22,8 @@ return [
     'model_key' => env('MODEL_API_KEY', ''),
     'model_reasoning_effort' => env('MODEL_REASONING_EFFORT'),
     'gemini_tool_pace_ms' => (int) env('GEMINI_TOOL_PACE_MS', 12000),
+    'gemini_rpd_limits' => [],
+    'gemini_rpm_limits' => [],
     'gemini_api_keys' => [env('GEMINI_API_KEY_1'), env('GEMINI_API_KEY_2'), env('GEMINI_API_KEY_3')],
     'gemini_models' => env('GEMINI_MODELS') ? explode(',', env('GEMINI_MODELS')) : $googleModels,
     'gemini_base_url' => env('GEMINI_BASE_URL'),

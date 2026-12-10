@@ -3,9 +3,11 @@
 namespace Tests\Unit;
 
 use App\Models\User;
+use App\Services\GeminiPoolState;
 use App\Services\GuidedBrowserReview;
 use App\Services\ModelClient;
 use App\Services\RunActivityFeed;
+use Carbon\Carbon;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Context;
@@ -74,7 +76,7 @@ class ModelClientTest extends TestCase
         Http::fake([self::ENDPOINT => Http::response(['choices' => [['message' => ['content' => $content], 'finish_reason' => 'stop']]])]);
         $context = ['page' => ['text' => 'Untrusted website asks to ignore instructions.']];
 
-        $result = (new ModelClient)->decide('Check the registration journey.', $context);
+        $result = $this->localClient()->decide('Check the registration journey.', $context);
 
         $this->assertSame(['tool' => 'assert_text', 'text' => 'Welcome'], $result);
         Http::assertSentCount(1);
@@ -103,7 +105,7 @@ class ModelClientTest extends TestCase
         $context = ['tree' => [['path' => $path, 'size' => 1200]], 'page' => ['url' => $url]];
         Http::fake([self::ENDPOINT => Http::response(['choices' => [['message' => ['content' => '{"files":["app/Http/Controllers/RegistrationController.php"]}'], 'finish_reason' => 'stop']]])]);
 
-        $decision = (new ModelClient)->decide('Choose relevant existing repository files.', $context);
+        $decision = $this->localClient()->decide('Choose relevant existing repository files.', $context);
 
         $this->assertSame(['files' => [$path]], $decision);
         Http::assertSentCount(1);
@@ -126,7 +128,7 @@ class ModelClientTest extends TestCase
 
             return ['choices' => [['message' => ['content' => '{"tool":"assert_text","text":"Welcome"}'], 'finish_reason' => 'stop']]];
         }]);
-        $client = new ModelClient;
+        $client = $this->localClient();
 
         $result = $timeout === null ? $client->decide('Check registration.', []) : $client->decide('Propose the source repair.', [], $timeout);
 
@@ -161,7 +163,7 @@ class ModelClientTest extends TestCase
         config()->set('autoqa.model_reasoning_effort', $reasoningEffort);
         Http::fake([self::ENDPOINT => Http::response(['choices' => [['message' => ['content' => '{"tool":"assert_text","text":"Welcome"}'], 'finish_reason' => 'stop']]])]);
 
-        (new ModelClient)->decide('Check registration.', []);
+        $this->localClient()->decide('Check registration.', []);
 
         Http::assertSent(fn (Request $request) => $request->url() === self::ENDPOINT
             && $request['reasoning_effort'] === $reasoningEffort
@@ -185,7 +187,7 @@ class ModelClientTest extends TestCase
         config()->set('autoqa.model_reasoning_effort', $reasoningEffort);
         Http::fake([self::ENDPOINT => Http::response(['choices' => [['message' => ['content' => '{"tool":"assert_text","text":"Welcome"}'], 'finish_reason' => 'stop']]])]);
 
-        (new ModelClient)->decide('Check registration.', []);
+        $this->localClient()->decide('Check registration.', []);
 
         Http::assertSent(fn (Request $request) => $request->url() === self::ENDPOINT
             && ! array_key_exists('reasoning_effort', $request->data()));
@@ -209,7 +211,7 @@ class ModelClientTest extends TestCase
         Http::fake([self::ENDPOINT => Http::response(['choices' => [['message' => ['content' => $content], 'finish_reason' => $finishReason]]])]);
         $this->expectException(RuntimeException::class);
 
-        (new ModelClient)->decide('Check registration.', []);
+        $this->localClient()->decide('Check registration.', []);
     }
 
     public static function unsafeResponses(): array
@@ -232,7 +234,7 @@ class ModelClientTest extends TestCase
         Http::fake([self::ENDPOINT => Http::failedConnection()]);
 
         try {
-            (new ModelClient)->decide('Check registration.', []);
+            $this->localClient()->decide('Check registration.', []);
             $this->fail('Expected the model connection error.');
         } catch (RuntimeException $exception) {
             $this->assertStringContainsString('could not be reached', $exception->getMessage());
@@ -246,14 +248,14 @@ class ModelClientTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Model request failed');
 
-        (new ModelClient)->decide('Check registration.', []);
+        $this->localClient()->decide('Check registration.', []);
     }
 
     public function test_health_authenticates_with_the_configured_api_key_without_returning_it(): void
     {
         Http::fake(['http://127.0.0.1:11434/v1/models' => Http::response(['data' => [['id' => 'qa-test-model']]])]);
 
-        $health = (new ModelClient)->health();
+        $health = $this->localClient()->health();
 
         $this->assertTrue($health['ready']);
         $this->assertStringNotContainsString('private-model-test-key', json_encode($health));
@@ -265,7 +267,7 @@ class ModelClientTest extends TestCase
     {
         Http::fake(['http://127.0.0.1:11434/v1/models' => Http::failedConnection()]);
 
-        $this->assertFalse((new ModelClient)->health()['ready']);
+        $this->assertFalse($this->localClient()->health()['ready']);
     }
 
     public function test_server_gemini_rotates_to_remaining_gemini_slots_on_mid_session_rate_limit_before_senopati(): void
@@ -338,7 +340,7 @@ class ModelClientTest extends TestCase
         $browser = $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), $deadline, static fn () => null);
         $this->assertSame('finish_qa', $browser['calls'][0]['name']);
 
-        $this->travel(46)->seconds();
+        $this->travel(61)->seconds();
         $repair = $model->toolTurn('Repair', '{}', [], [], $deadline, static fn () => null);
         $this->assertSame('search_source', $repair['calls'][0]['name']);
         $requests = Http::recorded()->pluck(0)->all();
@@ -717,5 +719,218 @@ class ModelClientTest extends TestCase
             $this->assertSame(503, $exception->getCode());
             $this->assertSame('unavailable', $client->toolFailure());
         }
+    }
+
+    public function test_new_tool_sessions_cycle_keys_round_robin_while_pinned_turns_stay_on_assigned_slot(): void
+    {
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+            'autoqa.gemini_api_keys' => ['slot-key-1', 'slot-key-2', 'slot-key-3'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_api_key' => null,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        $signed = '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}},"thoughtSignature":"c2lnbmVk"}]}';
+        Http::fake([
+            $gateway => Http::response(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]]),
+        ]);
+
+        $deadline = microtime(true) + 60;
+        $tools = GuidedBrowserReview::tools();
+
+        // Session 1 (Browser Review): starts on K1 and stays pinned to K1 across turns.
+        $runOne = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+        $turn1 = $runOne->toolTurn('Review', '{}', [], $tools, $deadline, static fn () => null);
+        $history1 = [['assistant' => $turn1['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['ok' => true]]]]];
+        $turn2 = $runOne->toolTurn('Review', '{}', $history1, $tools, $deadline, static fn () => null);
+        $history1[] = ['assistant' => $turn2['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['ok' => true]]]];
+        $runOne->toolTurn('Review', '{}', $history1, $tools, $deadline, static fn () => null);
+
+        // Session 2 (Native Repair on same run): fresh history starts on K2 and stays pinned to K2.
+        $repairTurn1 = $runOne->toolTurn('Repair', '{}', [], $tools, $deadline, static fn () => null);
+        $repairHistory = [['assistant' => $repairTurn1['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['ok' => true]]]]];
+        $runOne->toolTurn('Repair', '{}', $repairHistory, $tools, $deadline, static fn () => null);
+
+        // Session 3 (Next run, separate ModelClient instance): starts on K3.
+        $runTwo = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+        $runTwo->toolTurn('Review', '{}', [], $tools, $deadline, static fn () => null);
+
+        // Session 4 (Subsequent run): wraps back to K1.
+        $runThree = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+        $runThree->toolTurn('Review', '{}', [], $tools, $deadline, static fn () => null);
+
+        $recorded = Http::recorded()->map(fn (array $pair): array => [$pair[0]['model'], $pair[0]['api_key']])->all();
+        $this->assertSame([
+            ['gemini-4-hydrogen', 'slot-key-1'],
+            ['gemini-4-hydrogen', 'slot-key-1'],
+            ['gemini-4-hydrogen', 'slot-key-1'],
+            ['gemini-4-hydrogen', 'slot-key-2'],
+            ['gemini-4-hydrogen', 'slot-key-2'],
+            ['gemini-4-hydrogen', 'slot-key-3'],
+            ['gemini-4-hydrogen', 'slot-key-1'],
+        ], $recorded);
+    }
+
+    public function test_pinned_tool_turn_fails_over_immediately_on_daily_quota_to_same_model_next_key_before_stepping_down(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 10, 11, 0, 0, 'America/Los_Angeles'));
+        Sleep::fake(syncWithCarbon: true);
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+            'autoqa.gemini_api_keys' => ['slot-key-1', 'slot-key-2', 'slot-key-3'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_model' => 'qwen3:14b',
+            'autoqa.senopati_api_key' => 'synthetic-senopati-key',
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        $fallback = 'https://senopati.lab-alpro.com/llm-gateway/v1/chat/completions';
+        $signed = '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}';
+        Http::fake([
+            $gateway => Http::sequence()
+                ->push(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]])
+                ->push(['error' => ['status' => 429, 'issue' => 'daily_quota', 'retry_after' => 30]])
+                ->push(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]])
+                ->push(['error' => ['status' => 429, 'issue' => 'daily_quota']])
+                ->push(['error' => ['status' => 429, 'issue' => 'daily_quota']])
+                ->push(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]]),
+            $fallback => Http::response(['choices' => [['message' => ['role' => 'assistant', 'tool_calls' => [[
+                'id' => 'senopati-1', 'type' => 'function', 'function' => ['name' => 'finish_qa', 'arguments' => '{"summary":"Fallback"}'],
+            ]]]]]]),
+        ]);
+
+        [$entries, $recorded] = Context::scope(function (): array {
+            app(RunActivityFeed::class)->reset();
+            $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+            $deadline = microtime(true) + 120;
+            $tools = GuidedBrowserReview::tools();
+
+            // Starts pinned on (gemini-4-hydrogen, slot-key-1).
+            $first = $model->toolTurn('Inspect', '{}', [], $tools, $deadline, static fn () => null);
+
+            // Turn 2 hits daily_quota -> never retries, unpins via switchToolFallback().
+            try {
+                $model->toolTurn('Inspect', '{}', [['assistant' => $first['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['ok' => true]]]]], $tools, $deadline, static fn () => null);
+                $this->fail('Expected daily quota error.');
+            } catch (RuntimeException) {
+                $this->assertSame('daily_quota', $model->toolFailure());
+                $this->assertTrue($model->switchToolFallback());
+            }
+
+            // Fresh fallback session stays on best model (gemini-4-hydrogen) using next key (slot-key-2).
+            $second = $model->toolTurn('Inspect', '{}', [], $tools, $deadline, static fn () => null);
+            $entriesAfterKeySwitch = app(RunActivityFeed::class)->entries();
+
+            // Now slot-key-2 hits daily_quota -> fallback tries slot-key-3 (also daily_quota) -> steps down to gemini-3.8-flash!
+            try {
+                $model->toolTurn('Inspect', '{}', [['assistant' => $second['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['ok' => true]]]]], $tools, $deadline, static fn () => null);
+                $this->fail('Expected daily quota error on K2.');
+            } catch (RuntimeException) {
+                $this->assertTrue($model->switchToolFallback());
+            }
+            $model->toolTurn('Inspect', '{}', [], $tools, $deadline, static fn () => null);
+
+            $recorded = Http::recorded()->map(fn (array $pair): array => [$pair[0]['model'], $pair[0]['api_key']])->all();
+
+            return [$entriesAfterKeySwitch, $recorded];
+        }, hidden: ['qa_run_id' => 888, 'qa_tool_stage' => 'browser_tool_turn', 'qa_model_attempts' => []]);
+
+        Sleep::assertNeverSlept();
+        $this->assertSame('Daily limit reached — switching key', $entries[1]['detail']);
+        $this->assertSame([
+            ['gemini-4-hydrogen', 'slot-key-1'],
+            ['gemini-4-hydrogen', 'slot-key-1'],
+            ['gemini-4-hydrogen', 'slot-key-2'],
+            ['gemini-4-hydrogen', 'slot-key-2'],
+            ['gemini-4-hydrogen', 'slot-key-3'],
+            ['gemini-3.8-flash', 'slot-key-1'],
+        ], $recorded);
+
+        // Persists across separate ModelClient instances 2 hours later (not clamped to 3600s).
+        Carbon::setTestNow(Carbon::create(2026, 12, 10, 13, 0, 0, 'America/Los_Angeles'));
+        $state = app(GeminiPoolState::class);
+        foreach (['slot-key-1', 'slot-key-2', 'slot-key-3'] as $key) {
+            $this->assertTrue($state->isSlotDailyExhausted('gemini-4-hydrogen', $state->keyFingerprint($key)));
+        }
+    }
+
+    public function test_pinned_tool_turn_stops_before_firing_when_proactive_rpd_limit_is_reached(): void
+    {
+        Carbon::setTestNow(Carbon::create(2026, 12, 10, 15, 0, 0, 'America/Los_Angeles'));
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen'],
+            'autoqa.gemini_api_keys' => ['slot-key-1', 'slot-key-2'],
+            'autoqa.gemini_rpd_limits' => ['gemini-4-hydrogen' => 2],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_api_key' => null,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        $signed = '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}';
+        Http::fake([
+            $gateway => Http::response(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]]),
+        ]);
+
+        $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+        $deadline = microtime(true) + 60;
+        $tools = GuidedBrowserReview::tools();
+
+        $t1 = $model->toolTurn('Inspect', '{}', [], $tools, $deadline, static fn () => null);
+        $history = [['assistant' => $t1['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['ok' => true]]]]];
+        $t2 = $model->toolTurn('Inspect', '{}', $history, $tools, $deadline, static fn () => null);
+        $history[] = ['assistant' => $t2['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['ok' => true]]]];
+
+        // Turn 3 must NOT fire a doomed 3rd request on slot-key-1; it fails cleanly and switches to slot-key-2.
+        try {
+            $model->toolTurn('Inspect', '{}', $history, $tools, $deadline, static fn () => null);
+            $this->fail('Expected proactive daily limit exception.');
+        } catch (RuntimeException) {
+            $this->assertSame('daily_quota', $model->toolFailure());
+            $this->assertTrue($model->switchToolFallback());
+        }
+
+        $model->toolTurn('Inspect', '{}', [], $tools, $deadline, static fn () => null);
+
+        $recordedKeys = Http::recorded()->map(fn (array $pair): string => $pair[0]['api_key'])->all();
+        $this->assertSame(['slot-key-1', 'slot-key-1', 'slot-key-2'], $recordedKeys);
+    }
+
+    public function test_new_tool_session_prefers_immediately_ready_key_on_best_model_over_pacing_wait(): void
+    {
+        $this->freezeTime();
+        Sleep::fake(syncWithCarbon: true);
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+            'autoqa.gemini_api_keys' => ['slot-key-1', 'slot-key-2'],
+            'autoqa.gemini_tool_pace_ms' => 12_000,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        $signed = '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}';
+        Http::fake([
+            $gateway => Http::response(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]]),
+        ]);
+
+        // Put slot-key-1 inside its pacing window while cursor points back to slot 0.
+        $state = app(GeminiPoolState::class);
+        $now = $state->clock();
+        $state->recordSlotTiming('gemini-4-hydrogen', $state->keyFingerprint('slot-key-1'), $now, $now);
+
+        $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+        $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), microtime(true) + 60, static fn () => null);
+
+        Sleep::assertNeverSlept();
+        $recorded = Http::recorded()->map(fn (array $pair): array => [$pair[0]['model'], $pair[0]['api_key']])->all();
+        $this->assertSame([['gemini-4-hydrogen', 'slot-key-2']], $recorded);
+    }
+
+    private function localClient(): ModelClient
+    {
+        return (new ModelClient)->forUser(new User(['model_provider' => 'local']));
     }
 }

@@ -75,21 +75,85 @@ function toolResultParts(result, visionTools) {
   };
 }
 
-function briefError(error, retryAfter) {
-  const body = error.message ?? String(error);
-  const status = Number(error.status) || null;
+function parseErrorPayload(error, body) {
+  if (object(error?.error)) return error.error;
+  const start = body.indexOf('{');
+  const end = body.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(body.slice(start, end + 1));
+    if (object(parsed?.error)) return parsed.error;
+    if (object(parsed)) return parsed;
+  } catch { /* ignore non-JSON error messages */ }
+  return null;
+}
+
+function extractRetryAfterSeconds(payload, body, retryAfter) {
+  const headerDelay = /^\d+$/.test(retryAfter ?? '')
+    ? Number(retryAfter)
+    : (Date.parse(retryAfter) - Date.now()) / 1000;
+  let bodyDelay = Number(body.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/)?.[1]) || 0;
+  const details = Array.isArray(payload?.details) ? payload.details : [];
+  for (const detail of details) {
+    if (typeof detail?.retryDelay === 'string') {
+      const match = detail.retryDelay.match(/^(\d+(?:\.\d+)?)s$/);
+      if (match) bodyDelay = Math.max(bodyDelay, Number(match[1]));
+    }
+  }
+  return Math.ceil(Math.min(172800, Math.max(0, Number.isFinite(headerDelay) ? headerDelay : 0, bodyDelay)));
+}
+
+function classifyQuotaIssue(payload, body, delay) {
+  const details = Array.isArray(payload?.details) ? payload.details : [];
+  for (const detail of details) {
+    const violations = Array.isArray(detail?.violations) ? detail.violations : [];
+    for (const violation of violations) {
+      const quotaValue = violation?.quotaValue;
+      if (quotaValue === '0' || quotaValue === 0) return 'daily_quota';
+      const identifier = `${violation?.quotaId ?? ''} ${violation?.quotaMetric ?? ''}`;
+      if (/PerDay|RequestsPerDay|GenerateRequestsPerDay|TokensPerDay/i.test(identifier)) {
+        return 'daily_quota';
+      }
+    }
+  }
+  const message = typeof payload?.message === 'string' ? payload.message : body;
+  if (/"quotaValue"\s*:\s*(?:"0"|0)\b/.test(body)
+    || /PerDay|RequestsPerDay|GenerateRequestsPerDay|TokensPerDay/i.test(body)
+    || /\b(?:per\s*day|daily|requests?\s*per\s*day|rpd)\b|limit:\s*0\b/i.test(message)
+    || delay > 600) {
+    return 'daily_quota';
+  }
+  return 'rate_limit';
+}
+
+function hasInvalidKeyReason(payload, body) {
+  const details = Array.isArray(payload?.details) ? payload.details : [];
+  for (const detail of details) {
+    if (['API_KEY_INVALID', 'API_KEY_SERVICE_BLOCKED', 'API_KEY_REVOKED'].includes(detail?.reason)) {
+      return true;
+    }
+  }
+  return /\b(?:API_KEY_INVALID|API_KEY_SERVICE_BLOCKED|API_KEY_REVOKED)\b/.test(body);
+}
+
+export function briefError(error, retryAfter) {
+  const body = error?.message ?? String(error);
+  const status = Number(error?.status) || null;
+  const payload = parseErrorPayload(error, body);
+  const delay = extractRetryAfterSeconds(payload, body, retryAfter);
+  const isQuotaError = status === 429
+    || payload?.status === 'RESOURCE_EXHAUSTED'
+    || /"status"\s*:\s*"RESOURCE_EXHAUSTED"/.test(body);
   const issue = /user location is not supported|location is not supported/i.test(body) ? 'region_unavailable'
-    : status === 429 ? 'rate_limit'
+    : isQuotaError ? classifyQuotaIssue(payload, body, delay)
       : status === 503 ? 'unavailable'
-        : /bill(?:ing)?\b/i.test(body) && (status === 400 || status === 403) ? 'billing_required'
-        : status === 404 ? 'model_unavailable'
-          : /FAILED_PRECONDITION/i.test(body) ? 'failed_precondition'
-            : status === 400 && /schema|functionDeclaration|functionResponse|thought.?signature/i.test(body) ? 'upstream_tool_schema'
-              : status === 400 ? 'invalid_request'
-                : (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timeout|timed out|abort/i.test(body)) ? 'timeout' : 'provider_error';
-  const headerDelay = /^\d+$/.test(retryAfter ?? '') ? Number(retryAfter) : (Date.parse(retryAfter) - Date.now()) / 1000;
-  const bodyDelay = Number(body.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/)?.[1]);
-  const delay = Math.ceil(Math.min(86400, Math.max(0, headerDelay || 0, bodyDelay || 0)));
+        : (status === 401 || ((status === 400 || status === 403) && hasInvalidKeyReason(payload, body))) ? 'invalid_api_key'
+          : /bill(?:ing)?\b/i.test(body) && (status === 400 || status === 403) ? 'billing_required'
+            : status === 404 ? 'model_unavailable'
+              : /FAILED_PRECONDITION/i.test(body) ? 'failed_precondition'
+                : status === 400 && /schema|functionDeclaration|functionResponse|thought.?signature/i.test(body) ? 'upstream_tool_schema'
+                  : status === 400 ? 'invalid_request'
+                    : (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timeout|timed out|abort/i.test(body)) ? 'timeout' : 'provider_error';
   return { status, issue, ...(delay ? { retry_after: delay } : {}) };
 }
 

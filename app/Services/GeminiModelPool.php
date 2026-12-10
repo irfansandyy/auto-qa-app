@@ -15,16 +15,16 @@ class GeminiModelPool
 
     private const MAX_OVERLOAD_RETRY_DELAY = 3;
 
-    /** @var array<int, array<string, int>> */
-    private array $retryAt = [];
+    private const DAILY_RETRY_AFTER_THRESHOLD = 600;
 
-    /** @var array<string, int> */
-    private array $modelRetryAt = [];
+    private const MAX_PARSED_RETRY_AFTER = 172_800;
 
-    /** @var array<int, true> */
-    private array $invalidKeys = [];
+    private ?GeminiPoolState $state = null;
 
-    private bool $regionUnavailable = false;
+    public function state(): GeminiPoolState
+    {
+        return $this->state ??= app(GeminiPoolState::class);
+    }
 
     public function ready(): bool
     {
@@ -72,21 +72,58 @@ class GeminiModelPool
     }
 
     /** @param array<string, mixed> $payload */
-    public function generate(array $payload, int $timeout, callable $inspect): ?array
+    public function generate(array $payload, int $timeout, callable $inspect, ?callable $assertActive = null): ?array
     {
-        if ($this->regionUnavailable) {
+        $state = $this->state();
+        if ($state->isRegionUnavailable()) {
             return null;
         }
         $deadline = hrtime(true) + $timeout * 1_000_000_000;
         $keys = $this->keys();
         $models = $this->models();
+        if ($keys === [] || $models === []) {
+            return null;
+        }
+
         foreach ($models as $position => $model) {
-            if (($this->modelRetryAt[$model] ?? 0) > now()->timestamp) {
+            if ($state->isModelCooledDown($model)) {
                 continue;
             }
-            foreach ($keys as $index => $key) {
-                if (isset($this->invalidKeys[$index]) || ($this->retryAt[$index][$model] ?? 0) > now()->timestamp) {
+            $candidates = $state->orderedCandidatesForModel($model, $keys);
+            foreach ($candidates as $candidate) {
+                $slot = $candidate['slot'];
+                $key = $candidate['key'];
+                $keyFp = $candidate['fingerprint'];
+                if ($state->isRegionUnavailable()) {
+                    return null;
+                }
+                if ($state->isModelCooledDown($model)) {
+                    break;
+                }
+                if ($state->isKeyInvalid($keyFp) || $state->isSlotDailyExhausted($model, $keyFp) || $state->isSlotCooledDown($model, $keyFp)) {
                     continue;
+                }
+                $waitMs = $state->plannedWaitMs($model, $keyFp);
+                $remainingMs = (int) floor(($deadline - hrtime(true)) / 1_000_000);
+                if ($remainingMs <= 0) {
+                    return null;
+                }
+                if ($waitMs > 0) {
+                    if ($waitMs > GeminiPoolState::MAX_PACE_WAIT_MS || ($waitMs + 1000) >= $remainingMs) {
+                        continue;
+                    }
+                    if (! $this->sleepCalmly($waitMs, $deadline, $assertActive)) {
+                        return null;
+                    }
+                    if ($state->isRegionUnavailable()) {
+                        return null;
+                    }
+                    if ($state->isModelCooledDown($model)) {
+                        break;
+                    }
+                    if ($state->isKeyInvalid($keyFp) || $state->isSlotDailyExhausted($model, $keyFp) || $state->isSlotCooledDown($model, $keyFp)) {
+                        continue;
+                    }
                 }
                 if (hrtime(true) >= $deadline) {
                     return null;
@@ -94,51 +131,62 @@ class GeminiModelPool
                 $attemptDeadline = $position < count($models) - 1
                     ? min($deadline, hrtime(true) + max(5, min(1200, intdiv($timeout, 2))) * 1_000_000_000)
                     : $deadline;
+                $state->advanceCursor($keys, $slot);
+                $state->recordDailyRequest($model, $keyFp);
                 $started = hrtime(true);
+                $clockStarted = $state->clock();
                 $retriedConfiguration = false;
                 try {
                     $request = $this->request($key, $this->remainingTimeout($attemptDeadline));
                     $response = $this->generateModel($request, $model, $payload, $attemptDeadline, retryOverload: true,
-                        onRetry: function (Response $retried, int $attemptStarted) use ($inspect, $model, $index, &$retriedConfiguration): void {
+                        onRetry: function (Response $retried, int $attemptStarted) use ($inspect, $model, $slot, &$retriedConfiguration): void {
                             $retriedConfiguration = $retriedConfiguration || self::configurationIssue($retried) !== null;
-                            $inspect($model, $index + 1, $attemptStarted, $retried, null);
+                            $inspect($model, $slot + 1, $attemptStarted, $retried, null);
                         });
                 } catch (ConnectionException $exception) {
-                    $inspect($model, $index + 1, $started, null, $exception);
-                    $this->modelRetryAt[$model] = now()->timestamp + 15;
+                    $inspect($model, $slot + 1, $started, null, $exception);
+                    $state->markModelCooldown($model, 15);
 
                     break;
+                } finally {
+                    $state->recordSlotTiming($model, $keyFp, $clockStarted, $state->clock());
                 }
-                $result = $inspect($model, $index + 1, $started, $response, null);
+                $result = $inspect($model, $slot + 1, $started, $response, null);
 
                 if (self::failedPrecondition($response) !== null) {
                     if (self::failedPrecondition($response) === 'region_unavailable') {
-                        $this->regionUnavailable = true;
+                        $state->markRegionUnavailable();
 
                         return null;
                     }
-                    $this->retryAt[$index][$model] = PHP_INT_MAX;
+                    $state->markSlotDailyExhausted($model, $keyFp, 'failed_precondition');
 
                     continue;
                 }
 
-                if ($response->status() === 429 || $response->json('error.status') === 'RESOURCE_EXHAUSTED') {
-                    $this->retryAt[$index][$model] = now()->timestamp + $this->retryDelay($response);
+                $quotaIssue = self::quotaIssue($response);
+                if ($quotaIssue !== null) {
+                    $retryAfter = self::parsedRetryAfter($response);
+                    if ($quotaIssue === 'daily_quota') {
+                        $state->markSlotDailyExhausted($model, $keyFp, 'daily_quota', $retryAfter);
+                    } else {
+                        $state->markSlotCooldown($model, $keyFp, max(60, $retryAfter ?? 60));
+                    }
 
                     continue;
                 }
                 if ($response->status() === 408 || $response->serverError()) {
-                    $this->modelRetryAt[$model] = now()->timestamp + $this->retryDelay($response);
+                    $state->markModelCooldown($model, $this->retryDelay($response));
 
                     break;
                 }
                 if ($response->status() === 401 || $this->hasInvalidKeyReason($response)) {
-                    $this->invalidKeys[$index] = true;
+                    $state->markKeyInvalid($keyFp);
 
                     continue;
                 }
                 if (in_array($response->status(), [403, 404], true)) {
-                    $this->retryAt[$index][$model] = PHP_INT_MAX;
+                    $state->markSlotDailyExhausted($model, $keyFp, 'model_unavailable');
 
                     continue;
                 }
@@ -150,7 +198,7 @@ class GeminiModelPool
                 }
 
                 if ($result === null) {
-                    $this->modelRetryAt[$model] = now()->timestamp + 15;
+                    $state->markModelCooldown($model, 15);
 
                     break;
                 }
@@ -266,6 +314,64 @@ class GeminiModelPool
             ? 'region_unavailable' : 'failed_precondition';
     }
 
+    public static function quotaIssue(Response $response): ?string
+    {
+        if ($response->status() !== 429 && $response->json('error.status') !== 'RESOURCE_EXHAUSTED') {
+            return null;
+        }
+
+        $details = (array) $response->json('error.details', []);
+        foreach ($details as $detail) {
+            if (! is_array($detail)) {
+                continue;
+            }
+            $violations = is_array($detail['violations'] ?? null) ? $detail['violations'] : [];
+            foreach ($violations as $violation) {
+                if (! is_array($violation)) {
+                    continue;
+                }
+                $quotaValue = $violation['quotaValue'] ?? null;
+                if ($quotaValue === '0' || $quotaValue === 0) {
+                    return 'daily_quota';
+                }
+                $identifier = trim((string) ($violation['quotaId'] ?? '').' '.(string) ($violation['quotaMetric'] ?? ''));
+                if ($identifier !== '' && preg_match('/PerDay|RequestsPerDay|GenerateRequestsPerDay|TokensPerDay/i', $identifier) === 1) {
+                    return 'daily_quota';
+                }
+            }
+        }
+
+        $message = $response->json('error.message');
+        if (is_string($message) && preg_match('/\b(?:per\s*day|daily|requests?\s*per\s*day|rpd)\b|limit:\s*0\b/i', $message) === 1) {
+            return 'daily_quota';
+        }
+
+        $retryAfter = self::parsedRetryAfter($response);
+        if ($retryAfter !== null && $retryAfter > self::DAILY_RETRY_AFTER_THRESHOLD) {
+            return 'daily_quota';
+        }
+
+        return 'rate_limit';
+    }
+
+    public static function parsedRetryAfter(Response $response): ?int
+    {
+        $header = $response->header('Retry-After');
+        $date = $header && ! ctype_digit($header) ? strtotime($header) : false;
+        $delay = $date !== false ? $date - now()->timestamp : (float) (int) $header;
+        foreach ((array) $response->json('error.details', []) as $detail) {
+            if (! is_array($detail)) {
+                continue;
+            }
+            $retry = $detail['retryDelay'] ?? null;
+            if (is_string($retry) && preg_match('/\A(\d+(?:\.\d+)?)s\z/', $retry, $matches) === 1) {
+                $delay = max($delay, (float) $matches[1]);
+            }
+        }
+
+        return $delay > 0 ? (int) ceil(min(self::MAX_PARSED_RETRY_AFTER, $delay)) : null;
+    }
+
     private function adjustConfiguration(array &$payload, string $issue): bool
     {
         $config = &$payload['generationConfig'];
@@ -295,6 +401,27 @@ class GeminiModelPool
         return false;
     }
 
+    private function sleepCalmly(int $waitMs, int $deadline, ?callable $assertActive): bool
+    {
+        $remaining = $waitMs;
+        while ($remaining > 0) {
+            if ($assertActive !== null) {
+                $assertActive();
+            }
+            if (hrtime(true) >= $deadline) {
+                return false;
+            }
+            $chunk = min(250, $remaining);
+            Sleep::for($chunk)->milliseconds();
+            $remaining -= $chunk;
+        }
+        if ($assertActive !== null) {
+            $assertActive();
+        }
+
+        return hrtime(true) < $deadline;
+    }
+
     private function remainingTimeout(int $deadline): int
     {
         $remaining = (int) ceil(($deadline - hrtime(true)) / 1_000_000_000);
@@ -321,8 +448,8 @@ class GeminiModelPool
         if (! in_array($response->status(), [400, 403], true)) {
             return false;
         }
-        foreach ((array) $response->json('error.details') as $detail) {
-            if (in_array($detail['reason'] ?? null, ['API_KEY_INVALID', 'API_KEY_SERVICE_BLOCKED', 'API_KEY_REVOKED'], true)) {
+        foreach ((array) $response->json('error.details', []) as $detail) {
+            if (is_array($detail) && in_array($detail['reason'] ?? null, ['API_KEY_INVALID', 'API_KEY_SERVICE_BLOCKED', 'API_KEY_REVOKED'], true)) {
                 return true;
             }
         }
@@ -332,17 +459,7 @@ class GeminiModelPool
 
     private function retryDelay(Response $response, int $default = 60): int
     {
-        $header = $response->header('Retry-After');
-        $date = $header && ! ctype_digit($header) ? strtotime($header) : false;
-        $delay = $date !== false ? $date - now()->timestamp : (int) $header;
-        foreach ((array) $response->json('error.details') as $detail) {
-            $retry = $detail['retryDelay'] ?? null;
-            if (is_string($retry) && preg_match('/\A(\d+(?:\.\d+)?)s\z/', $retry, $matches) === 1) {
-                $delay = max($delay, (float) $matches[1]);
-            }
-        }
-
-        return $delay > 0 ? (int) ceil(min(86400, $delay)) : $default;
+        return self::parsedRetryAfter($response) ?? $default;
     }
 
     /** @return list<string> */

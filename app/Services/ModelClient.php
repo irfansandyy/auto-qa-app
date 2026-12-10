@@ -14,9 +14,11 @@ use RuntimeException;
 
 class ModelClient
 {
-    public const PROVIDERS = ['local', 'server_gemini', 'openai', 'anthropic', 'gemini', 'deepseek', 'custom'];
+    public const DEFAULT_PROVIDER = 'server_gemini';
 
-    public const SERVER_PROVIDERS = ['local', 'server_gemini'];
+    public const PROVIDERS = ['server_gemini', 'local', 'openai', 'anthropic', 'gemini', 'deepseek', 'custom'];
+
+    public const SERVER_PROVIDERS = ['server_gemini', 'local'];
 
     private const SENOPATI_BASE_URL = 'https://senopati.lab-alpro.com/llm-gateway/v1';
 
@@ -24,7 +26,7 @@ class ModelClient
 
     private const TOOL_RATE_WINDOW_SECONDS = 61.5;
 
-    private string $provider = 'local';
+    private string $provider = self::DEFAULT_PROVIDER;
 
     private ?string $name = null;
 
@@ -34,35 +36,28 @@ class ModelClient
 
     private ?GeminiModelPool $geminiPool = null;
 
-    /** @var array{string, int}|null */
+    /** @var array{string, int, string}|null */
     private ?array $toolGemini = null;
-
-    /** @var array<string, float> */
-    private array $toolGeminiCooldowns = [];
-
-    private bool $toolGooglePermanentFailure = false;
 
     private bool $useSenopatiTools = false;
 
     private ?string $toolFailure = null;
 
     /** @var array<string, list<array{start: float, end: float}>> */
-    private array $toolSlotHistory = [];
+    private array $personalToolSlotHistory = [];
 
     public function forUser(User $user): self
     {
         $client = clone $this;
-        $client->provider = $user->model_provider ?: 'local';
+        $client->provider = $user->model_provider ?: self::DEFAULT_PROVIDER;
         $client->name = null;
         $client->baseUrl = null;
         $client->apiKey = null;
         $client->geminiPool = null;
         $client->toolGemini = null;
-        $client->toolGeminiCooldowns = [];
-        $client->toolGooglePermanentFailure = false;
         $client->useSenopatiTools = false;
         $client->toolFailure = null;
-        $client->toolSlotHistory = [];
+        $client->personalToolSlotHistory = [];
         if (! in_array($client->provider, self::SERVER_PROVIDERS, true)) {
             $client->name = $user->model_name;
             $client->baseUrl = $user->model_base_url;
@@ -185,182 +180,577 @@ class ModelClient
             Context::addHidden('qa_model_stage', Context::getHidden('qa_tool_stage', 'browser_tool_turn'));
         }
         $this->toolFailure = null;
-        if ($history === [] && $this->provider === 'server_gemini' && ! $this->toolGooglePermanentFailure && $this->hasAvailableToolGemini()) {
-            $this->useSenopatiTools = false;
+        if ($history === [] && $this->provider === 'server_gemini') {
             $this->toolGemini = null;
+            if ($this->hasAvailableToolGemini()) {
+                $this->useSenopatiTools = false;
+            } elseif ($this->senopatiReady()) {
+                $this->useSenopatiTools = true;
+            }
         }
         if (! in_array($this->provider, ['gemini', 'server_gemini'], true) || $this->useSenopatiTools) {
             return $this->compatibleToolTurn($system, $initial, $history, $tools, $deadline, $assertActive);
         }
+        if ($this->provider === 'gemini') {
+            return $this->personalGeminiToolTurn($system, $initial, $history, $tools, $deadline, $assertActive);
+        }
+        if ($this->toolGemini !== null && $history !== []) {
+            return $this->pinnedServerGeminiToolTurn($system, $initial, $history, $tools, $deadline, $assertActive);
+        }
 
+        return $this->freshServerGeminiToolTurn($system, $initial, $history, $tools, $deadline, $assertActive);
+    }
+
+    /** @return array{assistant: string, calls: array} */
+    private function personalGeminiToolTurn(string $system, string $initial, array $history, array $tools, float $deadline, callable $assertActive): array
+    {
         $pool = $this->geminiPool();
-        $models = $this->provider === 'gemini' ? [preg_replace('~^models/~', '', $this->name)] : $pool->models();
-        $keys = $this->provider === 'gemini' ? [$this->apiKey] : $pool->keys();
+        $model = (string) preg_replace('~^models/~', '', (string) $this->name);
+        $key = (string) $this->apiKey;
+        $slotKey = 'personal|'.$model;
         $feed = $this->activityFeed();
         [$phase, $thinkingTitle] = $this->thinkingFeedMeta($history !== []);
         $lastFailure = new RuntimeException('No Google model is configured for native tool calls.');
-        foreach ($models as $model) {
-            foreach ($keys as $slot => $key) {
-                if ($this->toolGemini !== null && $this->toolGemini !== [$model, $slot]) {
-                    continue;
-                }
-                if ($this->toolGemini === null && $this->isToolGeminiCooledDown($model, $slot)) {
-                    continue;
-                }
-                $slotKey = $this->toolGeminiKey($model, $slot);
-                $retries = ($this->toolGemini !== null || $this->provider === 'gemini' || count($keys) * count($models) === 1) ? 2 : 0;
-                $delay = 0;
-                for ($attempt = 0; $attempt <= $retries; $attempt++) {
-                    $this->waitForToolRequest($deadline, $assertActive, $delay, google: true, slotKey: $slotKey);
-                    $started = hrtime(true);
-                    $requestStartedAt = $this->cooldownClock();
-                    $timeout = $this->toolTimeout($deadline);
-                    $idleTimeout = $this->toolIdleTimeout($timeout);
-                    $thinkingId = $feed?->startThinking($phase, $thinkingTitle, $model);
-                    $onEvent = $feed !== null ? function (array $event) use ($feed, $thinkingId): void {
-                        $type = $event['type'] ?? null;
-                        $text = $event['text'] ?? null;
-                        if (! is_string($text) || $this->containsCredential($text)) {
-                            return;
-                        }
-                        if ($type === 'thought') {
-                            $feed->updateThinking($thinkingId, $text);
-                        } elseif ($type === 'assistant_text') {
-                            $feed->updateResponse($thinkingId, $text);
-                        }
-                    } : null;
-                    try {
-                        $result = app(BrowserWorker::class)->geminiTurn([
-                            'model' => $model, 'api_key' => $key, 'system' => $system, 'initial' => $initial,
-                            'history' => $history, 'tools' => $tools, 'thinking' => $pool->toolThinking($model),
-                            'timeout' => $timeout, 'idle_timeout' => $idleTimeout,
-                        ], $timeout, $onEvent, $assertActive);
-                    } catch (RuntimeException $exception) {
-                        $previous = $exception->getPrevious();
-                        if ($previous instanceof ConnectionException && preg_match('/cURL error 28|timed out|deadline/i', $previous->getMessage()) === 1) {
-                            $result = ['error' => ['status' => null, 'issue' => 'timeout']];
-                        } else {
-                            $feed?->finishThinking($thinkingId, null, 'error', 'Worker unavailable');
-                            $this->recordDecision('gateway_error', $this->provider, $model, $slot + 1, $started, null, null, null, 'worker_unavailable');
-                            throw $exception;
-                        }
-                    } finally {
-                        $this->recordToolSlotTiming($slotKey, $requestStartedAt, $this->cooldownClock());
-                    }
-                    $error = $result['error'] ?? null;
-                    $status = $error['status'] ?? null;
-                    $issue = $error['issue'] ?? ($status === 503 ? 'unavailable' : ($status === 429 ? 'rate_limit' : null));
-                    $assistant = $result['assistant'] ?? null;
-                    $calls = $result['calls'] ?? [];
-                    if (is_string($assistant) && $this->containsCredential($assistant)) {
-                        $feed?->finishThinking($thinkingId, null, 'error', 'Redacted output');
-                        $this->recordDecision('credential_echo', $this->provider, $model, $slot + 1, $started, $status, null, null);
-                        throw new RuntimeException('The model returned credential-like output. Browser actions were paused.');
-                    }
-                    $usable = $error === null && is_string($assistant) && $calls !== [];
-                    $outcome = match (true) {
-                        $usable => 'completed',
-                        $error === null => 'incomplete_response',
-                        $issue === 'timeout' => 'timeout',
-                        default => 'http_error',
-                    };
-                    $this->recordDecision($outcome,
-                        $this->provider, $model, $slot + 1, $started, $status, $result['finish_reason'] ?? null,
-                        $result['response_id'] ?? null, $issue, $result['input_tokens'] ?? null);
-                    if ($usable) {
-                        $rawThoughts = is_string($result['thoughts'] ?? null) ? $result['thoughts'] : null;
-                        $safeThoughts = $rawThoughts !== null && ! $this->containsCredential($rawThoughts) ? $rawThoughts : null;
-                        $rawText = is_string($result['text'] ?? null) ? $result['text'] : null;
-                        $safeText = $rawText !== null && ! $this->containsCredential($rawText) ? $rawText : null;
-                        $feed?->finishThinking($thinkingId, $safeThoughts, 'done', null, $safeText);
-                        $this->toolGemini = [$model, $slot];
+        $delay = 0;
 
-                        return ['assistant' => $assistant, 'calls' => $calls];
-                    }
-                    $rawPartialThoughts = is_string($result['thoughts'] ?? null) ? $result['thoughts'] : null;
-                    $safePartialThoughts = $rawPartialThoughts !== null && ! $this->containsCredential($rawPartialThoughts) ? $rawPartialThoughts : null;
-                    $rawPartialText = is_string($result['text'] ?? null) ? $result['text'] : null;
-                    $safePartialText = $rawPartialText !== null && ! $this->containsCredential($rawPartialText) ? $rawPartialText : null;
-                    $this->toolFailure = $issue ?? 'model_returned_no_calls';
-                    $lastFailure = new RuntimeException(match ($issue) {
-                        'invalid_gateway_request', 'invalid_gateway_history' => 'TRACE rejected the native tool request locally.',
-                        'upstream_tool_schema' => 'Google rejected the native tool schema or conversation.',
-                        'region_unavailable' => 'Google does not serve the server region.',
-                        'billing_required' => 'Google reported a billing prerequisite for this project.',
-                        'model_unavailable' => 'Google could not find the configured model for this project.',
-                        'failed_precondition' => 'Google reported a project prerequisite.',
-                        'rate_limit' => 'Google rate limited this model request.',
-                        'unavailable' => 'The Google model is temporarily unavailable.',
-                        'timeout' => 'The Google model timed out.',
-                        default => 'Google did not return a usable native tool call.',
-                    }, $status ?? ($error === null ? 460 : 0));
-                    if (in_array($issue, ['region_unavailable', 'billing_required'], true)) {
-                        $this->toolGooglePermanentFailure = true;
-                        $feed?->finishThinking($thinkingId, $safePartialThoughts, 'error', 'Unavailable', $safePartialText);
+        for ($attempt = 0; $attempt <= 2; $attempt++) {
+            $this->waitForPersonalToolRequest($deadline, $assertActive, $delay, $slotKey);
+            [$result, $started] = $this->dispatchGeminiToolTurn(
+                $model, $key, 0, $system, $initial, $history, $tools, $deadline, $assertActive, $feed, $phase, $thinkingTitle,
+                function (float $requestStartedAt, float $requestEndedAt) use ($slotKey): void {
+                    $this->recordPersonalToolSlotTiming($slotKey, $requestStartedAt, $requestEndedAt);
+                },
+            );
+            $evaluation = $this->evaluateGeminiToolResult($result, $model, 0, $started);
+            if ($evaluation['usable']) {
+                $feed?->finishThinking($evaluation['thinking_id'], $evaluation['thoughts'], 'done', null, $evaluation['text']);
 
-                        break 3;
-                    }
-                    if (in_array($status, [401, 403, 404], true) || in_array($issue, ['model_unavailable', 'failed_precondition'], true)) {
-                        $this->toolGeminiCooldowns[$slotKey] = INF;
-                    } elseif ($status === 429 || $issue === 'rate_limit') {
-                        $cooldownSeconds = max(45, min(3600, (int) ($error['retry_after'] ?? 0)));
-                        $this->toolGeminiCooldowns[$slotKey] = $this->cooldownClock() + $cooldownSeconds;
-                    } elseif (in_array($status, [500, 502, 503, 504], true) || in_array($issue, ['unavailable', 'timeout', 'provider_error'], true)) {
-                        $cooldownSeconds = max(20, min(300, (int) ($error['retry_after'] ?? 0)));
-                        $this->toolGeminiCooldowns[$slotKey] = $this->cooldownClock() + $cooldownSeconds;
-                    }
-                    $delay = max((2 ** ($attempt + 1)) * 1000, (int) ($error['retry_after'] ?? 0) * 1000);
-                    $retryableHttp = in_array($status, [429, 500, 502, 503, 504], true) || in_array($issue, ['rate_limit', 'unavailable'], true);
-                    $retryableTransport = $issue === 'timeout' || ($status === null && $issue === 'provider_error');
-                    $canRetrySameSlot = $attempt < $retries
-                        && ($retryableHttp || $retryableTransport)
-                        && ! ($issue === 'timeout' && (($this->toolGemini !== null && $this->hasAvailableToolGemini($model, $slot))
-                            || $attempt >= 1 || ($deadline - microtime(true)) < 30))
-                        && ! ($this->toolGemini !== null && (in_array($status, [429, 503], true) || in_array($issue, ['rate_limit', 'unavailable'], true)) && $delay > 15_000 && $this->hasAvailableToolGemini($model, $slot));
-                    $effectiveWaitMs = $canRetrySameSlot ? $this->plannedToolWaitMs($slotKey, $delay, google: true) : 0;
-                    $willRetrySameSlot = $canRetrySameSlot
-                        && $delay <= self::MAX_TOOL_RETRY_WAIT_MS
-                        && $effectiveWaitMs <= self::MAX_TOOL_RETRY_WAIT_MS
-                        && microtime(true) + ($effectiveWaitMs / 1000.0) < $deadline;
-                    $willRotate = ! $willRetrySameSlot
-                        && $this->provider === 'server_gemini'
-                        && ! $this->toolGooglePermanentFailure
-                        && ($this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady());
-                    if (in_array($issue, ['rate_limit', 'unavailable'], true) || in_array($status, [429, 503], true)) {
-                        $isRateLimit = $status === 429 || $issue === 'rate_limit';
-                        if ($willRetrySameSlot) {
-                            $waitSeconds = (int) max(1, round($effectiveWaitMs / 1000.0));
-                            $feed?->finishThinking($thinkingId, $safePartialThoughts, 'done', ($isRateLimit ? 'Rate limited — retrying in ' : 'Model busy (503) — retrying in ').$waitSeconds.'s', $safePartialText);
-                        } elseif ($willRotate) {
-                            $feed?->finishThinking($thinkingId, $safePartialThoughts, 'done', $isRateLimit ? 'Rate limited — switching model' : 'Model busy (503) — switching model', $safePartialText);
-                        } else {
-                            $feed?->finishThinking($thinkingId, $safePartialThoughts, 'error', $isRateLimit ? 'Rate limited' : 'Temporarily unavailable', $safePartialText);
-                        }
-                    } else {
-                        $feed?->finishThinking($thinkingId, $safePartialThoughts, 'error', $issue === 'timeout' ? 'Timed out' : 'Unavailable', $safePartialText);
-                    }
-                    if (! $willRetrySameSlot) {
-                        break;
-                    }
-                }
-                if ($this->toolGemini !== null || $this->provider === 'gemini') {
-                    break 2;
-                }
-                if (! in_array($status, [401, 403, 404, 429, 500, 502, 503, 504], true)
-                    && ! in_array($issue, ['timeout', 'failed_precondition', 'rate_limit', 'unavailable'], true)
-                    && ! ($status === null && $issue === 'provider_error')) {
-                    throw $lastFailure;
-                }
+                return ['assistant' => $evaluation['assistant'], 'calls' => $evaluation['calls']];
+            }
+
+            $issue = $evaluation['issue'];
+            $status = $evaluation['status'];
+            $retryAfter = $evaluation['retry_after'];
+            $this->toolFailure = $issue ?? 'model_returned_no_calls';
+            $lastFailure = $this->googleToolFailureException($issue, $status, $evaluation['had_error']);
+
+            $delay = max((2 ** ($attempt + 1)) * 1000, ($retryAfter ?? 0) * 1000);
+            $retryableHttp = $issue !== 'daily_quota' && (in_array($status, [429, 500, 502, 503, 504], true) || in_array($issue, ['rate_limit', 'unavailable'], true));
+            $retryableTransport = $issue === 'timeout' || ($status === null && $issue === 'provider_error');
+            $canRetrySameSlot = $attempt < 2
+                && ($retryableHttp || $retryableTransport)
+                && ! ($issue === 'timeout' && ($attempt >= 1 || ($deadline - microtime(true)) < 30));
+            $effectiveWaitMs = $canRetrySameSlot ? $this->plannedPersonalToolWaitMs($slotKey, $delay) : 0;
+            $willRetrySameSlot = $canRetrySameSlot
+                && $delay <= self::MAX_TOOL_RETRY_WAIT_MS
+                && $effectiveWaitMs <= self::MAX_TOOL_RETRY_WAIT_MS
+                && microtime(true) + ($effectiveWaitMs / 1000.0) < $deadline;
+
+            $this->finishFailedGoogleThinking(
+                $feed,
+                $evaluation['thinking_id'],
+                $evaluation['thoughts'],
+                $evaluation['text'],
+                $issue,
+                $status,
+                $willRetrySameSlot,
+                false,
+                false,
+                $effectiveWaitMs,
+            );
+
+            if (! $willRetrySameSlot) {
+                break;
             }
         }
-        if ($history === [] && $this->provider === 'server_gemini' && $this->senopatiReady()
-            && ($this->toolGemini === null || $this->switchToolFallback())) {
+
+        throw $lastFailure;
+    }
+
+    /** @return array{assistant: string, calls: array} */
+    private function pinnedServerGeminiToolTurn(string $system, string $initial, array $history, array $tools, float $deadline, callable $assertActive): array
+    {
+        $pool = $this->geminiPool();
+        $state = $pool->state();
+        $keys = $pool->keys();
+        [$model, $slot, $pinnedFp] = $this->toolGemini;
+
+        if ($state->isRegionUnavailable()) {
+            $this->toolFailure = 'region_unavailable';
+            throw $this->googleToolFailureException('region_unavailable', 400, true);
+        }
+        if (! isset($keys[$slot]) || $state->keyFingerprint($keys[$slot]) !== $pinnedFp) {
+            $this->toolFailure = 'invalid_api_key';
+            throw $this->googleToolFailureException('invalid_api_key', 401, true);
+        }
+        if ($state->isKeyInvalid($pinnedFp)) {
+            $this->toolFailure = 'invalid_api_key';
+            throw $this->googleToolFailureException('invalid_api_key', 401, true);
+        }
+        if ($state->isSlotDailyExhausted($model, $pinnedFp)) {
+            $this->toolFailure = 'daily_quota';
+            throw $this->googleToolFailureException('daily_quota', 429, true);
+        }
+        if ($state->isSlotCooledDown($model, $pinnedFp)) {
+            $this->toolFailure = 'rate_limit';
+            throw $this->googleToolFailureException('rate_limit', 429, true);
+        }
+
+        $key = $keys[$slot];
+        $feed = $this->activityFeed();
+        [$phase, $thinkingTitle] = $this->thinkingFeedMeta(true);
+        $lastFailure = new RuntimeException('Google did not return a usable native tool call.');
+        $delay = 0;
+
+        for ($attempt = 0; $attempt <= 2; $attempt++) {
+            $waitMs = $state->plannedWaitMs($model, $pinnedFp, $delay);
+            $this->sleepToolWait($waitMs, $deadline, $assertActive);
+            if ($state->isSlotDailyExhausted($model, $pinnedFp)) {
+                $this->toolFailure = 'daily_quota';
+                throw $this->googleToolFailureException('daily_quota', 429, true);
+            }
+            $state->recordDailyRequest($model, $pinnedFp);
+
+            [$result, $started] = $this->dispatchGeminiToolTurn(
+                $model, $key, $slot, $system, $initial, $history, $tools, $deadline, $assertActive, $feed, $phase, $thinkingTitle,
+                function (float $requestStartedAt, float $requestEndedAt) use ($state, $model, $pinnedFp): void {
+                    $state->recordSlotTiming($model, $pinnedFp, $requestStartedAt, $requestEndedAt);
+                },
+            );
+            $evaluation = $this->evaluateGeminiToolResult($result, $model, $slot, $started);
+            if ($evaluation['usable']) {
+                $feed?->finishThinking($evaluation['thinking_id'], $evaluation['thoughts'], 'done', null, $evaluation['text']);
+
+                return ['assistant' => $evaluation['assistant'], 'calls' => $evaluation['calls']];
+            }
+
+            $issue = $evaluation['issue'];
+            $status = $evaluation['status'];
+            $retryAfter = $evaluation['retry_after'];
+            $this->toolFailure = $issue ?? 'model_returned_no_calls';
+            $lastFailure = $this->googleToolFailureException($issue, $status, $evaluation['had_error']);
+
+            if ($issue === 'region_unavailable') {
+                $state->markRegionUnavailable();
+                $feed?->finishThinking($evaluation['thinking_id'], $evaluation['thoughts'], 'error', 'Unavailable', $evaluation['text']);
+
+                throw $lastFailure;
+            }
+            if ($status === 401 || $issue === 'invalid_api_key') {
+                $state->markKeyInvalid($pinnedFp);
+                $feed?->finishThinking($evaluation['thinking_id'], $evaluation['thoughts'], 'error', 'Unavailable', $evaluation['text']);
+
+                throw $lastFailure;
+            }
+            if ($issue === 'daily_quota') {
+                $state->markSlotDailyExhausted($model, $pinnedFp, 'daily_quota', $retryAfter);
+                $willRotate = $this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady();
+                $hasSameModelKey = $state->hasAvailableKeyOnModel($model, $keys, $slot);
+                $this->finishFailedGoogleThinking(
+                    $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
+                    'daily_quota', $status, false, $willRotate, $hasSameModelKey, 0,
+                );
+
+                throw $lastFailure;
+            }
+            if (in_array($status, [403, 404], true) || in_array($issue, ['model_unavailable', 'failed_precondition', 'billing_required'], true)) {
+                $state->markSlotDailyExhausted($model, $pinnedFp, $issue ?? 'model_unavailable');
+                $feed?->finishThinking($evaluation['thinking_id'], $evaluation['thoughts'], 'error', 'Unavailable', $evaluation['text']);
+
+                throw $lastFailure;
+            }
+            if ($status === 429 || $issue === 'rate_limit') {
+                $state->markSlotCooldown($model, $pinnedFp, max(60, $retryAfter ?? 0));
+                $willRotate = $this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady();
+                $hasSameModelKey = $state->hasAvailableKeyOnModel($model, $keys, $slot);
+                $this->finishFailedGoogleThinking(
+                    $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
+                    'rate_limit', $status, false, $willRotate, $hasSameModelKey, 0,
+                );
+
+                throw $lastFailure;
+            }
+
+            $delay = max((2 ** ($attempt + 1)) * 1000, ($retryAfter ?? 0) * 1000);
+            $isOverload = $status === 503 || $issue === 'unavailable';
+            $retryableHttp = in_array($status, [500, 502, 503, 504], true) || $issue === 'unavailable';
+            $retryableTransport = $issue === 'timeout' || ($status === null && $issue === 'provider_error');
+            $hasAlternative = $this->hasAvailableToolGemini($model, $slot);
+            $canRetrySameSlot = $attempt < 2
+                && ($retryableHttp || $retryableTransport)
+                && ! ($issue === 'timeout' && ($hasAlternative || $attempt >= 1 || ($deadline - microtime(true)) < 30))
+                && ! ($isOverload && $delay > 15_000 && $hasAlternative);
+            $effectiveWaitMs = $canRetrySameSlot ? $state->plannedWaitMs($model, $pinnedFp, $delay) : 0;
+            $willRetrySameSlot = $canRetrySameSlot
+                && $delay <= self::MAX_TOOL_RETRY_WAIT_MS
+                && $effectiveWaitMs <= self::MAX_TOOL_RETRY_WAIT_MS
+                && microtime(true) + ($effectiveWaitMs / 1000.0) < $deadline;
+
+            if (! $willRetrySameSlot) {
+                $cooldownSeconds = max(20, min(300, $retryAfter ?? 0));
+                if ($isOverload) {
+                    $state->markModelCooldown($model, $cooldownSeconds);
+                } elseif ($retryableHttp || $retryableTransport) {
+                    $state->markSlotCooldown($model, $pinnedFp, $cooldownSeconds);
+                }
+            }
+
+            $willRotate = ! $willRetrySameSlot && ($this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady());
+            $hasSameModelKey = ! $isOverload && $state->hasAvailableKeyOnModel($model, $keys, $slot);
+            $this->finishFailedGoogleThinking(
+                $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
+                $issue, $status, $willRetrySameSlot, $willRotate, $hasSameModelKey, $effectiveWaitMs,
+            );
+
+            if (! $willRetrySameSlot) {
+                break;
+            }
+        }
+
+        throw $lastFailure;
+    }
+
+    /** @return array{assistant: string|array, calls: array} */
+    private function freshServerGeminiToolTurn(string $system, string $initial, array $history, array $tools, float $deadline, callable $assertActive): array
+    {
+        $pool = $this->geminiPool();
+        $state = $pool->state();
+        $models = $pool->models();
+        $keys = $pool->keys();
+        $feed = $this->activityFeed();
+        [$phase, $thinkingTitle] = $this->thinkingFeedMeta($history !== []);
+        $lastFailure = new RuntimeException('No Google model is configured for native tool calls.');
+
+        foreach ($models as $position => $model) {
+            if ($state->isRegionUnavailable()) {
+                break;
+            }
+            if ($state->isModelCooledDown($model)) {
+                continue;
+            }
+            $candidates = $state->orderedCandidatesForModel($model, $keys);
+            foreach ($candidates as $candidate) {
+                $slot = $candidate['slot'];
+                $key = $candidate['key'];
+                $keyFp = $candidate['fingerprint'];
+                if ($state->isRegionUnavailable()) {
+                    break 2;
+                }
+                if ($state->isModelCooledDown($model)) {
+                    break;
+                }
+                if ($state->isKeyInvalid($keyFp) || $state->isSlotDailyExhausted($model, $keyFp) || $state->isSlotCooledDown($model, $keyFp)) {
+                    continue;
+                }
+
+                $waitMs = $state->plannedWaitMs($model, $keyFp);
+                if ($waitMs > 0) {
+                    $hasAlternative = $this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady();
+                    if (($waitMs > GeminiPoolState::MAX_PACE_WAIT_MS && $hasAlternative)
+                        || (microtime(true) + ($waitMs / 1000.0) + 1.0) >= $deadline) {
+                        continue;
+                    }
+                    $this->sleepToolWait($waitMs, $deadline, $assertActive);
+                    if ($state->isRegionUnavailable()) {
+                        break 2;
+                    }
+                    if ($state->isModelCooledDown($model)) {
+                        break;
+                    }
+                    if ($state->isKeyInvalid($keyFp) || $state->isSlotDailyExhausted($model, $keyFp) || $state->isSlotCooledDown($model, $keyFp)) {
+                        continue;
+                    }
+                } else {
+                    $this->sleepToolWait(0, $deadline, $assertActive);
+                }
+
+                $state->advanceCursor($keys, $slot);
+                $state->recordDailyRequest($model, $keyFp);
+
+                [$result, $started] = $this->dispatchGeminiToolTurn(
+                    $model, $key, $slot, $system, $initial, $history, $tools, $deadline, $assertActive, $feed, $phase, $thinkingTitle,
+                    function (float $requestStartedAt, float $requestEndedAt) use ($state, $model, $keyFp): void {
+                        $state->recordSlotTiming($model, $keyFp, $requestStartedAt, $requestEndedAt);
+                    },
+                );
+                $evaluation = $this->evaluateGeminiToolResult($result, $model, $slot, $started);
+                if ($evaluation['usable']) {
+                    $feed?->finishThinking($evaluation['thinking_id'], $evaluation['thoughts'], 'done', null, $evaluation['text']);
+                    $this->toolGemini = [$model, $slot, $keyFp];
+
+                    return ['assistant' => $evaluation['assistant'], 'calls' => $evaluation['calls']];
+                }
+
+                $issue = $evaluation['issue'];
+                $status = $evaluation['status'];
+                $retryAfter = $evaluation['retry_after'];
+                $this->toolFailure = $issue ?? 'model_returned_no_calls';
+                $lastFailure = $this->googleToolFailureException($issue, $status, $evaluation['had_error']);
+
+                if ($issue === 'region_unavailable') {
+                    $state->markRegionUnavailable();
+                    $feed?->finishThinking($evaluation['thinking_id'], $evaluation['thoughts'], 'error', 'Unavailable', $evaluation['text']);
+
+                    break 2;
+                }
+                if ($status === 401 || $issue === 'invalid_api_key') {
+                    $state->markKeyInvalid($keyFp);
+                    $feed?->finishThinking($evaluation['thinking_id'], $evaluation['thoughts'], 'error', 'Unavailable', $evaluation['text']);
+
+                    continue;
+                }
+                if ($issue === 'daily_quota') {
+                    $state->markSlotDailyExhausted($model, $keyFp, 'daily_quota', $retryAfter);
+                    $willRotate = $this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady();
+                    $hasSameModelKey = $state->hasAvailableKeyOnModel($model, $keys, $slot);
+                    $this->finishFailedGoogleThinking(
+                        $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
+                        'daily_quota', $status, false, $willRotate, $hasSameModelKey, 0,
+                    );
+
+                    continue;
+                }
+                if (in_array($status, [403, 404], true) || in_array($issue, ['model_unavailable', 'failed_precondition', 'billing_required'], true)) {
+                    $state->markSlotDailyExhausted($model, $keyFp, $issue ?? 'model_unavailable');
+                    $feed?->finishThinking($evaluation['thinking_id'], $evaluation['thoughts'], 'error', 'Unavailable', $evaluation['text']);
+
+                    continue;
+                }
+                if ($status === 429 || $issue === 'rate_limit') {
+                    $state->markSlotCooldown($model, $keyFp, max(60, $retryAfter ?? 0));
+                    $willRotate = $this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady();
+                    $hasSameModelKey = $state->hasAvailableKeyOnModel($model, $keys, $slot);
+                    $this->finishFailedGoogleThinking(
+                        $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
+                        'rate_limit', $status, false, $willRotate, $hasSameModelKey, 0,
+                    );
+
+                    continue;
+                }
+                if ($status === 503 || $issue === 'unavailable') {
+                    $state->markModelCooldown($model, max(20, min(300, $retryAfter ?? 0)));
+                    $willRotate = $this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady();
+                    $this->finishFailedGoogleThinking(
+                        $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
+                        'unavailable', $status, false, $willRotate, false, 0,
+                    );
+
+                    break;
+                }
+                if (in_array($status, [500, 502, 504], true) || in_array($issue, ['timeout', 'provider_error'], true)) {
+                    $state->markSlotCooldown($model, $keyFp, max(20, min(300, $retryAfter ?? 0)));
+                    $feed?->finishThinking($evaluation['thinking_id'], $evaluation['thoughts'], 'error', $issue === 'timeout' ? 'Timed out' : 'Unavailable', $evaluation['text']);
+
+                    continue;
+                }
+
+                $feed?->finishThinking($evaluation['thinking_id'], $evaluation['thoughts'], 'error', 'Unavailable', $evaluation['text']);
+                throw $lastFailure;
+            }
+        }
+
+        if ($history === [] && $this->senopatiReady()) {
             $this->useSenopatiTools = true;
+            $this->toolGemini = null;
 
             return $this->compatibleToolTurn($system, $initial, $history, $tools, $deadline, $assertActive);
         }
 
         throw $lastFailure;
+    }
+
+    /**
+     * @param  array<int, mixed>  $history
+     * @param  array<int, mixed>  $tools
+     * @return array{0: array<string, mixed>, 1: int}
+     */
+    private function dispatchGeminiToolTurn(
+        string $model,
+        #[\SensitiveParameter] string $key,
+        int $slot,
+        string $system,
+        string $initial,
+        array $history,
+        array $tools,
+        float $deadline,
+        callable $assertActive,
+        ?RunActivityFeed $feed,
+        string $phase,
+        string $thinkingTitle,
+        callable $recordTiming,
+    ): array {
+        $started = hrtime(true);
+        $requestStartedAt = $this->cooldownClock();
+        $timeout = $this->toolTimeout($deadline);
+        $idleTimeout = $this->toolIdleTimeout($timeout);
+        $thinkingId = $feed?->startThinking($phase, $thinkingTitle, $model);
+        $onEvent = $feed !== null ? function (array $event) use ($feed, $thinkingId): void {
+            $type = $event['type'] ?? null;
+            $text = $event['text'] ?? null;
+            if (! is_string($text) || $this->containsCredential($text)) {
+                return;
+            }
+            if ($type === 'thought') {
+                $feed->updateThinking($thinkingId, $text);
+            } elseif ($type === 'assistant_text') {
+                $feed->updateResponse($thinkingId, $text);
+            }
+        } : null;
+
+        try {
+            $result = app(BrowserWorker::class)->geminiTurn([
+                'model' => $model, 'api_key' => $key, 'system' => $system, 'initial' => $initial,
+                'history' => $history, 'tools' => $tools, 'thinking' => $this->geminiPool()->toolThinking($model),
+                'timeout' => $timeout, 'idle_timeout' => $idleTimeout,
+            ], $timeout, $onEvent, $assertActive);
+        } catch (RuntimeException $exception) {
+            $previous = $exception->getPrevious();
+            if ($previous instanceof ConnectionException && preg_match('/cURL error 28|timed out|deadline/i', $previous->getMessage()) === 1) {
+                $result = ['error' => ['status' => null, 'issue' => 'timeout']];
+            } else {
+                $feed?->finishThinking($thinkingId, null, 'error', 'Worker unavailable');
+                $this->recordDecision('gateway_error', $this->provider, $model, $slot + 1, $started, null, null, null, 'worker_unavailable');
+                throw $exception;
+            }
+        } finally {
+            $recordTiming($requestStartedAt, $this->cooldownClock());
+        }
+
+        $result['_thinking_id'] = $thinkingId;
+
+        return [$result, $started];
+    }
+
+    /**
+     * @param  array<string, mixed>  $result
+     * @return array{
+     *     usable: bool,
+     *     had_error: bool,
+     *     status: ?int,
+     *     issue: ?string,
+     *     retry_after: ?int,
+     *     assistant: mixed,
+     *     calls: array<int, mixed>,
+     *     thoughts: ?string,
+     *     text: ?string,
+     *     thinking_id: ?string,
+     * }
+     */
+    private function evaluateGeminiToolResult(array $result, string $model, int $slot, int $started): array
+    {
+        $thinkingId = is_string($result['_thinking_id'] ?? null) ? $result['_thinking_id'] : null;
+        $error = is_array($result['error'] ?? null) ? $result['error'] : null;
+        $status = isset($error['status']) && is_numeric($error['status']) ? (int) $error['status'] : null;
+        $retryAfter = isset($error['retry_after']) && is_numeric($error['retry_after']) ? max(0, (int) $error['retry_after']) : null;
+        $issue = is_string($error['issue'] ?? null)
+            ? $error['issue']
+            : ($status === 503 ? 'unavailable' : ($status === 429 ? 'rate_limit' : ($status === 401 ? 'invalid_api_key' : null)));
+        if (($status === 429 || $issue === 'rate_limit') && $retryAfter !== null && $retryAfter > 600) {
+            $issue = 'daily_quota';
+        }
+        $assistant = $result['assistant'] ?? null;
+        $calls = is_array($result['calls'] ?? null) ? $result['calls'] : [];
+        if (is_string($assistant) && $this->containsCredential($assistant)) {
+            $this->activityFeed()?->finishThinking($thinkingId, null, 'error', 'Redacted output');
+            $this->recordDecision('credential_echo', $this->provider, $model, $slot + 1, $started, $status, null, null);
+            throw new RuntimeException('The model returned credential-like output. Browser actions were paused.');
+        }
+
+        $usable = $error === null && is_string($assistant) && $calls !== [];
+        $outcome = match (true) {
+            $usable => 'completed',
+            $error === null => 'incomplete_response',
+            $issue === 'timeout' => 'timeout',
+            default => 'http_error',
+        };
+        $this->recordDecision(
+            $outcome,
+            $this->provider,
+            $model,
+            $slot + 1,
+            $started,
+            $status,
+            $result['finish_reason'] ?? null,
+            $result['response_id'] ?? null,
+            $issue,
+            $result['input_tokens'] ?? null,
+        );
+
+        $rawThoughts = is_string($result['thoughts'] ?? null) ? $result['thoughts'] : null;
+        $safeThoughts = $rawThoughts !== null && ! $this->containsCredential($rawThoughts) ? $rawThoughts : null;
+        $rawText = is_string($result['text'] ?? null) ? $result['text'] : null;
+        $safeText = $rawText !== null && ! $this->containsCredential($rawText) ? $rawText : null;
+
+        return [
+            'usable' => $usable,
+            'had_error' => $error !== null,
+            'status' => $status,
+            'issue' => $issue,
+            'retry_after' => $retryAfter,
+            'assistant' => $assistant,
+            'calls' => $calls,
+            'thoughts' => $safeThoughts,
+            'text' => $safeText,
+            'thinking_id' => $thinkingId,
+        ];
+    }
+
+    private function googleToolFailureException(?string $issue, ?int $status, bool $hadError): RuntimeException
+    {
+        return new RuntimeException(match ($issue) {
+            'invalid_gateway_request', 'invalid_gateway_history' => 'TRACE rejected the native tool request locally.',
+            'upstream_tool_schema' => 'Google rejected the native tool schema or conversation.',
+            'region_unavailable' => 'Google does not serve the server region.',
+            'invalid_api_key' => 'Google rejected the configured API key.',
+            'billing_required' => 'Google reported a billing prerequisite for this project.',
+            'model_unavailable' => 'Google could not find the configured model for this project.',
+            'failed_precondition' => 'Google reported a project prerequisite.',
+            'daily_quota' => 'Google daily quota exhausted for this model request.',
+            'rate_limit' => 'Google rate limited this model request.',
+            'unavailable' => 'The Google model is temporarily unavailable.',
+            'timeout' => 'The Google model timed out.',
+            default => 'Google did not return a usable native tool call.',
+        }, $status ?? (! $hadError ? 460 : 0));
+    }
+
+    private function finishFailedGoogleThinking(
+        ?RunActivityFeed $feed,
+        ?string $thinkingId,
+        ?string $thoughts,
+        ?string $text,
+        ?string $issue,
+        ?int $status,
+        bool $willRetrySameSlot,
+        bool $willRotate,
+        bool $hasSameModelKey,
+        int $effectiveWaitMs,
+    ): void {
+        if ($issue === 'daily_quota') {
+            $detail = $willRotate
+                ? ($hasSameModelKey ? 'Daily limit reached — switching key' : 'Daily limit reached — switching model')
+                : 'Daily limit reached';
+            $feed?->finishThinking($thinkingId, $thoughts, $willRotate ? 'done' : 'error', $detail, $text);
+
+            return;
+        }
+        if (in_array($issue, ['rate_limit', 'unavailable'], true) || in_array($status, [429, 503], true)) {
+            $isRateLimit = $status === 429 || $issue === 'rate_limit';
+            if ($willRetrySameSlot) {
+                $waitSeconds = (int) max(1, round($effectiveWaitMs / 1000.0));
+                $feed?->finishThinking($thinkingId, $thoughts, 'done', ($isRateLimit ? 'Rate limited — retrying in ' : 'Model busy (503) — retrying in ').$waitSeconds.'s', $text);
+            } elseif ($willRotate) {
+                $detail = $isRateLimit
+                    ? ($hasSameModelKey ? 'Rate limited — switching key' : 'Rate limited — switching model')
+                    : 'Model busy (503) — switching model';
+                $feed?->finishThinking($thinkingId, $thoughts, 'done', $detail, $text);
+            } else {
+                $feed?->finishThinking($thinkingId, $thoughts, 'error', $isRateLimit ? 'Rate limited' : 'Temporarily unavailable', $text);
+            }
+
+            return;
+        }
+
+        $feed?->finishThinking($thinkingId, $thoughts, 'error', $issue === 'timeout' ? 'Timed out' : 'Unavailable', $text);
     }
 
     public function toolFailure(): ?string
@@ -372,16 +762,25 @@ class ModelClient
     public function switchToolFallback(): bool
     {
         if ($this->provider !== 'server_gemini'
-            || ! in_array($this->toolFailure, ['region_unavailable', 'billing_required', 'model_unavailable', 'rate_limit', 'unavailable', 'timeout', 'provider_error', 'failed_precondition'], true)) {
+            || ! in_array($this->toolFailure, [
+                'region_unavailable', 'billing_required', 'model_unavailable', 'daily_quota',
+                'rate_limit', 'unavailable', 'timeout', 'provider_error', 'failed_precondition', 'invalid_api_key',
+            ], true)) {
             return false;
         }
+        $state = $this->geminiPool()->state();
         if (! $this->useSenopatiTools) {
             if ($this->toolGemini !== null) {
-                $key = $this->toolGeminiKey($this->toolGemini[0], $this->toolGemini[1]);
-                $this->toolGeminiCooldowns[$key] = max($this->toolGeminiCooldowns[$key] ?? 0.0, $this->cooldownClock() + 45);
+                [$pinnedModel, , $pinnedFp] = $this->toolGemini;
+                if (! $state->isSlotDailyExhausted($pinnedModel, $pinnedFp)
+                    && ! $state->isSlotCooledDown($pinnedModel, $pinnedFp)
+                    && ! $state->isModelCooledDown($pinnedModel)
+                    && ! $state->isKeyInvalid($pinnedFp)) {
+                    $state->markSlotCooldown($pinnedModel, $pinnedFp, 60);
+                }
             }
             $this->toolGemini = null;
-            if (! $this->toolGooglePermanentFailure && $this->hasAvailableToolGemini()) {
+            if ($this->hasAvailableToolGemini()) {
                 return true;
             }
             if ($this->senopatiReady()) {
@@ -392,7 +791,7 @@ class ModelClient
 
             return false;
         }
-        if (! $this->toolGooglePermanentFailure && $this->hasAvailableToolGemini()) {
+        if ($this->hasAvailableToolGemini()) {
             $this->useSenopatiTools = false;
             $this->toolGemini = null;
 
@@ -402,39 +801,19 @@ class ModelClient
         return false;
     }
 
-    private function toolGeminiKey(string $model, int $slot): string
-    {
-        return $model.'|'.$slot;
-    }
-
-    private function isToolGeminiCooledDown(string $model, int $slot): bool
-    {
-        return ($this->toolGeminiCooldowns[$this->toolGeminiKey($model, $slot)] ?? 0.0) > $this->cooldownClock();
-    }
-
     private function cooldownClock(): float
     {
-        return now()->getPreciseTimestamp(3) / 1000.0;
+        return $this->geminiPool()->state()->clock();
     }
 
     private function hasAvailableToolGemini(?string $excludeModel = null, ?int $excludeSlot = null): bool
     {
-        if ($this->provider !== 'server_gemini' || $this->toolGooglePermanentFailure) {
+        if ($this->provider !== 'server_gemini') {
             return false;
         }
         $pool = $this->geminiPool();
-        foreach ($pool->models() as $model) {
-            foreach ($pool->keys() as $slot => $unusedKey) {
-                if ($excludeModel === $model && $excludeSlot === $slot) {
-                    continue;
-                }
-                if (! $this->isToolGeminiCooledDown($model, $slot)) {
-                    return true;
-                }
-            }
-        }
 
-        return false;
+        return $pool->state()->hasAvailableSlot($pool->models(), $pool->keys(), $excludeModel, $excludeSlot);
     }
 
     /** @return array{assistant: array, calls: array} */
@@ -656,9 +1035,19 @@ class ModelClient
         ];
     }
 
-    private function waitForToolRequest(float $deadline, callable $assertActive, int $delay, bool $google = false, string $slotKey = 'compatible'): void
+    private function waitForToolRequest(float $deadline, callable $assertActive, int $delay): void
     {
-        $waitMs = $this->plannedToolWaitMs($slotKey, $delay, $google);
+        $this->sleepToolWait(max(0, $delay), $deadline, $assertActive);
+    }
+
+    private function waitForPersonalToolRequest(float $deadline, callable $assertActive, int $delay, string $slotKey): void
+    {
+        $waitMs = $this->plannedPersonalToolWaitMs($slotKey, $delay);
+        $this->sleepToolWait($waitMs, $deadline, $assertActive);
+    }
+
+    private function sleepToolWait(int $waitMs, float $deadline, callable $assertActive): void
+    {
         if ($waitMs > 0) {
             if (microtime(true) + ($waitMs / 1000.0) >= $deadline) {
                 $assertActive();
@@ -681,18 +1070,14 @@ class ModelClient
         }
     }
 
-    private function toolPaceMs(bool $google): int
+    private function personalToolPaceMs(): int
     {
-        if (! $google) {
-            return 0;
-        }
-
         return min(60_000, max(0, (int) config('autoqa.gemini_tool_pace_ms', 12000)));
     }
 
-    private function slotReadyAt(string $slotKey, int $paceMs): float
+    private function personalSlotReadyAt(string $slotKey, int $paceMs): float
     {
-        $history = $this->toolSlotHistory[$slotKey] ?? [];
+        $history = $this->personalToolSlotHistory[$slotKey] ?? [];
         if ($paceMs <= 0 || $history === []) {
             return 0.0;
         }
@@ -713,27 +1098,27 @@ class ModelClient
         return $readyAt;
     }
 
-    private function plannedToolWaitMs(string $slotKey, int $delayMs, bool $google): int
+    private function plannedPersonalToolWaitMs(string $slotKey, int $delayMs): int
     {
         $now = $this->cooldownClock();
-        $readyAt = $this->slotReadyAt($slotKey, $this->toolPaceMs($google));
+        $readyAt = $this->personalSlotReadyAt($slotKey, $this->personalToolPaceMs());
         $target = max($now + (max(0, $delayMs) / 1000.0), $readyAt);
 
         return max(0, (int) ceil(($target - $now) * 1000));
     }
 
-    private function recordToolSlotTiming(string $slotKey, float $startedAt, float $endedAt): void
+    private function recordPersonalToolSlotTiming(string $slotKey, float $startedAt, float $endedAt): void
     {
         $cutoff = $endedAt - (self::TOOL_RATE_WINDOW_SECONDS + 5.0);
         $history = array_values(array_filter(
-            $this->toolSlotHistory[$slotKey] ?? [],
-            fn (array $entry): bool => $entry['end'] >= $cutoff,
+            $this->personalToolSlotHistory[$slotKey] ?? [],
+            static fn (array $entry): bool => $entry['end'] >= $cutoff,
         ));
         $history[] = ['start' => $startedAt, 'end' => max($startedAt, $endedAt)];
         if (count($history) > 60) {
             $history = array_slice($history, -60);
         }
-        $this->toolSlotHistory[$slotKey] = $history;
+        $this->personalToolSlotHistory[$slotKey] = $history;
     }
 
     private function toolTimeout(float $deadline): int
@@ -791,7 +1176,8 @@ class ModelClient
         }
         $status = $response?->status();
         $requestIssue = $gemini && $response !== null
-            ? (GeminiModelPool::failedPrecondition($response) ?? GeminiModelPool::configurationIssue($response)) : null;
+            ? (GeminiModelPool::failedPrecondition($response) ?? GeminiModelPool::quotaIssue($response) ?? GeminiModelPool::configurationIssue($response))
+            : null;
         $requestIssue ??= match ($status) {
             400 => $response->json('error.status') === 'FAILED_PRECONDITION' ? 'failed_precondition' : 'invalid_request',
             404 => 'model_unavailable',

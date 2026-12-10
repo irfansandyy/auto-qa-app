@@ -1075,7 +1075,8 @@ class QaAgent
         $repository = $origin === 'github_latest' ? null : $this->github->inspectRepository($project->repository_url);
         $tree = $this->github->repositoryTree($project->repository_url, $sha);
         $fileLimit = $guidedFailure ? 24000 : 6000;
-        $expandedContext = $guidedFailure && in_array($project->user->model_provider, ['server_gemini', 'gemini'], true);
+        $provider = $project->user->model_provider ?: ModelClient::DEFAULT_PROVIDER;
+        $expandedContext = $guidedFailure && in_array($provider, ['server_gemini', 'gemini'], true);
         $sourceLimit = $expandedContext ? 160_000 : 65_536;
         $candidates = array_values(array_filter($tree, fn ($file) => ($file['size'] ?? PHP_INT_MAX) <= $fileLimit));
         if ($guidedFailure) {

@@ -6,7 +6,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { geminiTurn } from '../gemini.mjs';
+import { briefError, geminiTurn } from '../gemini.mjs';
 import { createServer } from '../server.mjs';
 
 const input = {
@@ -471,4 +471,100 @@ test('geminiTurn streams full thoughts and assistant_text beyond 5000 chars and 
   });
   assert.equal(partialEvents.some((event) => event.type === 'thought' && event.text === 'Partial thought'), true);
   assert.equal(partialEvents.some((event) => event.type === 'assistant_text' && event.text === 'Partial answer'), true);
+});
+
+test('briefError distinguishes daily quota exhaustion from per-minute rate limits without leaking credentials', async (t) => {
+  const secretKey = 'AIzaSySecretKeyLeakCheck1234567890';
+
+  const perDayPayload = JSON.stringify({
+    error: {
+      code: 429,
+      status: 'RESOURCE_EXHAUSTED',
+      message: `Quota exceeded for ${secretKey}`,
+      details: [
+        {
+          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+          violations: [{
+            quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+            quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+            quotaValue: '20',
+          }],
+        },
+        {
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay: '30s',
+        },
+      ],
+    },
+  });
+  const perDayResult = briefError(Object.assign(new Error(`got status: 429 Too Many Requests. ${perDayPayload}`), { status: 429 }));
+  assert.deepEqual(perDayResult, { status: 429, issue: 'daily_quota', retry_after: 30 });
+  assert.equal(JSON.stringify(perDayResult).includes(secretKey), false);
+
+  const zeroQuotaPayload = JSON.stringify({
+    error: {
+      code: 429,
+      status: 'RESOURCE_EXHAUSTED',
+      message: `Free tier limit: 0 for ${secretKey}`,
+      details: [{
+        '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+        violations: [{
+          quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+          quotaValue: '0',
+        }],
+      }],
+    },
+  });
+  const zeroQuotaResult = briefError(Object.assign(new Error(zeroQuotaPayload), { status: 429 }));
+  assert.deepEqual(zeroQuotaResult, { status: 429, issue: 'daily_quota' });
+  assert.equal(JSON.stringify(zeroQuotaResult).includes(secretKey), false);
+
+  const longRetryResult = briefError(Object.assign(new Error(`RESOURCE_EXHAUSTED for ${secretKey}`), { status: 429 }), '3600');
+  assert.deepEqual(longRetryResult, { status: 429, issue: 'daily_quota', retry_after: 3600 });
+
+  const rpmPayload = JSON.stringify({
+    error: {
+      code: 429,
+      status: 'RESOURCE_EXHAUSTED',
+      message: `Requests per minute exceeded for ${secretKey}`,
+      details: [
+        {
+          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+          violations: [{
+            quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+            quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+            quotaValue: '5',
+          }],
+        },
+        {
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay: '18.2s',
+        },
+      ],
+    },
+  });
+  const rpmResult = briefError(Object.assign(new Error(rpmPayload), { status: 429 }));
+  assert.deepEqual(rpmResult, { status: 429, issue: 'rate_limit', retry_after: 19 });
+  assert.equal(JSON.stringify(rpmResult).includes(secretKey), false);
+
+  const invalidKeyPayload = JSON.stringify({
+    error: {
+      code: 400,
+      status: 'INVALID_ARGUMENT',
+      message: `API key not valid: ${secretKey}`,
+      details: [{ reason: 'API_KEY_INVALID' }],
+    },
+  });
+  const invalidKeyResult = briefError(Object.assign(new Error(invalidKeyPayload), { status: 400 }));
+  assert.deepEqual(invalidKeyResult, { status: 400, issue: 'invalid_api_key' });
+  assert.equal(JSON.stringify(invalidKeyResult).includes(secretKey), false);
+
+  // Also verify end-to-end through geminiTurn().
+  t.mock.method(globalThis, 'fetch', async () => new Response(perDayPayload, {
+    status: 429,
+    headers: { 'content-type': 'application/json' },
+  }));
+  const turnResult = await geminiTurn({ ...input, api_key: secretKey });
+  assert.deepEqual(turnResult, { error: { status: 429, issue: 'daily_quota', retry_after: 30 } });
+  assert.equal(JSON.stringify(turnResult).includes(secretKey), false);
 });

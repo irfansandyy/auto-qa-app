@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Services\ModelClient;
 use App\Services\ModelEndpointPolicy;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -25,8 +26,35 @@ class ModelSettingsTest extends TestCase
 
         $this->post(route('settings.model'), $this->cloudSettings())->assertRedirect(route('login'));
 
-        $this->assertSame('local', $user->fresh()->model_provider);
+        $this->assertSame('server_gemini', $user->fresh()->model_provider);
         $this->assertNull($user->fresh()->model_api_key);
+    }
+
+    public function test_new_users_default_to_managed_gemini_in_database_client_and_settings_ui(): void
+    {
+        config([
+            'autoqa.model_url' => '',
+            'autoqa.gemini_api_keys' => ['managed-fixture-key'],
+            'autoqa.senopati_api_key' => null,
+        ]);
+
+        $user = User::factory()->create();
+
+        $this->assertSame('server_gemini', ModelClient::DEFAULT_PROVIDER);
+        $this->assertSame('server_gemini', $user->fresh()->model_provider);
+        $this->assertDatabaseHas('users', ['id' => $user->id, 'model_provider' => 'server_gemini']);
+        $this->assertTrue(app(ModelClient::class)->forUser($user->fresh())->ready());
+        $this->assertTrue(app(ModelClient::class)->forUser(new User(['model_provider' => null]))->ready());
+        $this->assertTrue(app(ModelClient::class)->forUser(new User(['model_provider' => '']))->ready());
+
+        $response = $this->actingAs($user)->get(route('dashboard', ['panel' => 'settings']));
+        $response->assertOk();
+        $html = $response->getContent();
+        $this->assertMatchesRegularExpression('/<select[^>]*id="model_provider"[^>]*>(?:<!--\[if BLOCK\]><!\[endif\]-->|\s)*<option value="server_gemini" selected>/s', $html);
+        $this->assertLessThan(strpos($html, 'value="local"'), strpos($html, 'value="server_gemini"'));
+        $this->assertMatchesRegularExpression('/<p class="field-hint" x-show="provider === \'local\'"\s+x-cloak\s*>/', $html);
+        $this->assertMatchesRegularExpression('/<div x-show="provider === \'server_gemini\'"\s*>/', $html);
+        $response->assertSee(__('model-settings.server_gemini_help'));
     }
 
     public function test_saves_only_current_user_settings_encrypts_key_and_never_renders_it(): void
@@ -49,7 +77,7 @@ class ModelSettingsTest extends TestCase
         $this->assertArrayNotHasKey('model_api_key', $user->toArray());
         $this->assertSame($originalName, $user->name);
         $this->assertSame('light', $user->theme);
-        $this->assertSame('local', $other->fresh()->model_provider);
+        $this->assertSame('server_gemini', $other->fresh()->model_provider);
         $this->assertNull($other->fresh()->model_api_key);
 
         $response = $this->actingAs($user)->get(route('dashboard', ['panel' => 'settings']));
@@ -135,7 +163,7 @@ class ModelSettingsTest extends TestCase
         $response->assertRedirect(route('dashboard', ['panel' => 'settings']))->assertSessionHasErrors($field);
         $this->assertArrayNotHasKey('model_api_key', session('_old_input', []));
         $this->assertStringNotContainsString('private-api-key', json_encode(session()->all()));
-        $this->assertSame('local', $user->fresh()->model_provider);
+        $this->assertSame('server_gemini', $user->fresh()->model_provider);
         $this->assertNull($user->fresh()->model_api_key);
     }
 
