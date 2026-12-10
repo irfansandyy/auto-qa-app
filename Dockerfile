@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
 FROM composer:2 AS composer
+FROM docker:27-cli AS docker-cli
 
 FROM php:8.5-fpm-bookworm AS php
 WORKDIR /var/www/html
@@ -9,7 +10,7 @@ RUN apt-get update \
     && docker-php-ext-install -j"$(nproc)" intl pcntl \
     && rm -rf /var/lib/apt/lists/* \
     && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
-    && printf '%s\n' '[www]' 'pm = ondemand' 'pm.max_children = 6' 'pm.process_idle_timeout = 15s' 'pm.max_requests = 500' > /usr/local/etc/php-fpm.d/zz-autoqa.conf \
+    && printf '%s\n' '[www]' 'pm = ondemand' 'pm.max_children = 10' 'pm.process_idle_timeout = 15s' 'pm.max_requests = 500' > /usr/local/etc/php-fpm.d/zz-autoqa.conf \
     && groupadd --gid 1000 autoqa \
     && useradd --uid 1000 --gid 1000 --create-home autoqa
 
@@ -41,6 +42,7 @@ COPY --from=dependencies /var/www/html/vendor/laravel/framework/src/Illuminate/P
 RUN npm run build
 
 FROM php AS application
+COPY --from=docker-cli --chmod=755 /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=dependencies --chmod=u=rwX,go=rX /var/www/html/ ./
 COPY --chmod=u=rwX,go=rX public ./public
 COPY --from=assets --chmod=u=rwX,go=rX /var/www/html/public/build/ ./public/build/
@@ -48,6 +50,7 @@ RUN install -d -o 1000 -g 1000 -m 0750 \
         storage storage/app storage/app/private storage/app/public storage/framework \
         storage/framework/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs \
     && install -d -o 1000 -g 1000 -m 0700 storage/app/private/evidence \
+    && install -d -o 1000 -g 1000 -m 0770 /var/autoqa-sandboxes \
     && chmod 0755 /var/www/html
 USER 1000:1000
 RUN php artisan route:list --no-interaction > /dev/null

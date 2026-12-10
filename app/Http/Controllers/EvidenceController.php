@@ -72,7 +72,8 @@ class EvidenceController extends Controller
 
     private function isRecorded(QaRun $run, string $filename): bool
     {
-        if ($run->findings()->where('evidence->artifact', $filename)->exists()) {
+        if ($run->findings()->where('evidence->artifact', $filename)->exists()
+            || $run->findings()->where('evidence->preview_artifact', $filename)->exists()) {
             return true;
         }
 

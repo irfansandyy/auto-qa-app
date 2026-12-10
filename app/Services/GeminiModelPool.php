@@ -13,7 +13,7 @@ class GeminiModelPool
 {
     public const BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 
-    private const MAX_OVERLOAD_RETRY_DELAY = 3;
+    private const MAX_OVERLOAD_RETRY_DELAY = 15;
 
     private const DAILY_RETRY_AFTER_THRESHOLD = 600;
 
@@ -176,7 +176,7 @@ class GeminiModelPool
                     continue;
                 }
                 if ($response->status() === 408 || $response->serverError()) {
-                    $state->markModelCooldown($model, $this->retryDelay($response));
+                    $state->markModelCooldown($model, $this->retryDelay($response, 15));
 
                     break;
                 }
@@ -230,8 +230,9 @@ class GeminiModelPool
             $started = hrtime(true);
             $response = $request->timeout($this->remainingTimeout($deadline))->post($url, $payload);
             $issue = self::configurationIssue($response);
-            if ($issue !== null && ! isset($changed[$issue]) && $this->adjustConfiguration($payload, $issue)) {
-                $changed[$issue] = true;
+            $maxChanges = in_array($issue, ['thinking_configuration', 'output_token_limit'], true) ? 2 : 1;
+            if ($issue !== null && ($changed[$issue] ?? 0) < $maxChanges && $this->adjustConfiguration($payload, $issue)) {
+                $changed[$issue] = ($changed[$issue] ?? 0) + 1;
                 $onRetry?->__invoke($response, $started);
 
                 continue;
@@ -251,14 +252,21 @@ class GeminiModelPool
         }
     }
 
+    public function maxOutputTokensFor(string $model): int
+    {
+        return match (true) {
+            preg_match('/\Agemini-(?:4-|3[.-]|2\.5-)/', $model) === 1 => 65_536,
+            str_starts_with($model, 'gemma-4-') => 32_768,
+            default => 16_384,
+        };
+    }
+
     /** @return array{thinkingLevel: string}|array{thinkingBudget: int}|null */
     public function toolThinking(string $model): ?array
     {
         $thinking = $this->withModelThinking($model, [])['generationConfig']['thinkingConfig'] ?? null;
         if (isset($thinking['thinkingLevel'])) {
-            $thinking['thinkingLevel'] = preg_match('/\Agemini-(?:4-hydrogen|4-neon|3\.8-flash)(?:[.-]|\z)/', $model)
-                ? 'MEDIUM'
-                : strtoupper($thinking['thinkingLevel']);
+            $thinking['thinkingLevel'] = strtoupper((string) $thinking['thinkingLevel']);
         }
 
         return $thinking;
@@ -267,22 +275,18 @@ class GeminiModelPool
     /** @param array<string, mixed> $payload */
     private function withModelThinking(string $model, array $payload): array
     {
-        [$thinking, $outputTokens] = match (true) {
-            preg_match('/\Agemini-4-(?:hydrogen|neon)(?:[.-]|\z)/', $model) === 1 => [['thinkingLevel' => 'xhigh'], 65_536],
-            preg_match('/\Agemini-(?:3[.-]|4-(?:argon|carbon)(?:[.-]|\z))/', $model) === 1 => [['thinkingLevel' => 'high'], 65_536],
-            str_starts_with($model, 'gemma-4-') => [['thinkingLevel' => 'high'], 32_768],
-            preg_match('/\Agemini-2\.5-flash(?:[.-]|\z)/', $model) === 1 => [['thinkingBudget' => 24_576], 32_768],
-            preg_match('/\Agemini-2\.5-pro(?:[.-]|\z)/', $model) === 1 => [['thinkingBudget' => 32_768], 40_960],
-            default => [null, null],
+        $thinking = match (true) {
+            preg_match('/\Agemini-4-(?:hydrogen|neon)(?:[.-]|\z)/', $model) === 1 => ['thinkingLevel' => 'xhigh'],
+            preg_match('/\Agemini-(?:3[.-]|4-(?:argon|carbon)(?:[.-]|\z))/', $model) === 1 => ['thinkingLevel' => 'high'],
+            str_starts_with($model, 'gemma-4-') => ['thinkingLevel' => 'high'],
+            preg_match('/\Agemini-2\.5-flash(?:[.-]|\z)/', $model) === 1 => ['thinkingBudget' => 24_576],
+            preg_match('/\Agemini-2\.5-pro(?:[.-]|\z)/', $model) === 1 => ['thinkingBudget' => 32_768],
+            default => null,
         };
         if ($thinking !== null) {
-            $schema = $payload['generationConfig']['responseJsonSchema'] ?? null;
-            if ($schema === QaDecisionSchemas::sourceSelection()) {
-                $thinking = isset($thinking['thinkingLevel']) ? ['thinkingLevel' => 'low'] : ['thinkingBudget' => 1024];
-            }
             $payload['generationConfig']['thinkingConfig'] = $thinking;
-            $payload['generationConfig']['maxOutputTokens'] = $outputTokens;
         }
+        $payload['generationConfig']['maxOutputTokens'] = $this->maxOutputTokensFor($model);
 
         return $payload;
     }
@@ -383,7 +387,7 @@ class GeminiModelPool
         }
         if ($issue === 'thinking_configuration' && isset($config['thinkingConfig'])) {
             $level = $config['thinkingConfig']['thinkingLevel'] ?? null;
-            if (in_array($level, ['xhigh', 'low'], true)) {
+            if (is_string($level) && strtolower($level) === 'xhigh') {
                 $config['thinkingConfig']['thinkingLevel'] = 'high';
             } else {
                 unset($config['thinkingConfig']);
@@ -391,11 +395,19 @@ class GeminiModelPool
 
             return true;
         }
-        if ($issue === 'output_token_limit' && ($config['maxOutputTokens'] ?? 0) > 6144) {
-            $config['maxOutputTokens'] = 6144;
-            unset($config['thinkingConfig']);
+        if ($issue === 'output_token_limit') {
+            $current = (int) ($config['maxOutputTokens'] ?? 0);
+            $stepped = match (true) {
+                $current > 32_768 => 32_768,
+                $current > 16_384 => 16_384,
+                $current > 8_192 => 8_192,
+                default => null,
+            };
+            if ($stepped !== null) {
+                $config['maxOutputTokens'] = $stepped;
 
-            return true;
+                return true;
+            }
         }
 
         return false;

@@ -102,6 +102,7 @@ class RepositoryReview
         $coverage['source_sha'] = strtolower($sha);
         $coverage['source_matches_deployment'] = $knownDeployment;
 
+        $files = [];
         try {
             $tree = $database ? $this->github->repositoryTree($repository, $sha, true) : $this->github->repositoryTree($repository, $sha);
             $candidates = array_column($tree, 'path');
@@ -188,12 +189,46 @@ class RepositoryReview
             }
         }
 
-        $dependencyFindings = array_map(static fn (array $finding): array => [
-            ...$finding, 'evidence' => [...$finding['evidence'], 'sector' => 'security'],
-        ], $advisories['findings'] ?? []);
+        $enricher = app(FindingEvidenceEnricher::class);
+        $enrichedCodeFindings = array_map(function (array $finding) use ($enricher, $files, $repository, $sha): array {
+            $evidence = is_array($finding['evidence'] ?? null) ? $finding['evidence'] : [];
+            $path = is_string($evidence['path'] ?? null) ? $evidence['path'] : null;
+            $line = is_int($evidence['line'] ?? null) ? $evidence['line'] : null;
+            if ($path !== null && isset($files[$path]) && $line !== null) {
+                $snippet = $enricher->extractSnippet($files[$path], $line, redactLiterals: ($evidence['rule'] ?? null) === 'literal_credential');
+                if ($snippet !== null) {
+                    $evidence['code_snippet'] = $snippet;
+                }
+            }
+            if ($path !== null) {
+                $sourceUrl = $enricher->githubPermalink($repository, $sha, $path, $line);
+                if ($sourceUrl !== null) {
+                    $evidence['source_url'] = $sourceUrl;
+                }
+            }
+            $evidence['references'] = $enricher->referencesFor($evidence);
+
+            return [...$finding, 'evidence' => $evidence];
+        }, array_slice($findings, 0, self::FINDING_LIMIT));
+
+        $dependencyFindings = array_map(static function (array $finding) use ($enricher, $repository, $sha): array {
+            $evidence = [...($finding['evidence'] ?? []), 'sector' => 'security'];
+            $ecosystem = strtolower((string) ($evidence['ecosystem'] ?? ''));
+            $lockfile = $ecosystem === 'packagist' ? 'composer.lock' : ($ecosystem === 'npm' ? 'package-lock.json' : null);
+            if ($lockfile !== null) {
+                $evidence['path'] ??= $lockfile;
+                $sourceUrl = $enricher->githubPermalink($repository, $sha, $lockfile);
+                if ($sourceUrl !== null) {
+                    $evidence['source_url'] = $sourceUrl;
+                }
+            }
+            $evidence['references'] = $enricher->referencesFor($evidence);
+
+            return [...$finding, 'evidence' => $evidence];
+        }, $advisories['findings'] ?? []);
 
         return [
-            'findings' => [...array_slice($findings, 0, self::FINDING_LIMIT), ...$dependencyFindings],
+            'findings' => [...$enrichedCodeFindings, ...$dependencyFindings],
             'coverage' => $coverage,
         ];
     }

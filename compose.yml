@@ -11,9 +11,20 @@ x-php: &php
     AUTH_REGISTRATION_ENABLED: ${AUTH_REGISTRATION_ENABLED:-true}
     DB_CONNECTION: sqlite
     DB_DATABASE: /var/www/html/storage/app/database.sqlite
+    DB_SQLITE_BUSY_TIMEOUT: ${DB_SQLITE_BUSY_TIMEOUT:-15000}
+    DB_SQLITE_JOURNAL_MODE: ${DB_SQLITE_JOURNAL_MODE:-WAL}
+    DB_SQLITE_SYNCHRONOUS: ${DB_SQLITE_SYNCHRONOUS:-NORMAL}
+    DB_QUEUE_RETRY_AFTER: "3720"
     BROWSER_WORKER_URL: http://127.0.0.1:3001
     BROWSER_WORKER_TOKEN: ${BROWSER_WORKER_TOKEN:?Set BROWSER_WORKER_TOKEN in the Compose environment}
     AUTOQA_RUNNER_IMAGE: ""
+    AUTOQA_SANDBOX_MODE: ${AUTOQA_SANDBOX_MODE:-docker}
+    AUTOQA_SANDBOX_IMAGE: ${AUTOQA_SANDBOX_IMAGE:-autoqa-sandbox:local}
+    AUTOQA_SANDBOX_ROOT: /var/autoqa-sandboxes
+    AUTOQA_SANDBOX_MEMORY: ${AUTOQA_SANDBOX_MEMORY:-2g}
+    AUTOQA_SANDBOX_CPUS: ${AUTOQA_SANDBOX_CPUS:-1.5}
+    AUTOQA_SANDBOX_PIDS: ${AUTOQA_SANDBOX_PIDS:-256}
+    AUTOQA_SANDBOX_TMPFS_SIZE: ${AUTOQA_SANDBOX_TMPFS_SIZE:-512m}
     SESSION_SECURE_COOKIE: "true"
   init: true
   cap_drop: [ALL]
@@ -21,7 +32,7 @@ x-php: &php
     - no-new-privileges:true
   read_only: true
   tmpfs:
-    - /tmp:mode=1777,size=64m
+    - /tmp:mode=1777,size=256m
   volumes:
     - app_data:/var/www/html/storage
     - browser_evidence:/var/www/html/storage/app/private/evidence:ro
@@ -74,9 +85,9 @@ services:
     restart: unless-stopped
     init: true
     read_only: true
-    mem_limit: 2g
-    pids_limit: 256
-    shm_size: 256m
+    mem_limit: 2560m
+    pids_limit: 512
+    shm_size: 512m
     cap_drop: [ALL]
     # Chromium chroots its renderer after entering an unprivileged user namespace.
     cap_add: [SYS_CHROOT]
@@ -84,11 +95,12 @@ services:
       - no-new-privileges:true
       - seccomp=worker/docker-seccomp.json
     tmpfs:
-      - /tmp:mode=1777,size=512m
+      - /tmp:mode=1777,size=1g
     environment:
       BROWSER_WORKER_HOST: 127.0.0.1
       BROWSER_WORKER_PORT: 3001
       BROWSER_WORKER_TOKEN: ${BROWSER_WORKER_TOKEN:?Set BROWSER_WORKER_TOKEN in the Compose environment}
+      BROWSER_MAX_SESSIONS: ${BROWSER_MAX_SESSIONS:-4}
       BROWSER_CHROMIUM_SANDBOX: "true"
       AUTOQA_LOCAL_TARGETS: ${AUTOQA_LOCAL_TARGETS:-}
       GEMINI_BASE_URL: ${GEMINI_BASE_URL:-}
@@ -107,10 +119,59 @@ services:
       retries: 6
       start_period: 10s
 
+  sandbox-daemon:
+    logging: *trace-logging
+    image: docker:27-dind
+    privileged: true
+    restart: unless-stopped
+    mem_limit: 4g
+    environment:
+      DOCKER_TLS_CERTDIR: /certs
+    volumes:
+      - sandbox_docker_certs:/certs/client
+      - sandbox_docker_data:/var/lib/docker
+      - sandbox_workspaces:/var/autoqa-sandboxes
+    healthcheck:
+      test: ["CMD-SHELL", "DOCKER_HOST=tcp://127.0.0.1:2376 DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH=/certs/client docker info >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 5s
+
+  sandbox-image-builder:
+    logging: *trace-logging
+    image: docker:27-cli
+    depends_on:
+      sandbox-daemon:
+        condition: service_healthy
+    environment:
+      DOCKER_HOST: tcp://sandbox-daemon:2376
+      DOCKER_TLS_VERIFY: "1"
+      DOCKER_CERT_PATH: /certs/client
+      AUTOQA_SANDBOX_IMAGE: ${AUTOQA_SANDBOX_IMAGE:-autoqa-sandbox:local}
+    volumes:
+      - sandbox_docker_certs:/certs/client:ro
+      - sandbox_workspaces:/var/autoqa-sandboxes
+      - ./sandbox:/build:ro
+    command:
+      - sh
+      - -ec
+      - |
+        mkdir -p /var/autoqa-sandboxes
+        chown 1000:1000 /var/autoqa-sandboxes
+        chmod 0770 /var/autoqa-sandboxes
+        docker build -t "$$AUTOQA_SANDBOX_IMAGE" -f /build/Dockerfile.sandbox /build
+        docker image prune -f >/dev/null 2>&1 || true
+        docker builder prune -f --keep-storage=4GB >/dev/null 2>&1 || true
+    mem_limit: 512m
+    restart: "no"
+
   queue:
     <<: *php
     logging: *trace-logging
     network_mode: service:app
+    deploy:
+      replicas: ${AUTOQA_QUEUE_WORKERS:-3}
     depends_on:
       app:
         condition: service_healthy
@@ -118,6 +179,43 @@ services:
       browser:
         condition: service_healthy
         restart: true
+      sandbox-daemon:
+        condition: service_healthy
+        restart: true
+      sandbox-image-builder:
+        condition: service_completed_successfully
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      APP_KEY: ${APP_KEY:?Set APP_KEY in the Compose environment}
+      AUTH_REGISTRATION_ENABLED: ${AUTH_REGISTRATION_ENABLED:-true}
+      DB_CONNECTION: sqlite
+      DB_DATABASE: /var/www/html/storage/app/database.sqlite
+      DB_SQLITE_BUSY_TIMEOUT: ${DB_SQLITE_BUSY_TIMEOUT:-15000}
+      DB_SQLITE_JOURNAL_MODE: ${DB_SQLITE_JOURNAL_MODE:-WAL}
+      DB_SQLITE_SYNCHRONOUS: ${DB_SQLITE_SYNCHRONOUS:-NORMAL}
+      DB_QUEUE_RETRY_AFTER: "3720"
+      BROWSER_WORKER_URL: http://127.0.0.1:3001
+      BROWSER_WORKER_TOKEN: ${BROWSER_WORKER_TOKEN:?Set BROWSER_WORKER_TOKEN in the Compose environment}
+      AUTOQA_RUNNER_IMAGE: ""
+      AUTOQA_SANDBOX_MODE: ${AUTOQA_SANDBOX_MODE:-docker}
+      AUTOQA_SANDBOX_IMAGE: ${AUTOQA_SANDBOX_IMAGE:-autoqa-sandbox:local}
+      AUTOQA_SANDBOX_ROOT: /var/autoqa-sandboxes
+      AUTOQA_SANDBOX_MEMORY: ${AUTOQA_SANDBOX_MEMORY:-2g}
+      AUTOQA_SANDBOX_CPUS: ${AUTOQA_SANDBOX_CPUS:-1.5}
+      AUTOQA_SANDBOX_PIDS: ${AUTOQA_SANDBOX_PIDS:-256}
+      AUTOQA_SANDBOX_TMPFS_SIZE: ${AUTOQA_SANDBOX_TMPFS_SIZE:-512m}
+      DOCKER_HOST: tcp://sandbox-daemon:2376
+      DOCKER_TLS_VERIFY: "1"
+      DOCKER_CERT_PATH: /certs/client
+      DOCKER_CONFIG: /tmp/.docker
+      SESSION_SECURE_COOKIE: "true"
+    volumes:
+      - app_data:/var/www/html/storage
+      - browser_evidence:/var/www/html/storage/app/private/evidence:ro
+      - ${AUTOQA_SECRETS_DIR:-./secrets}:/run/autoqa-secrets:ro
+      - sandbox_workspaces:/var/autoqa-sandboxes
+      - sandbox_docker_certs:/certs/client:ro
     command: ["php", "artisan", "queue:work", "database", "--sleep=2", "--timeout=3600", "--no-interaction"]
     restart: unless-stopped
     stop_grace_period: 61m
@@ -167,3 +265,6 @@ volumes:
   browser_evidence:
   letsencrypt:
   acme_webroot:
+  sandbox_workspaces:
+  sandbox_docker_data:
+  sandbox_docker_certs:

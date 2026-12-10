@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Services\QaSectors;
+use App\Services\RunTimeEstimator;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -68,6 +69,15 @@ class QaRun extends Model
     public function publicReference(): string
     {
         return 'run-'.$this->number;
+    }
+
+    public function hasSandboxVerifiedPatch(string $source): bool
+    {
+        $verification = $this->verification ?? [];
+
+        return ! empty($this->patch_files)
+            && $this->base_sha === $source
+            && (($verification['sandbox_verified'] ?? false) === true || ($verification['status'] ?? null) === 'sandbox_passed');
     }
 
     public function hasVerifiedPatch(string $source): bool
@@ -217,7 +227,7 @@ class QaRun extends Model
             : ($progressFeed ?? $agentFeed ?? []);
         $feed = is_array($rawFeed) ? array_values(array_filter($rawFeed, 'is_array')) : [];
 
-        return [
+        $summary = [
             'stages' => $stages,
             'current_stage' => $currentStage,
             'percent' => $percent,
@@ -232,5 +242,8 @@ class QaRun extends Model
                 : ($this->review_depth === 'extended' ? 'extended' : 'standard'),
             'feed' => $feed,
         ];
+        $summary['estimate'] = app(RunTimeEstimator::class)->estimate($this, $summary);
+
+        return $summary;
     }
 }

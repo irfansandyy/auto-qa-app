@@ -15,7 +15,7 @@ use RuntimeException;
 
 class QaAgent
 {
-    private const MAX_AUTOMATIC_LINKS = 3;
+    private const MAX_AUTOMATIC_LINKS = 10;
 
     private const AUTOMATIC_COVERAGE = 'Checked the starting page and sampled visible links on the same site. Forms and signed-in behavior were not tested.';
 
@@ -383,12 +383,27 @@ class QaAgent
             } else {
                 $sourceSha ??= $guided['source_sha'];
             }
+            $enricher = app(FindingEvidenceEnricher::class);
+            $effectiveSha = is_string($planningReference['sha'] ?? null) ? $planningReference['sha'] : $sourceSha;
             foreach (array_filter($guided['scenarios'], fn (array $scenario): bool => $scenario['status'] === 'failed') as $scenario) {
+                $screenshot = $scenario['artifact'] ?? $scenario['preview_artifact'] ?? null;
+                $evidence = [
+                    ...array_intersect_key($scenario, array_flip(['sector', 'category', 'url', 'reproduction_steps', 'root_cause_analysis', 'suggested_code_fix', 'preview_artifact'])),
+                    ...($screenshot !== null ? ['artifact' => $screenshot, 'preview_artifact' => $screenshot] : []),
+                    'rule' => 'model_observed_defect',
+                ];
+                $textForPath = ($scenario['root_cause_analysis'] ?? '').' '.($scenario['suggested_code_fix'] ?? '');
+                if (preg_match('~\b((?:app|resources|routes|config|public|src)/[A-Za-z0-9_./-]+\.(?:php|blade\.php|css|js|ts|tsx|jsx))\b~', $textForPath, $pathMatch) === 1
+                    && GuidedProjectSource::supports($pathMatch[1])) {
+                    $evidence['path'] = $pathMatch[1];
+                    $sourceUrl = $enricher->githubPermalink($run->project->repository_url, $effectiveSha, $pathMatch[1]);
+                    if ($sourceUrl !== null) {
+                        $evidence['source_url'] = $sourceUrl;
+                    }
+                }
+                $evidence['references'] = $enricher->referencesFor($evidence);
                 $run->findings()->create(['title' => $scenario['title'], 'severity' => $scenario['severity'] ?? 'medium', 'status' => 'observed',
-                    'expected' => $scenario['expected'], 'actual' => $scenario['observed'], 'evidence' => [
-                        ...array_intersect_key($scenario, array_flip(['sector', 'category', 'url', 'reproduction_steps', 'root_cause_analysis', 'suggested_code_fix', 'preview_artifact'])),
-                        'rule' => 'model_observed_defect',
-                    ]]);
+                    'expected' => $scenario['expected'], 'actual' => $scenario['observed'], 'evidence' => $evidence]);
             }
         }
         $reference = $planningReference && (! $sourceSha || ($planningReference['sha'] ?? null) === $sourceSha)
@@ -620,7 +635,7 @@ class QaAgent
         $actions = [];
         $checkedPages = [];
         $visited = [$run->project->website_url];
-        $linkLimit = min($run->review_depth === 'extended' ? 15 : self::MAX_AUTOMATIC_LINKS, intdiv(max(0, (int) config('autoqa.max_steps', 25) - 1), 2));
+        $linkLimit = min($run->review_depth === 'extended' ? 25 : self::MAX_AUTOMATIC_LINKS, intdiv(max(0, (int) config('autoqa.max_steps', 40) - 1), 2));
         $followedLinks = 0;
         $memoryRevisits = 0;
         $failure = null;
@@ -1074,10 +1089,10 @@ class QaAgent
 
         $repository = $origin === 'github_latest' ? null : $this->github->inspectRepository($project->repository_url);
         $tree = $this->github->repositoryTree($project->repository_url, $sha);
-        $fileLimit = $guidedFailure ? 24000 : 6000;
+        $fileLimit = $guidedFailure ? 128_000 : 32_000;
         $provider = $project->user->model_provider ?: ModelClient::DEFAULT_PROVIDER;
         $expandedContext = $guidedFailure && in_array($provider, ['server_gemini', 'gemini'], true);
-        $sourceLimit = $expandedContext ? 160_000 : 65_536;
+        $sourceLimit = $expandedContext ? 512_000 : 196_608;
         $candidates = array_values(array_filter($tree, fn ($file) => ($file['size'] ?? PHP_INT_MAX) <= $fileLimit));
         if ($guidedFailure) {
             $failure = $run->report['failure'];
@@ -1300,8 +1315,8 @@ class QaAgent
         ]]);
         $hasPhpunit = in_array('composer.json', array_column($tree, 'path'), true)
             && array_intersect(['phpunit.xml', 'phpunit.xml.dist'], array_column($tree, 'path')) !== [];
-        $remainingChecks = 2;
-        $deadline = microtime(true) + max(10, min(3000, (int) config('autoqa.model_repair_timeout', 1800)));
+        $remainingChecks = 12;
+        $deadline = microtime(true) + max(10, min(3600, (int) config('autoqa.model_repair_timeout', 2400)));
         Context::addHidden('qa_repair_deadline', $deadline);
 
         $retain = function (array $files, ?string $test, array $findings, bool $verify) use ($run, $sha, $origin, $hasPhpunit, $actions, $fullReplay, $deadline, &$remainingChecks): array {
@@ -1376,6 +1391,23 @@ class QaAgent
         }
 
         $state = $retain($result['files'], $result['test'], $result['attempted'], true);
+        $sandboxChecks = $result['sandbox_checks'] ?? [];
+        $sandboxVerified = $sandboxChecks !== [] && array_all($sandboxChecks, static fn (array $check): bool => ($check['ok'] ?? false) === true);
+        if ($sandboxChecks !== []) {
+            $updatedVerification = [
+                ...(is_array($run->verification) ? $run->verification : []),
+                'sandbox_checks' => $sandboxChecks,
+                'sandbox_verified' => $sandboxVerified,
+            ];
+            if (($updatedVerification['status'] ?? null) === 'unavailable' && $sandboxVerified) {
+                $updatedVerification['status'] = 'sandbox_passed';
+                $updatedVerification['message'] = 'All '.count($sandboxChecks).' interactive sandbox check(s) passed against the proposed repair.';
+            }
+            $this->updateActive($run, ['verification' => $updatedVerification]);
+            if (is_int($run->report['candidate_id'] ?? null)) {
+                $run->repairCandidates()->whereKey($run->report['candidate_id'])->update(['verification' => $updatedVerification]);
+            }
+        }
         $findings = $run->findings()->get(['id', 'evidence']);
         $verified = $this->verifiedPatch($run, $sha);
         $failure = $run->report['failure'] ?? [];
@@ -1383,7 +1415,7 @@ class QaAgent
             ? $findings->filter(fn ($finding): bool => ($finding->evidence['url'] ?? null) === ($failure['url'] ?? null)
                 && ($finding->evidence['document_status'] ?? null) === $failure['document_status'])->pluck('id')->all()
             : [];
-        $candidateAddressed = $verified
+        $candidateAddressed = ($verified || $sandboxVerified)
             ? array_values(array_intersect($findings->pluck('id')->all(), $result['addressed'] !== [] ? $result['addressed'] : $result['attempted']))
             : [];
         $verifiedFindings = array_values(array_unique([...$statusMatchedFindings, ...$candidateAddressed]));
@@ -1391,18 +1423,24 @@ class QaAgent
             'diagnosis' => $result['diagnosis'],
             'attempted_findings' => $result['attempted'],
             'proposal_targets' => $result['addressed'],
+            'unfixable_findings' => $result['unfixable'] ?? [],
             'verified_findings' => $verifiedFindings,
             'remaining_findings' => array_values(array_diff($findings->pluck('id')->all(), $verifiedFindings)),
-            'repair_outcome' => ['code' => $state['code'] ?? $state['status'], 'detail' => $run->verification['message'] ?? __('qa-workflow.verification_interrupted')],
+            'repair_outcome' => ['code' => $sandboxVerified && ! $verified ? 'sandbox_passed' : ($state['code'] ?? $state['status']), 'detail' => $run->verification['message'] ?? __('qa-workflow.verification_interrupted')],
         ];
+        $baseBranch = $reference['branch'] ?? $project->base_branch;
+        if (is_string($baseBranch) && $baseBranch !== '') {
+            $report['base_branch'] = $baseBranch;
+        }
         $this->updateActive($run, ['report' => $report]);
-        if (! $verified || $project->repair_policy !== 'verified_pr') {
+        $autoPublishReady = ($verified || $sandboxVerified) && $project->repair_policy === 'verified_pr';
+        if (! $autoPublishReady) {
             $this->finish($run, $state['status'] === 'failed' ? 'verification_failed' : 'suggestion_ready', $report);
 
             return;
         }
 
-        $base = $reference['branch'] ?? $project->base_branch ?? $this->github->inspectRepository($project->repository_url)['default_branch'];
+        $base = $baseBranch ?? $this->github->inspectRepository($project->repository_url)['default_branch'];
         if ($run->publication_mode === 'review_first') {
             $this->finish($run, 'ready_to_publish', [...$report, 'base_branch' => $base, 'summary' => __('qa-workflow.review_verified_repair')]);
 
@@ -1476,7 +1514,7 @@ class QaAgent
         $edits = $response['edits'] ?? null;
         $test = $response['regression_test'] ?? null;
         $testSource = $response['regression_source'] ?? null;
-        if (! is_array($edits) || ! array_is_list($edits) || count($edits) < 1 || count($edits) > 8
+        if (! is_array($edits) || ! array_is_list($edits) || count($edits) < 1 || count($edits) > 24
             || ! is_string($test) || ! is_string($testSource) || ($test === '' ? $testSource !== '' : ! str_starts_with($test, 'tests/Feature/') || $testSource === '')) {
             throw new InvalidArgumentException('The model did not return a valid source edit and regression test.');
         }
@@ -1486,7 +1524,7 @@ class QaAgent
             $before = $edit['before'] ?? null;
             $after = $edit['after'] ?? null;
             if (! is_string($path) || ! isset($context['source'][$path]) || ! is_string($before) || $before === '' || ! is_string($after)
-                || $before === $after || strlen($before) > 4000 || strlen($after) > 6000) {
+                || $before === $after || strlen($before) > 32_000 || strlen($after) > 64_000) {
                 throw new InvalidArgumentException('The model selected an invalid source edit.');
             }
             $content = $files[$path] ?? $context['source'][$path];
@@ -1545,19 +1583,29 @@ class QaAgent
         $run->refresh();
         $project = $run->project;
         $sha = $run->base_sha;
-        $branch = $run->report['base_branch'] ?? null;
+        $fallbackStatus = is_string($run->report['previous_status_before_publish'] ?? null)
+            && in_array($run->report['previous_status_before_publish'], RepairPublication::PUBLISHABLE_STATUSES, true)
+            ? $run->report['previous_status_before_publish']
+            : 'ready_to_publish';
+        $branch = $run->report['base_branch'] ?? $project->base_branch;
         try {
-            if ($run->run_mode !== QaRun::CHECK_AND_FIX || $project->repair_policy !== 'verified_pr'
-                || blank($project->repository_url) || $project->repository_url !== ($run->report['patch_repository'] ?? null)
-                || filled($project->base_branch) && $branch !== $project->base_branch
-                || filled($project->deployed_sha) && $sha !== $project->deployed_sha
-                || ! is_string($branch) || ! is_string($sha) || ! $this->verifiedPatch($run, $sha)) {
+            $operatorConfirmed = is_string($run->report['operator_confirmed_at'] ?? null);
+            $patchRepo = $run->report['patch_repository'] ?? null;
+            if (blank($project->repository_url)
+                || (is_string($patchRepo) && $patchRepo !== '' && $project->repository_url !== $patchRepo)
+                || (filled($project->base_branch) && is_string($branch) && $branch !== $project->base_branch)
+                || (filled($project->deployed_sha) && $sha !== $project->deployed_sha)
+                || ! is_string($sha) || empty($run->patch_files)
+                || (! $operatorConfirmed && ! $this->verifiedPatch($run, $sha) && ! $run->hasSandboxVerifiedPatch($sha))) {
                 throw new RuntimeException(__('qa-workflow.review_publish_unavailable'));
+            }
+            if (! is_string($branch) || $branch === '') {
+                $branch = $this->github->inspectRepository($project->repository_url)['default_branch'] ?? 'main';
             }
             $this->publishVerifiedRepair($run, $sha, $branch);
         } catch (RuntimeException|InvalidArgumentException|AuthorizationException) {
             if ($run->fresh()->status !== 'cancelled') {
-                $this->finish($run, $run->pr_url ? 'ready_for_review' : 'ready_to_publish', [...$run->report,
+                $this->finish($run, $run->pr_url ? 'ready_for_review' : $fallbackStatus, [...$run->report,
                     'publication_notice' => __('qa-workflow.publish_retry')]);
             }
         }
@@ -1573,8 +1621,12 @@ class QaAgent
             $this->github->assertPublicationAllowed($project->repository_url, $baseBranch, $sha);
         } catch (RuntimeException|InvalidArgumentException|AuthorizationException $exception) {
             RunDiagnostics::event($run, 'publication', 'gate_rejected');
+            $fallbackStatus = is_string($run->report['previous_status_before_publish'] ?? null)
+                && in_array($run->report['previous_status_before_publish'], RepairPublication::PUBLISHABLE_STATUSES, true)
+                ? $run->report['previous_status_before_publish']
+                : 'ready_to_publish';
             if ($run->status === 'publishing') {
-                $this->finish($run, 'ready_to_publish', [...$run->report, 'base_branch' => $baseBranch,
+                $this->finish($run, $fallbackStatus, [...$run->report, 'base_branch' => $baseBranch,
                     'summary' => __('qa-workflow.review_verified_repair'), 'publication_notice' => $exception->getMessage()]);
             } else {
                 $this->finish($run, 'blocked', [...$run->report, 'summary' => $exception->getMessage()]);
@@ -1584,6 +1636,13 @@ class QaAgent
         }
         $this->assertActive($run);
         $files = $run->patch_files;
+        $selected = $run->report['selected_publish_files'] ?? null;
+        if (is_array($selected) && $selected !== []) {
+            $subset = array_intersect_key($files, array_flip(array_filter($selected, 'is_string')));
+            if ($subset !== []) {
+                $files = $subset;
+            }
+        }
         $branch = 'agent/fix-'.$run->id.'-'.substr(hash('sha256', json_encode($files)), 0, 8);
         $commitSha = $run->report['commit_sha'] ?? null;
         if ($commitSha === null) {
@@ -1605,21 +1664,56 @@ class QaAgent
         $finding = $run->report['failure']['document_status'] ?? null;
         $observed = is_int($finding) ? 'The browser recorded HTTP '.$finding.' during the replayed journey.' : $run->findings()->first()?->actual;
         $review = $run->publication_mode === 'auto_merge' ? 'GitHub repository rules govern merge requirements.' : 'Human review is required.';
-        $body = 'Observed problem: '.$observed."\n\nExpected: ".$run->expected_behavior."\n\nDiagnosis: ".($run->report['diagnosis'] ?? '')."\n\nVerification: regression failed on base, passed with patch; existing tests, original browser replay and normal control journey passed.\n\nBase commit: ".$sha."\nRepair commit: ".$commitSha."\n\nCoverage is limited to the recorded tests and journeys. ".$review;
+        $sandboxChecks = $run->verification['sandbox_checks'] ?? [];
+        $verificationLine = $this->verifiedPatch($run, $sha)
+            ? 'Verification: regression failed on base, passed with patch; existing tests, original browser replay and normal control journey passed.'
+            : ($sandboxChecks !== []
+                ? 'Verification: '.count($sandboxChecks).' interactive sandbox check(s) executed ('.count(array_filter($sandboxChecks, static fn (array $c): bool => ($c['ok'] ?? false) === true)).' passed).'
+                : 'Verification: operator-reviewed repair proposal accepted in TRACE.');
+        $body = 'Observed problem: '.$observed."\n\nExpected: ".$run->expected_behavior."\n\nDiagnosis: ".($run->report['diagnosis'] ?? '')."\n\n".$verificationLine."\n\nBase commit: ".$sha."\nRepair commit: ".$commitSha."\n\nCoverage is limited to the recorded tests and journeys. ".$review;
         $pr = $this->github->createDraftPullRequest($project->repository_url, $branch, $baseBranch, 'Repair QA finding #'.$run->id, $body);
         $this->updateActive($run, ['pr_url' => $pr['html_url']]);
-        $report = [...$run->report, 'summary' => 'The verified repair is available as a draft pull request.', 'publication_state' => 'draft'];
+        $report = [...$run->report, 'summary' => 'The repair is available as a draft pull request.', 'publication_state' => 'draft'];
         unset($report['publication_notice']);
-        if ($run->publication_mode === 'auto_merge') {
+        if ($run->publication_mode === 'pull_request') {
+            try {
+                $this->assertActive($run);
+                $this->github->markPullRequestReady($project->repository_url, $pr['number'], $commitSha);
+                $report['summary'] = __('qa-workflow.pr_opened');
+                $report['publication_state'] = 'opened';
+            } catch (RuntimeException|InvalidArgumentException) {
+                $report['summary'] = __('qa-workflow.pr_opened');
+                $report['publication_state'] = 'draft';
+            }
+        } elseif ($run->publication_mode === 'auto_merge') {
             try {
                 $this->assertActive($run);
                 $this->github->enableRepairAutoMerge($project->repository_url, $pr['number'], $commitSha, $baseBranch, $sha);
                 $report['summary'] = __('qa-workflow.auto_merge_enabled');
                 $report['publication_state'] = 'auto_merge_enabled';
-            } catch (RuntimeException|InvalidArgumentException) {
-                $report['summary'] = __('qa-workflow.pr_opened');
-                $report['publication_state'] = 'opened';
-                $report['publication_notice'] = __('qa-workflow.auto_merge_unavailable');
+            } catch (RuntimeException|InvalidArgumentException $exception) {
+                if (str_contains($exception->getMessage(), 'Auto-merge is disabled')) {
+                    try {
+                        $this->github->markPullRequestReady($project->repository_url, $pr['number'], $commitSha);
+                        $merged = $this->github->mergePullRequest($project->repository_url, $pr['number'], $commitSha, $baseBranch, $sha);
+                        if (($merged['merged'] ?? false) === true) {
+                            $report['summary'] = __('qa-workflow.pr_merged');
+                            $report['publication_state'] = 'merged';
+                        } else {
+                            $report['summary'] = __('qa-workflow.pr_opened');
+                            $report['publication_state'] = 'opened';
+                            $report['publication_notice'] = __('qa-workflow.auto_merge_unavailable');
+                        }
+                    } catch (RuntimeException|InvalidArgumentException) {
+                        $report['summary'] = __('qa-workflow.pr_opened');
+                        $report['publication_state'] = 'opened';
+                        $report['publication_notice'] = __('qa-workflow.auto_merge_unavailable');
+                    }
+                } else {
+                    $report['summary'] = __('qa-workflow.pr_opened');
+                    $report['publication_state'] = 'opened';
+                    $report['publication_notice'] = __('qa-workflow.auto_merge_unavailable');
+                }
             }
         }
         $this->finish($run, 'ready_for_review', $report);
@@ -1885,9 +1979,9 @@ class QaAgent
             ->whereIn('status', ['observed', 'needs_review', 'recommendation'])
             ->orderBy('id')
             ->get(['id', 'title', 'severity', 'status', 'expected', 'actual', 'evidence'])
-            ->filter(fn ($finding): bool => ($finding->evidence['category'] ?? null) !== 'dependency')
             ->sortBy(fn ($finding): array => [
                 $statusOrder[$finding->status] ?? 9,
+                ($finding->evidence['category'] ?? null) === 'dependency' ? 1 : 0,
                 $severityOrder[$finding->severity] ?? 9,
                 $finding->id,
             ])

@@ -1,0 +1,41 @@
+# Isolated interactive repair sandbox image for TRACE (autoqa-sandbox:local).
+# Build: docker build -f sandbox/Dockerfile.sandbox -t autoqa-sandbox:local sandbox
+# Provides PHP CLI, Composer, Node.js, npm, SQLite, and git inside a disposable non-root
+# container so the AI repair agent can install/upgrade packages, build assets, and run tests
+# without touching host secrets or the TRACE runtime filesystem.
+
+FROM php:8.5-cli-bookworm
+
+COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        gnupg \
+        libicu-dev \
+        libonig-dev \
+        libsqlite3-dev \
+        libxml2-dev \
+        libzip-dev \
+        sqlite3 \
+        unzip \
+    && docker-php-ext-install -j"$(nproc)" bcmath intl mbstring pdo_sqlite xml zip \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 sandbox \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash sandbox \
+    && mkdir -p /workspace /var/cache/autoqa-composer /var/cache/autoqa-npm \
+    && chown -R 1000:1000 /workspace /var/cache/autoqa-composer /var/cache/autoqa-npm
+
+COPY --chmod=555 http-smoke-check.php /usr/local/bin/autoqa-http-check.php
+
+ENV COMPOSER_HOME=/var/cache/autoqa-composer \
+    COMPOSER_NO_INTERACTION=1 \
+    npm_config_cache=/var/cache/autoqa-npm \
+    CI=true
+
+WORKDIR /workspace
+USER 1000:1000

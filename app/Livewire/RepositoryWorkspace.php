@@ -85,6 +85,9 @@ class RepositoryWorkspace extends Component
     #[Locked]
     public array $repositoryChanges = [];
 
+    /** @var list<string> */
+    public array $selectedChangeFiles = [];
+
     #[Locked]
     public ?string $repositoryChangePath = null;
 
@@ -552,13 +555,22 @@ class RepositoryWorkspace extends Component
         });
     }
 
-    public function publishReviewedRepair(bool $autoMerge): void
+    public function toggleSelectAllChangeFiles(): void
+    {
+        abort_unless($this->section === 'changes', 404);
+        $all = array_values(array_filter(array_column($this->repositoryChanges, 'path'), 'is_string'));
+        $this->selectedChangeFiles = count($this->selectedChangeFiles) === count($all) ? [] : $all;
+    }
+
+    public function publishReviewedRepair(bool $autoMerge, bool $asDraft = true): void
     {
         abort_unless($this->section === 'changes' && $this->repositoryChangeRunId !== null, 404);
-        $this->operation(function (string $url) use ($autoMerge): void {
+        $this->operation(function (string $url) use ($autoMerge, $asDraft): void {
             $run = $this->project()->runs()->findOrFail($this->repositoryChangeRunId);
             abort_unless($this->repositoryCandidateId === null || $this->repositoryCandidateId === ($run->report['candidate_id'] ?? null), 403);
-            app(RepairPublication::class)->queue(auth()->user(), $this->project()->id, $run->id, $autoMerge);
+            $allPaths = array_values(array_filter(array_column($this->repositoryChanges, 'path'), 'is_string'));
+            $selected = $allPaths !== [] && $this->selectedChangeFiles !== [] ? $this->selectedChangeFiles : null;
+            app(RepairPublication::class)->queue(auth()->user(), $this->project()->id, $run->id, $autoMerge, $selected, $asDraft);
             $this->loadRun($url, $run->id);
             $this->repositoryNotice = __('qa-workflow.publication_queued');
         }, write: true);
@@ -720,7 +732,7 @@ class RepositoryWorkspace extends Component
             return;
         }
 
-        $this->reset(['repositoryChanges', 'repositoryChangePath', 'repositoryChangePullNumber', 'repositoryChangesTruncated']);
+        $this->reset(['repositoryChanges', 'selectedChangeFiles', 'repositoryChangePath', 'repositoryChangePullNumber', 'repositoryChangesTruncated']);
         $this->repositoryChangeRunId = $run?->id;
         $this->repositoryRunVersion = $version;
         if ($run === null) {
@@ -743,6 +755,7 @@ class RepositoryWorkspace extends Component
                 $this->repositoryChanges[] = ['path' => $path, 'status' => 'proposed', 'additions' => null, 'deletions' => null, 'patch' => null];
             }
         }
+        $this->selectedChangeFiles = array_values(array_filter(array_column($this->repositoryChanges, 'path'), 'is_string'));
 
         if ($this->repositoryChangePullNumber !== null && $candidate === null && $files === []) {
             $result = $this->workspaceCache->pullFiles($this->project(), $url, $this->repositoryChangePullNumber);
@@ -847,8 +860,10 @@ class RepositoryWorkspace extends Component
             ? $selectedRepair->findings()->orderBy('id')->get(['id', 'title', 'severity', 'expected', 'actual', 'evidence'])
             : collect();
         $isLatestCandidate = $selectedCandidate === null || $selectedCandidate->id === ($selectedRepair?->report['candidate_id'] ?? null);
-        $canPublishChangeRun = $showChanges && $selectedRepair !== null && $isLatestCandidate
-            && app(RepairPublication::class)->canPublish(auth()->user(), $project, $selectedRepair);
+        $publishAvailability = $showChanges && $selectedRepair !== null && $isLatestCandidate
+            ? app(RepairPublication::class)->availability(auth()->user(), $project, $selectedRepair)
+            : null;
+        $canPublishChangeRun = ($publishAvailability['can_publish'] ?? false) === true;
 
         return view('livewire.repository-workspace', [
             'project' => $project,
@@ -858,6 +873,7 @@ class RepositoryWorkspace extends Component
             'repositorySelectedCandidate' => $selectedCandidate,
             'repositoryRunFindings' => $runFindings,
             'canPublishChangeRun' => $canPublishChangeRun,
+            'publishAvailability' => $publishAvailability,
             'repositoryPollActive' => $this->section === 'changes' && $hasReadGrant && $this->repositoryFollowsLatestRun && $this->repositoryChangePath === null
                 && $project->runs()->whereNotIn('status', Dashboard::TERMINAL_STATUSES)->exists(),
             'repositoryCanEdit' => $hasWriteGrant && $this->canEditFile(),

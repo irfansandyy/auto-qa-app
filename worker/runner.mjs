@@ -13,8 +13,10 @@ if (!['127.0.0.1', '::1'].includes(host)) throw new Error('The private browser w
 const port = Number(process.env.BROWSER_WORKER_PORT ?? 3001);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('BROWSER_WORKER_PORT must be a valid port number.');
 const policy = createTargetPolicy({ localTargets: parseLocalTargets(process.env.AUTOQA_LOCAL_TARGETS ?? '') });
+const maxSessionsRaw = Number(process.env.BROWSER_MAX_SESSIONS ?? 4);
+const maxSessions = Number.isInteger(maxSessionsRaw) ? Math.max(1, Math.min(8, maxSessionsRaw)) : 4;
 const manager = new BrowserManager({
-  chromium, policy,
+  chromium, policy, maxSessions,
   evidenceDir: process.env.BROWSER_EVIDENCE_DIR ?? process.env.EVIDENCE_DIR ?? fileURLToPath(new URL('../storage/app/private/evidence/', import.meta.url)),
 });
 const server = createServer({ token: process.env.BROWSER_WORKER_TOKEN, manager });

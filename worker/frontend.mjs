@@ -26,54 +26,107 @@ export async function measureViewport(page, { ui = true, ux = true, extended = f
       const component = color[index] / 255;
       return total + weight * (component <= 0.04045 ? component / 12.92 : ((component + 0.055) / 1.055) ** 2.4);
     }, 0);
-    const hasLowContrast = (element) => {
-      if (!isVisible(element) || ![...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && hasText(node.textContent))) return false;
+    const describeElement = (element) => {
+      const tag = element.tagName?.toLowerCase() ?? 'el';
+      const id = element.id ? `#${element.id.slice(0, 40)}` : '';
+      const cls = typeof element.className === 'string' && element.className.trim()
+        ? `.${element.className.trim().split(/\s+/).slice(0, 2).join('.')}`
+        : '';
+      return `${tag}${id}${cls}`.slice(0, 80);
+    };
+    const contrastDetails = (element) => {
+      if (!isVisible(element) || ![...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && hasText(node.textContent))) return null;
       const style = getComputedStyle(element);
       const foreground = rgb(style.color);
-      if (!foreground || foreground[3] !== 1) return false;
+      if (!foreground || foreground[3] !== 1) return null;
 
       let fill;
       let layer = element;
       for (let depth = 0; layer && depth < 16; depth += 1, layer = layer.parentElement) {
         const background = getComputedStyle(layer);
-        if (background.opacity !== '1' || background.mixBlendMode !== 'normal' || background.filter !== 'none') return false;
+        if (background.opacity !== '1' || background.mixBlendMode !== 'normal' || background.filter !== 'none') return null;
         if (fill) continue;
-        if (background.backgroundImage !== 'none') return false;
+        if (background.backgroundImage !== 'none') return null;
         const color = rgb(background.backgroundColor);
-        if (!color || (color[3] > 0 && color[3] < 1)) return false;
+        if (!color || (color[3] > 0 && color[3] < 1)) return null;
         if (color[3] === 1) fill = color;
       }
-      if (!fill || layer) return false;
+      if (!fill || layer) return null;
 
       const [dark, light] = [luminance(foreground), luminance(fill)].sort((first, second) => first - second);
       const fontSize = parseFloat(style.fontSize);
       const large = fontSize >= 24 || (fontSize >= 18.67 && Number(style.fontWeight) >= 700);
-      return (light + 0.05) / (dark + 0.05) < (large ? 3 : 4.5);
+      const required = large ? 3 : 4.5;
+      const ratio = (light + 0.05) / (dark + 0.05);
+      if (ratio >= required) return null;
+      return {
+        selector: describeElement(element),
+        text: String(element.innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, 60),
+        color: style.color,
+        background: `rgb(${fill[0]}, ${fill[1]}, ${fill[2]})`,
+        ratio: Number(ratio.toFixed(2)),
+        required_ratio: required,
+      };
     };
+    const overflowPx = ui ? Math.max(0, scrollingElement.scrollWidth - root.clientWidth) : 0;
+    const overflowSamples = overflowPx > 1
+      ? Array.from(document.querySelectorAll('body *'))
+        .filter((el) => {
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.right > root.clientWidth + 1;
+        })
+        .slice(0, 5)
+        .map((el) => ({
+          selector: describeElement(el),
+          width: Math.round(el.getBoundingClientRect().width),
+          viewport_width: root.clientWidth,
+        }))
+      : [];
+    const missingAltEls = ux
+      ? Array.from(document.querySelectorAll('img:not([alt], [role="presentation"], [role="none"])'))
+        .filter((image) => isVisible(image) && !hasLabel(image))
+      : [];
+    const unlabeledEls = ux ? fields.filter((field) => isVisible(field) && !hasLabel(field)) : [];
+    const unnamedButtonEls = ux && extended
+      ? Array.from(document.querySelectorAll('button, [role="button"]'))
+        .filter((button) => isVisible(button) && !hasLabel(button) && !hasText(button.innerText)
+          && !button.querySelector('img[alt]:not([alt=""])'))
+      : [];
+    const placeholderOnlyEls = ux && extended
+      ? fields.filter((field) => isVisible(field) && hasText(field.getAttribute('placeholder')) && !hasLabel(field, false))
+      : [];
+    const lowContrastMatches = ux && extended
+      ? Array.from(document.querySelectorAll('p, a, label, button, h1, h2, h3, h4, li, th, td'))
+        .slice(0, 100).map(contrastDetails).filter(Boolean)
+      : [];
     return {
       width: window.innerWidth,
       height: window.innerHeight,
       ...(ui ? {
-        horizontal_overflow_px: Math.max(0, scrollingElement.scrollWidth - root.clientWidth),
+        horizontal_overflow_px: overflowPx,
         missing_viewport: !Array.from(document.querySelectorAll('meta[name="viewport" i]')).some((element) => hasText(element.content)),
       } : {}),
       ...(ux ? {
         missing_page_title: !hasText(document.title),
         missing_document_language: !hasText(root.lang),
-        missing_image_alt: Array.from(document.querySelectorAll('img:not([alt], [role="presentation"], [role="none"])'))
-          .filter((image) => isVisible(image) && !hasLabel(image)).length,
-        unlabeled_controls: fields.filter((field) => isVisible(field) && !hasLabel(field)).length,
+        missing_image_alt: missingAltEls.length,
+        unlabeled_controls: unlabeledEls.length,
         ...(extended ? {
-          unnamed_buttons: Array.from(document.querySelectorAll('button, [role="button"]'))
-            .filter((button) => isVisible(button) && !hasLabel(button) && !hasText(button.innerText)
-              && !button.querySelector('img[alt]:not([alt=""])')).length,
+          unnamed_buttons: unnamedButtonEls.length,
           missing_main_heading: !Array.from(document.querySelectorAll('h1, [role="heading"][aria-level="1"]'))
             .some((heading) => isVisible(heading) && (hasText(heading.innerText) || hasLabel(heading))),
-          placeholder_only_controls: fields.filter((field) => isVisible(field) && hasText(field.getAttribute('placeholder')) && !hasLabel(field, false)).length,
-          low_contrast_sample: Array.from(document.querySelectorAll('p, a, label, button, h1, h2, h3, h4, li, th, td'))
-            .slice(0, 100).filter(hasLowContrast).length,
+          placeholder_only_controls: placeholderOnlyEls.length,
+          low_contrast_sample: lowContrastMatches.length,
         } : {}),
       } : {}),
+      samples: {
+        ...(overflowSamples.length ? { horizontal_overflow: overflowSamples } : {}),
+        ...(missingAltEls.length ? { missing_image_alt: missingAltEls.slice(0, 5).map((el) => ({ selector: describeElement(el) })) } : {}),
+        ...(unlabeledEls.length ? { unlabeled_controls: unlabeledEls.slice(0, 5).map((el) => ({ selector: describeElement(el) })) } : {}),
+        ...(unnamedButtonEls.length ? { unnamed_buttons: unnamedButtonEls.slice(0, 5).map((el) => ({ selector: describeElement(el) })) } : {}),
+        ...(placeholderOnlyEls.length ? { placeholder_only_controls: placeholderOnlyEls.slice(0, 5).map((el) => ({ selector: describeElement(el) })) } : {}),
+        ...(lowContrastMatches.length ? { low_contrast_sample: lowContrastMatches.slice(0, 5) } : {}),
+      },
     };
   }, { ui, ux, extended });
 }
@@ -82,11 +135,21 @@ export function summarizeFrontEnd(desktop, mobile) {
   const checks = ['missing_viewport', 'missing_page_title', 'missing_document_language', 'missing_image_alt', 'unlabeled_controls', 'unnamed_buttons', 'missing_main_heading', 'placeholder_only_controls', 'low_contrast_sample'];
   const findings = checks.flatMap((code) => {
     const count = Math.max(desktop[code] ?? 0, mobile[code] ?? 0);
-    return count ? [{ code, count }] : [];
+    if (!count) return [];
+    const samples = desktop.samples?.[code] ?? mobile.samples?.[code] ?? null;
+    return [{ code, count, ...(Array.isArray(samples) && samples.length ? { samples } : {}) }];
   });
   const viewports = Object.fromEntries(Object.entries({ desktop, mobile }).map(([viewport, measurement]) => {
     const { width, height, horizontal_overflow_px } = measurement;
-    if (horizontal_overflow_px > 1) findings.push({ code: 'horizontal_overflow', count: horizontal_overflow_px, viewport });
+    if (horizontal_overflow_px > 1) {
+      const samples = measurement.samples?.horizontal_overflow ?? null;
+      findings.push({
+        code: 'horizontal_overflow',
+        count: horizontal_overflow_px,
+        viewport,
+        ...(Array.isArray(samples) && samples.length ? { samples } : {}),
+      });
+    }
     return [viewport, { width, height, horizontal_overflow_px }];
   }));
 

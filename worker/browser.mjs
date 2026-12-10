@@ -6,7 +6,7 @@ import { PolicyError, assertSameOrigin, validateAction, redactUrl, readOnlyLink 
 
 const actionTimeout = 12000;
 const maxLogs = 120;
-const maxPreviews = 26;
+const maxPreviews = 120;
 const countedResources = new Set(['stylesheet', 'image', 'media', 'font', 'script', 'xhr', 'fetch', 'manifest']);
 const passiveActions = new Set(['navigate', 'follow_link', 'assert_page', 'assert_text', 'assert_url', 'inspect_frontend', 'inspect_qa', 'screenshot', 'finish']);
 const passiveMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -23,13 +23,15 @@ function shortSecretPattern(secret, flags) {
 }
 
 export class BrowserManager {
-  constructor({ chromium, policy, evidenceDir, idleTimeout = 45 * 60 * 1000 }) {
+  constructor({ chromium, policy, evidenceDir, idleTimeout = 45 * 60 * 1000, maxSessions = 1 }) {
     this.chromium = chromium;
     this.policy = policy;
     this.evidenceDir = resolvePath(evidenceDir);
     this.sessions = new Map();
     this.browser = null;
-    this.creating = false;
+    this.browserLaunchPromise = null;
+    this.pendingCreations = 0;
+    this.maxSessions = Math.max(1, Math.min(8, Number.isInteger(maxSessions) ? maxSessions : 1));
     this.idleTimeout = idleTimeout;
     this.cleanupTimer = setInterval(() => this.expire().catch(() => {}), 30000);
     this.cleanupTimer.unref();
@@ -38,7 +40,25 @@ export class BrowserManager {
   async health() {
     let installed = true;
     try { await access(process.env.PLAYWRIGHT_EXECUTABLE_PATH ?? this.chromium.executablePath()); } catch { installed = false; }
-    return { status: 'ok', ready: installed, browser_installed: installed, active_sessions: this.sessions.size, max_sessions: 1, local_targets: [...this.policy.localTargets] };
+    return { status: 'ok', ready: installed, browser_installed: installed, active_sessions: this.sessions.size, max_sessions: this.maxSessions, local_targets: [...this.policy.localTargets] };
+  }
+
+  async ensureBrowser() {
+    if (this.browser) return this.browser;
+    if (!this.browserLaunchPromise) {
+      this.browserLaunchPromise = this.chromium.launch({
+        headless: true,
+        chromiumSandbox: process.env.BROWSER_CHROMIUM_SANDBOX === 'true',
+        args: ['--disable-dev-shm-usage', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
+        ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } : {}),
+      }).then((browser) => {
+        this.browser = browser;
+        return browser;
+      }).finally(() => {
+        this.browserLaunchPromise = null;
+      });
+    }
+    return this.browserLaunchPromise;
   }
 
   session(id) {
@@ -84,22 +104,23 @@ export class BrowserManager {
   }
 
   async start({ url, mode = 'public', read_only: readOnly = false, profile, allow_test_writes: allowTestWrites = false }) {
-    if (this.creating || this.sessions.size >= 1) throw new PolicyError('The browser worker supports one session at a time. Close the current session first.', 409);
-    this.creating = true;
+    if (this.sessions.size + this.pendingCreations >= this.maxSessions) {
+      const message = this.maxSessions === 1
+        ? 'The browser worker supports one session at a time. Close the current session first.'
+        : `The browser worker supports up to ${this.maxSessions} concurrent sessions. Wait for an active session to close.`;
+      throw new PolicyError(message, 409);
+    }
+    this.pendingCreations += 1;
+    let countedAsSession = false;
     let context;
     let session;
     try {
       const target = await this.policy.check(url, mode);
       const guided = profile === 'guided';
       await mkdir(this.evidenceDir, { recursive: true, mode: 0o700 });
-      this.browser ??= await this.chromium.launch({
-        headless: true,
-        chromiumSandbox: process.env.BROWSER_CHROMIUM_SANDBOX === 'true',
-        args: ['--disable-dev-shm-usage', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'],
-        ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } : {}),
-      });
+      const browser = await this.ensureBrowser();
       const viewport = readOnly ? { width: 1152, height: 768 } : { width: 1440, height: 960 };
-      context = await this.browser.newContext({ viewport, acceptDownloads: false, serviceWorkers: 'block' });
+      context = await browser.newContext({ viewport, acceptDownloads: false, serviceWorkers: 'block' });
       context.setDefaultTimeout(actionTimeout);
       context.setDefaultNavigationTimeout(30000);
       const page = await context.newPage();
@@ -177,6 +198,8 @@ export class BrowserManager {
       });
       if (!guided) page.on('requestfailed', (request) => this.log(session, 'network_errors', { url: redactUrl(request.url()), error: request.failure()?.errorText ?? 'Request failed.' }));
       this.sessions.set(session.id, session);
+      this.pendingCreations = Math.max(0, this.pendingCreations - 1);
+      countedAsSession = true;
       await this.navigate(session, target.href);
       const snapshot = await this.observe(session);
       const preview = await this.preview(session);
@@ -191,9 +214,17 @@ export class BrowserManager {
     } catch (error) {
       if (session) this.sessions.delete(session.id);
       if (context) await context.close().catch(() => {});
-      if (profile === 'guided') await this.closeBrowser();
+      if (!countedAsSession) {
+        this.pendingCreations = Math.max(0, this.pendingCreations - 1);
+        countedAsSession = true;
+      }
+      if (profile === 'guided' && this.sessions.size === 0 && this.pendingCreations === 0) await this.closeBrowser();
       throw error;
-    } finally { this.creating = false; }
+    } finally {
+      if (!countedAsSession) {
+        this.pendingCreations = Math.max(0, this.pendingCreations - 1);
+      }
+    }
   }
 
   async guidedRequest(session, route, request) {
@@ -299,9 +330,21 @@ export class BrowserManager {
     }
     if (page.url() !== pageUrl) throw new PolicyError('The page navigated during the browser review.', 409);
 
+    let hardeningHeaders = null;
+    if (security && session.documentResponse) {
+      const expected = new URL(pageUrl);
+      expected.hash = '';
+      if (session.documentResponse.url() === expected.href) {
+        const headerNames = ['strict-transport-security', 'x-content-type-options', 'content-security-policy', 'x-frame-options', 'referrer-policy', 'permissions-policy'];
+        const values = await Promise.all(headerNames.map((name) => session.documentResponse.headerValue(name).catch(() => null)));
+        hardeningHeaders = Object.fromEntries(headerNames.map((name, idx) => [name, values[idx] ? String(values[idx]).slice(0, 300) : null]));
+      }
+    }
+
     return {
       ...(frontend ? { frontend } : {}),
       ...(hardening ? { hardening } : {}),
+      ...(hardeningHeaders ? { hardening_headers: hardeningHeaders } : {}),
       ...(performance ? { performance } : {}),
       ...(preview ? { preview_artifact: preview } : {}),
     };
@@ -420,7 +463,7 @@ export class BrowserManager {
     if (session.guided) throw new PolicyError('Screenshots are unavailable during guided QA.');
     assertSameOrigin(session.page.url(), session.origin);
     await this.policy.check(session.page.url(), session.mode);
-    if (session.screenshots >= 20) throw new PolicyError('This session has reached the 20-screenshot limit.');
+    if (session.screenshots >= 80) throw new PolicyError('This session has reached the 80-screenshot limit.');
     const filename = `browser-${session.id}-${++session.screenshots}.png`;
     await this.capture(session, filename);
     session.artifacts.push({ type: 'screenshot', filename });
@@ -452,17 +495,33 @@ export class BrowserManager {
   }
 
   async mayCapture(session) {
-    return (!session.secrets.size || session.loginSubmitted)
-      && !await session.page.locator('input[type="password"]').count().catch(() => 1);
+    return !session.secrets.size || session.loginSubmitted;
   }
 
   async capturePrivate(session, options = {}) {
     const url = session.page.url();
-    const mask = session.guided ? [...session.secrets].filter(Boolean).flatMap((secret) =>
-      [secret, encodeURIComponent(secret), new URLSearchParams({ value: secret }).toString().slice(6)]
-        .map((text) => session.page.getByText(text.length < 4 ? shortSecretPattern(text, 'u') : text))) : [];
-    const bytes = await session.page.screenshot({ fullPage: false, timeout: 4000, style: privateScreenshotStyle, mask, ...options });
-    if (session.page.url() !== url) throw new PolicyError('The page moved before the screenshot was ready.');
+    const mask = [];
+    if (typeof session.page.locator === 'function') {
+      mask.push(session.page.locator('input[type="password"]'));
+    }
+    if (session.guided) {
+      for (const secret of session.secrets) {
+        if (!secret) continue;
+        for (const text of [secret, encodeURIComponent(secret), new URLSearchParams({ value: secret }).toString().slice(6)]) {
+          if (typeof session.page.getByText === 'function') {
+            mask.push(session.page.getByText(text.length < 4 ? shortSecretPattern(text, 'u') : text));
+          }
+        }
+      }
+    }
+    const bytes = await session.page.screenshot({ fullPage: false, timeout: 12000, style: privateScreenshotStyle, mask, ...options });
+    try {
+      if (new URL(session.page.url()).origin !== new URL(url).origin) {
+        throw new PolicyError('The page moved to a different origin before the screenshot was ready.');
+      }
+    } catch (error) {
+      if (error instanceof PolicyError) throw error;
+    }
     return bytes;
   }
 
@@ -503,7 +562,7 @@ export class BrowserManager {
   }
 
   async findingEvidence(session) {
-    if (session.findingCaptures >= 12 || !await this.mayCapture(session)) return null;
+    if (session.findingCaptures >= 60 || !await this.mayCapture(session)) return null;
     const filename = `browser-${session.id}-finding-${++session.findingCaptures}.png`;
     try {
       await this.capture(session, filename);
@@ -606,7 +665,11 @@ export class BrowserManager {
           passed: matchesUrl && snapshot.document_status >= 200 && snapshot.document_status < 300 && snapshot.has_visible_content,
         };
       }
-      const preview = frontendInspection || action.sensitive === true ? null : (action.tool === 'screenshot' || action.tool === 'finish' ? artifact : await this.preview(session));
+      const preview = action.sensitive === true
+        ? null
+        : (frontendInspection?.preview_artifact
+          ? frontendInspection.preview_artifact
+          : (action.tool === 'screenshot' || action.tool === 'finish' ? artifact : await this.preview(session)));
       if (assertion && !assertion.passed && !session.guided) artifact = session.readOnly ? preview : await this.screenshot(session);
       return {
         snapshot,
@@ -652,8 +715,8 @@ export class BrowserManager {
       } finally {
         try { await session.context.close(); }
         finally {
-          if (session.guided) await this.closeBrowser();
           this.sessions.delete(id);
+          if (session.guided && this.sessions.size === 0 && this.pendingCreations === 0) await this.closeBrowser();
         }
       }
       return { closed: true, artifacts: session.artifacts, ...(session.guided ? { diagnostics: session.guidedEvents } : {}) };

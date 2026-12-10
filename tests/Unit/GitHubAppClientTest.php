@@ -303,17 +303,22 @@ class GitHubAppClientTest extends TestCase
 
     public static function unsafeRepairs(): array
     {
+        $tooMany = [];
+        for ($i = 1; $i <= 41; $i++) {
+            $tooMany["app/File{$i}.php"] = 'text';
+        }
+
         return [
             ['main', ['app/Foo.php' => 'text']],
             ['agent/fix-../main', ['app/Foo.php' => 'text']],
             ['agent/fix-demo', ['app/../../.env' => 'text']],
             ['agent/fix-demo', ['.github/workflows/build.yml' => 'text']],
-            ['agent/fix-demo', ['config/app.php' => 'text']],
+            ['agent/fix-demo', ['public/index.php' => 'text']],
             ['agent/fix-demo', ['app/secrets/key.txt' => 'text']],
             ['agent/fix-demo', ['resources/key.pem' => 'text']],
-            ['agent/fix-demo', ['app/Foo.php' => str_repeat('x', 65537)]],
+            ['agent/fix-demo', ['app/Foo.php' => str_repeat('x', 3_200_000)]],
             ['agent/fix-demo', ['app/Foo.php' => "a\0b"]],
-            ['agent/fix-demo', array_fill_keys(['app/a', 'app/b', 'app/c', 'app/d', 'app/e', 'app/f'], 'text')],
+            ['agent/fix-demo', $tooMany],
         ];
     }
 

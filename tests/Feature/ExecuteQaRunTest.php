@@ -79,25 +79,33 @@ class ExecuteQaRunTest extends TestCase
     public function test_an_overlapping_run_is_released_without_running_or_failing_it(): void
     {
         $first = QaRun::factory()->create();
-        $second = QaRun::factory()->create();
+        $second = QaRun::factory()->for($first->project)->create();
+        $otherProjectRun = QaRun::factory()->create();
         $firstJob = new ExecuteQaRun($first->id);
         $secondJob = (new ExecuteQaRun($second->id))->withFakeQueueInteractions();
+        $otherJob = (new ExecuteQaRun($otherProjectRun->id))->withFakeQueueInteractions();
         $middleware = $secondJob->middleware()[0];
+        $otherMiddleware = $otherJob->middleware()[0];
         $lock = Cache::lock($firstJob->middleware()[0]->getLockKey($firstJob), 3720);
         $this->assertSame(3720, $middleware->expiresAfter);
         $this->assertTrue($lock->get());
-        $executed = false;
+        $sameProjectExecuted = false;
+        $otherProjectExecuted = false;
 
         try {
-            $middleware->handle($secondJob, function () use (&$executed): void {
-                $executed = true;
+            $middleware->handle($secondJob, function () use (&$sameProjectExecuted): void {
+                $sameProjectExecuted = true;
+            });
+            $otherMiddleware->handle($otherJob, function () use (&$otherProjectExecuted): void {
+                $otherProjectExecuted = true;
             });
         } finally {
             $lock->release();
         }
 
         $secondJob->assertReleased(10)->assertNotFailed()->assertNotDeleted();
-        $this->assertFalse($executed);
+        $this->assertFalse($sameProjectExecuted);
+        $this->assertTrue($otherProjectExecuted);
         $this->assertSame('queued', $second->fresh()->status);
         $this->assertSame(0, $second->steps()->count());
     }

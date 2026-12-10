@@ -138,7 +138,7 @@ class ModelClientTest extends TestCase
         Http::assertSentCount(1);
         Http::assertSent(fn (Request $request) => $request->url() === self::ENDPOINT
             && ! array_key_exists('timeout', $request->data())
-            && $request['temperature'] === 0.7 && $request['max_tokens'] === 6144
+            && $request['temperature'] === 0.7 && $request['max_tokens'] === 16_384
             && $request['response_format'] === ['type' => 'json_object']);
     }
 
@@ -168,7 +168,7 @@ class ModelClientTest extends TestCase
         Http::assertSent(fn (Request $request) => $request->url() === self::ENDPOINT
             && $request['reasoning_effort'] === $reasoningEffort
             && $request['temperature'] === 0.7
-            && $request['max_tokens'] === 6144
+            && $request['max_tokens'] === 16_384
             && $request['response_format'] === ['type' => 'json_object']);
     }
 
@@ -694,7 +694,7 @@ class ModelClientTest extends TestCase
                 ->push(['choices' => [['message' => ['role' => 'assistant', 'tool_calls' => [[
                     'id' => 'c1', 'type' => 'function', 'function' => ['name' => 'search_source', 'arguments' => '{"query":"Home"}'],
                 ]]]]]])
-                ->push(['error' => 'overloaded'], 503, ['Retry-After' => '30']),
+                ->push(['error' => 'overloaded'], 503, ['Retry-After' => '90']),
         ]);
         $user = new User(['model_provider' => 'openai', 'model_name' => 'gpt-4o-mini', 'model_api_key' => 'sk-test-key']);
 
@@ -719,6 +719,53 @@ class ModelClientTest extends TestCase
             $this->assertSame(503, $exception->getCode());
             $this->assertSame('unavailable', $client->toolFailure());
         }
+    }
+
+    public function test_primary_hydrogen_retries_transient_503_calmly_before_switching_to_flash(): void
+    {
+        $this->freezeTime();
+        Sleep::fake(syncWithCarbon: true);
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+            'autoqa.gemini_api_keys' => ['slot-key-1', 'slot-key-2'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_api_key' => null,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        Http::fake([
+            $gateway => Http::sequence()
+                ->push(['error' => ['status' => 503, 'issue' => 'unavailable']])
+                ->push([
+                    'assistant' => '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}',
+                    'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]],
+                ]),
+        ]);
+
+        $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+        $result = $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), microtime(true) + 120, static fn () => null);
+
+        $this->assertSame('inspect_page', $result['calls'][0]['name']);
+        $recorded = Http::recorded()->map(fn (array $pair): array => [
+            'model' => $pair[0]['model'],
+            'key' => $pair[0]['api_key'],
+            'thinking' => $pair[0]['thinking'],
+            'max_output_tokens' => $pair[0]['max_output_tokens'],
+        ])->all();
+        $this->assertSame([
+            ['model' => 'gemini-4-hydrogen', 'key' => 'slot-key-1', 'thinking' => ['thinkingLevel' => 'XHIGH'], 'max_output_tokens' => 65_536],
+            ['model' => 'gemini-4-hydrogen', 'key' => 'slot-key-1', 'thinking' => ['thinkingLevel' => 'XHIGH'], 'max_output_tokens' => 65_536],
+        ], $recorded);
+    }
+
+    public function test_gemma_models_use_high_rpm_pacing_by_default(): void
+    {
+        config(['autoqa.gemini_tool_pace_ms' => 12_000, 'autoqa.gemini_rpm_limits' => []]);
+        $state = app(GeminiPoolState::class);
+
+        $this->assertSame(['pace_ms' => 12_000, 'max_per_minute' => 5], $state->paceConfigFor('gemini-4-hydrogen'));
+        $this->assertSame(['pace_ms' => 2_000, 'max_per_minute' => 30], $state->paceConfigFor('gemma-4-31b-it'));
     }
 
     public function test_new_tool_sessions_cycle_keys_round_robin_while_pinned_turns_stay_on_assigned_slot(): void

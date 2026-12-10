@@ -31,7 +31,7 @@ function validSchema(schema, depth = 0) {
 }
 
 function validTools(tools) {
-  if (!Array.isArray(tools) || tools.length < 1 || tools.length > 32 || JSON.stringify(tools).length > 65_536) return false;
+  if (!Array.isArray(tools) || tools.length < 1 || tools.length > 32 || JSON.stringify(tools).length > 131_072) return false;
   const names = new Set();
   for (const tool of tools) {
     if (!object(tool) || typeof tool.name !== 'string' || !functionName.test(tool.name)
@@ -346,13 +346,31 @@ function safeToolTarget(call) {
   return null;
 }
 
+function defaultMaxOutputTokens(model) {
+  if (/^gemini-(?:4-|3[.-]|2\.5-)/.test(model)) return 65_536;
+  if (/^gemma-4-/.test(model)) return 32_768;
+  return 16_384;
+}
+
 export async function geminiTurn(input, createClient = (options) => new GoogleGenAI(options), options = {}) {
-  const { api_key: apiKey, model, system, initial, history, tools, timeout, idle_timeout: rawIdleTimeout } = input;
+  const {
+    api_key: apiKey,
+    model,
+    system,
+    initial,
+    history,
+    tools,
+    timeout,
+    idle_timeout: rawIdleTimeout,
+    max_output_tokens: rawMaxOutputTokens,
+  } = input;
   const idleTimeout = rawIdleTimeout === undefined ? Math.min(timeout, 1200) : rawIdleTimeout;
+  const maxOutputTokens = rawMaxOutputTokens === undefined ? defaultMaxOutputTokens(model) : rawMaxOutputTokens;
   if (typeof apiKey !== 'string' || !/^[^\s\x00-\x1f]{8,512}$/.test(apiKey)
     || typeof model !== 'string' || !/^(?:gemini|gemma)-[a-z0-9][a-z0-9.-]{0,100}$/.test(model)
     || typeof system !== 'string' || typeof initial !== 'string' || !Array.isArray(history)
-    || !validTools(tools) || history.length > 180
+    || !validTools(tools) || history.length > 360
+    || !Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 131_072
     || !Number.isInteger(timeout) || timeout < 1 || timeout > 1800
     || !Number.isInteger(idleTimeout) || idleTimeout < 1 || idleTimeout > 1200) {
     return { error: { status: 400, issue: 'invalid_gateway_request' } };
@@ -441,10 +459,11 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
         return response;
       },
     } });
-    const runStream = async (thinkingConfig) => ai.models.generateContentStream({
+    const runStream = async (thinkingConfig, outputTokens) => ai.models.generateContentStream({
       model, contents,
       config: {
         systemInstruction: system,
+        maxOutputTokens: outputTokens,
         tools: [{ functionDeclarations: tools.map(({ name, description, parameters }) => ({
           name, description, parametersJsonSchema: parameters,
         })) }],
@@ -452,14 +471,43 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
         ...(thinkingConfig ? { thinkingConfig } : {}),
       },
     });
-    const baseThinking = object(input.thinking) ? input.thinking : null;
+    const baseThinking = object(input.thinking) ? { ...input.thinking } : null;
+    let activeThinking = baseThinking ? { includeThoughts: true, ...baseThinking } : { includeThoughts: true };
+    let activeMaxOutputTokens = maxOutputTokens;
     let stream;
-    try {
-      stream = await runStream(baseThinking ? { includeThoughts: true, ...baseThinking } : { includeThoughts: true });
-    } catch (error) {
-      if (Number(error?.status) === 400 && /include_?thoughts|thinking_?config/i.test(error?.message ?? '')) {
-        stream = await runStream(baseThinking ?? undefined);
-      } else {
+    for (let configAttempt = 0; configAttempt < 4; configAttempt++) {
+      try {
+        stream = await runStream(activeThinking, activeMaxOutputTokens);
+        break;
+      } catch (error) {
+        const message = String(error?.message ?? '');
+        if (Number(error?.status) !== 400 || configAttempt === 3) {
+          throw error;
+        }
+        if (activeThinking && typeof activeThinking.thinkingLevel === 'string'
+          && activeThinking.thinkingLevel.toUpperCase() === 'XHIGH'
+          && /thinking[_\s.-]*level|THINKING_LEVEL_XHIGH/i.test(message)) {
+          activeThinking = { ...activeThinking, thinkingLevel: 'HIGH' };
+          continue;
+        }
+        if (/max[_\s.-]*output[_\s.-]*tokens|output token limit/i.test(message) && activeMaxOutputTokens > 8_192) {
+          activeMaxOutputTokens = activeMaxOutputTokens > 32_768 ? 32_768 : (activeMaxOutputTokens > 16_384 ? 16_384 : 8_192);
+          continue;
+        }
+        if (/include_?thoughts/i.test(message) && activeThinking?.includeThoughts) {
+          const { includeThoughts: _omit, ...rest } = activeThinking;
+          activeThinking = Object.keys(rest).length > 0 ? rest : undefined;
+          continue;
+        }
+        if (/thinking[_\s.-]*(?:config|budget|level)/i.test(message) && activeThinking) {
+          if (activeThinking.includeThoughts) {
+            const { includeThoughts: _omit, ...rest } = activeThinking;
+            activeThinking = Object.keys(rest).length > 0 ? rest : undefined;
+          } else {
+            activeThinking = undefined;
+          }
+          continue;
+        }
         throw error;
       }
     }

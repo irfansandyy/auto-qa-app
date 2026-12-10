@@ -81,7 +81,7 @@ class NativeRepairWorkflowTest extends TestCase
                 ->andReturn(['passed' => false, 'regression_passed' => true, 'message' => 'Regression passed with the corrected test.']);
         }
         $github->shouldReceive('repositoryTree')->with($repo, $sha)->andReturn($tree);
-        $github->shouldReceive('readFiles')->once()->with($repo, $sha, [$path])->andReturn([$path => $before]);
+        $github->shouldReceive('readFiles')->andReturn([$path => $before]);
         $github->shouldNotReceive('commitRepair');
         $github->shouldNotReceive('createDraftPullRequest');
         $repositoryReview = $this->mock(RepositoryReview::class);
@@ -213,7 +213,7 @@ class NativeRepairWorkflowTest extends TestCase
         $this->assertSame('no_edit_staged', $result['reason']);
     }
 
-    public function test_native_repair_recovers_from_invalid_arguments_and_reports_repair_budget_at_32_turn_cap(): void
+    public function test_native_repair_recovers_from_invalid_arguments_and_reports_repair_budget_at_80_turn_cap(): void
     {
         $owner = User::factory()->create(['model_provider' => 'openai', 'model_name' => 'gpt-fixture', 'model_api_key' => 'fixture-key']);
         $project = Project::factory()->for($owner)->local()->publishing()->create([
@@ -236,7 +236,7 @@ class NativeRepairWorkflowTest extends TestCase
 
         $turn = 0;
         $model = $this->mock(ModelClient::class);
-        $model->shouldReceive('toolTurn')->times(32)->andReturnUsing(function () use (&$turn): array {
+        $model->shouldReceive('toolTurn')->times(80)->andReturnUsing(function () use (&$turn): array {
             $turn++;
             if ($turn === 1) {
                 return ['assistant' => 'a1', 'calls' => [['id' => 'c1', 'name' => 'read_source', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php', 'start' => 0]]]];
@@ -268,7 +268,8 @@ class NativeRepairWorkflowTest extends TestCase
             'evidence' => ['sector' => 'backend', 'rule' => 'model_observed_defect'],
         ]);
 
-        $this->mock(GitHubAppClient::class);
+        $github = $this->mock(GitHubAppClient::class);
+        $github->shouldReceive('readFiles')->zeroOrMoreTimes()->andReturn([]);
         $tree = [['path' => 'app/Http/Controllers/HomeController.php', 'size' => 32]];
 
         $turn = 0;
@@ -292,15 +293,21 @@ class NativeRepairWorkflowTest extends TestCase
 
     public function test_native_repair_tools_document_limits_and_return_pinpoint_self_correcting_errors(): void
     {
+        config(['autoqa.repair_preload_sources' => false]);
         $tools = collect((new \ReflectionMethod(NativeRepair::class, 'tools'))->invoke(null))->keyBy('name');
-        $this->assertStringContainsString('1..4', $tools['search_source']['parameters']['properties']->paths['description']);
-        $this->assertStringContainsString('1..100', $tools['read_source']['parameters']['properties']->lines['description']);
+        $this->assertStringContainsString('1..16', $tools['search_source']['parameters']['properties']->paths['description']);
+        $this->assertStringContainsString('1..800', $tools['read_source']['parameters']['properties']->lines['description']);
         $this->assertStringContainsString('read_source', $tools['stage_edit']['description']);
-        $this->assertStringContainsString('1..4000', $tools['stage_edit']['parameters']['properties']->before['description']);
-        $this->assertStringContainsString('0..6000', $tools['stage_edit']['parameters']['properties']->after['description']);
+        $this->assertStringContainsString('1..32000', $tools['stage_edit']['parameters']['properties']->before['description']);
+        $this->assertStringContainsString('0..64000', $tools['stage_edit']['parameters']['properties']->after['description']);
         $this->assertStringContainsString('^tests/Feature/[A-Za-z0-9_/]+Test\\.php$', $tools['stage_regression']['parameters']['properties']->path['description']);
-        $this->assertStringContainsString('1..9000', $tools['stage_regression']['parameters']['properties']->source['description']);
-        $this->assertStringContainsString('1..2400', $tools['finish_repair']['parameters']['properties']->diagnosis['description']);
+        $this->assertStringContainsString('1..32000', $tools['stage_regression']['parameters']['properties']->source['description']);
+        $this->assertStringContainsString('1..8000', $tools['finish_repair']['parameters']['properties']->diagnosis['description']);
+        $this->assertArrayHasKey('read_files', $tools->all());
+        $this->assertArrayHasKey('stage_edits', $tools->all());
+        $this->assertArrayHasKey('write_file', $tools->all());
+        $this->assertArrayHasKey('sandbox_exec', $tools->all());
+        $this->assertArrayHasKey('sandbox_http_check', $tools->all());
 
         $owner = User::factory()->create(['model_provider' => 'openai', 'model_name' => 'gpt-fixture', 'model_api_key' => 'fixture-key']);
         $project = Project::factory()->for($owner)->local()->publishing()->create([
@@ -333,13 +340,13 @@ class NativeRepairWorkflowTest extends TestCase
         $model->shouldReceive('toolTurn')->once()->ordered()->andReturn([
             'assistant' => 'a1',
             'calls' => [
-                ['id' => 'c1', 'name' => 'search_source', 'arguments' => ['query' => 'Task', 'paths' => ['a', 'b', 'c', 'd', 'e']]],
-                ['id' => 'c2', 'name' => 'read_source', 'arguments' => ['path' => $path, 'start' => 1, 'lines' => 150]],
+                ['id' => 'c1', 'name' => 'search_source', 'arguments' => ['query' => 'Task', 'paths' => array_map(fn (int $i): string => "f{$i}.php", range(1, 17))]],
+                ['id' => 'c2', 'name' => 'read_source', 'arguments' => ['path' => $path, 'start' => 1, 'lines' => 900]],
                 ['id' => 'c3', 'name' => 'read_source', 'arguments' => ['path' => $path, 'start' => 99, 'lines' => 10]],
                 ['id' => 'c4', 'name' => 'stage_edit', 'arguments' => ['path' => $path, 'before' => 'Error', 'after' => 'Ok', 'finding_ids' => [$finding->id]]],
                 ['id' => 'c5', 'name' => 'stage_edit', 'arguments' => ['path' => $reservedPath, 'before' => 'Error', 'after' => 'Ok', 'finding_ids' => [$finding->id]]],
                 ['id' => 'c6', 'name' => 'read_source', 'arguments' => ['path' => $path, 'start' => 1, 'lines' => 10]],
-                ['id' => 'c7', 'name' => 'stage_edit', 'arguments' => ['path' => $path, 'before' => str_repeat('x', 4005), 'after' => 'Ok', 'finding_ids' => [$finding->id]]],
+                ['id' => 'c7', 'name' => 'stage_edit', 'arguments' => ['path' => $path, 'before' => str_repeat('x', 32005), 'after' => 'Ok', 'finding_ids' => [$finding->id]]],
                 ['id' => 'c8', 'name' => 'stage_edit', 'arguments' => ['path' => $path, 'before' => "return response('Error', 500);", 'after' => "return response('Ok', 200);", 'finding_ids' => [999999]]],
                 ['id' => 'c9', 'name' => 'stage_edit', 'arguments' => ['path' => $path, 'before' => "return response('Error', 500);", 'after' => "return response('Ok', 200);", 'finding_ids' => [$finding->id]]],
                 ['id' => 'c10', 'name' => 'stage_regression', 'arguments' => ['path' => 'tests/Unit/BadTest.php', 'source' => '<?php']],
@@ -350,12 +357,12 @@ class NativeRepairWorkflowTest extends TestCase
 
             $this->assertSame('invalid_arguments', $outputs['c1']['code']);
             $this->assertSame('paths', $outputs['c1']['field']);
-            $this->assertSame('5 paths', $outputs['c1']['actual']);
+            $this->assertSame('17 paths', $outputs['c1']['actual']);
 
             $this->assertSame('invalid_arguments', $outputs['c2']['code']);
             $this->assertSame('lines', $outputs['c2']['field']);
-            $this->assertSame(150, $outputs['c2']['actual']);
-            $this->assertSame('1..100', $outputs['c2']['limit_or_allowed']);
+            $this->assertSame(900, $outputs['c2']['actual']);
+            $this->assertSame('1..800', $outputs['c2']['limit_or_allowed']);
 
             $this->assertSame('invalid_line_range', $outputs['c3']['code']);
             $this->assertSame(3, $outputs['c3']['total_lines']);
@@ -371,7 +378,7 @@ class NativeRepairWorkflowTest extends TestCase
 
             $this->assertSame('invalid_arguments', $outputs['c7']['code']);
             $this->assertSame('before', $outputs['c7']['field']);
-            $this->assertSame('4005 bytes', $outputs['c7']['actual']);
+            $this->assertSame('32005 bytes', $outputs['c7']['actual']);
 
             $this->assertSame('invalid_finding_ids', $outputs['c8']['code']);
             $this->assertSame([$finding->id], $outputs['c8']['available_finding_ids']);
@@ -388,5 +395,106 @@ class NativeRepairWorkflowTest extends TestCase
 
         $this->assertSame('candidate_retained', $result['reason']);
         $this->assertSame("<?php\n// line 2\nreturn response('Ok', 200);", $result['files'][$path]);
+    }
+
+    public function test_native_repair_includes_dependency_findings_preloads_manifests_and_supports_batched_edits_and_new_files(): void
+    {
+        $owner = User::factory()->create(['model_provider' => 'openai', 'model_name' => 'gpt-fixture', 'model_api_key' => 'fixture-key']);
+        $project = Project::factory()->for($owner)->local()->publishing()->create([
+            'repository_url' => 'https://github.com/fixture/full-scope',
+            'deployed_sha' => str_repeat('c', 40),
+        ]);
+        $run = QaRun::factory()->for($project)->create(['base_sha' => str_repeat('c', 40), 'run_mode' => QaRun::CHECK_AND_FIX]);
+        $depFinding = $run->findings()->create([
+            'title' => 'Outdated laravel/framework 11.10.0 has known advisories',
+            'severity' => 'high',
+            'status' => 'observed',
+            'expected' => 'Use patched laravel/framework >=11.44.0',
+            'actual' => 'composer.lock pins laravel/framework 11.10.0',
+            'evidence' => ['sector' => 'security', 'category' => 'dependency', 'package' => 'laravel/framework', 'installed_version' => '11.10.0', 'fixed_version' => '11.44.0'],
+        ]);
+        $headerFinding = $run->findings()->create([
+            'title' => 'Missing X-Content-Type-Options header',
+            'severity' => 'medium',
+            'status' => 'observed',
+            'expected' => 'Send X-Content-Type-Options: nosniff',
+            'actual' => 'Header missing',
+            'evidence' => ['sector' => 'security', 'category' => 'hardening', 'rule' => 'security.headers'],
+        ]);
+
+        $composer = '{"require":{"laravel/framework":"^11.10"}}';
+        $bootstrap = "<?php\nreturn Application::configure()->withMiddleware(function (\$m) {})->create();\n";
+        $github = $this->mock(GitHubAppClient::class);
+        $github->shouldReceive('readFiles')->once()->andReturn([
+            'composer.json' => $composer,
+            'bootstrap/app.php' => $bootstrap,
+        ]);
+        $tree = [
+            ['path' => 'composer.json', 'size' => strlen($composer)],
+            ['path' => 'bootstrap/app.php', 'size' => strlen($bootstrap)],
+        ];
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturnUsing(function (string $system, string $initial) use ($depFinding, $headerFinding): array {
+            $payload = json_decode($initial, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertArrayHasKey('composer.json', $payload['preloaded_files']);
+            $this->assertSame('laravel/framework', $payload['dependency_upgrade_groups'][0]['package']);
+            $this->assertContains($depFinding->id, array_column($payload['findings'], 'id'));
+            $this->assertContains($headerFinding->id, array_column($payload['findings'], 'id'));
+
+            return [
+                'assistant' => 'a1',
+                'calls' => [
+                    [
+                        'id' => 'b1',
+                        'name' => 'stage_edits',
+                        'arguments' => [
+                            'edits' => [
+                                [
+                                    'path' => 'composer.json',
+                                    'before' => '"laravel/framework":"^11.10"',
+                                    'after' => '"laravel/framework":"^11.44"',
+                                    'finding_ids' => [$depFinding->id],
+                                ],
+                                [
+                                    'path' => 'bootstrap/app.php',
+                                    'before' => 'function ($m) {}',
+                                    'after' => 'function ($m) { $m->append(\\App\\Http\\Middleware\\SecurityHeaders::class); }',
+                                    'finding_ids' => [$headerFinding->id],
+                                ],
+                            ],
+                        ],
+                    ],
+                    [
+                        'id' => 'w1',
+                        'name' => 'write_file',
+                        'arguments' => [
+                            'path' => 'app/Http/Middleware/SecurityHeaders.php',
+                            'content' => "<?php\nnamespace App\\Http\\Middleware;\nclass SecurityHeaders {}\n",
+                            'finding_ids' => [$headerFinding->id],
+                        ],
+                    ],
+                ],
+            ];
+        });
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturn([
+            'assistant' => 'a2',
+            'calls' => [[
+                'id' => 'f1',
+                'name' => 'finish_repair',
+                'arguments' => [
+                    'diagnosis' => 'Upgraded laravel/framework constraint and added SecurityHeaders middleware.',
+                    'finding_ids' => [$depFinding->id, $headerFinding->id],
+                ],
+            ]],
+        ]);
+
+        $result = app(NativeRepair::class)->propose($run, $model, $tree, [], fn () => null, fn () => ['status' => 'pending']);
+
+        $this->assertSame('candidate_retained', $result['reason']);
+        $this->assertArrayHasKey('composer.json', $result['files']);
+        $this->assertArrayHasKey('bootstrap/app.php', $result['files']);
+        $this->assertArrayHasKey('app/Http/Middleware/SecurityHeaders.php', $result['files']);
+        $this->assertSame([$depFinding->id, $headerFinding->id], $result['addressed']);
     }
 }

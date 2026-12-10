@@ -5,6 +5,14 @@
     $activeFile = collect($repositoryChanges)->firstWhere('path', $repositoryChangePath) ?? $repositoryChanges[0] ?? null;
     $verification = $repositorySelectedRepair?->verification ?? [];
     $verificationState = $verification['status'] ?? (($verification['passed'] ?? false) ? 'passed' : 'pending');
+    $sandboxChecks = is_array($verification['sandbox_checks'] ?? null) ? $verification['sandbox_checks'] : [];
+    $publicationState = $repositorySelectedRepair?->report['publication_state'] ?? null;
+    $publicationNotice = $repositorySelectedRepair?->report['publication_notice'] ?? null;
+    $addressedIds = is_array($repositorySelectedRepair?->report['proposal_targets'] ?? null) ? $repositorySelectedRepair->report['proposal_targets'] : [];
+    $availability = is_array($publishAvailability ?? null) ? $publishAvailability : null;
+    $allFileCount = count($repositoryChanges);
+    $selectedCount = count($selectedChangeFiles);
+    $showSelection = $canPublishChangeRun && $allFileCount > 0 && ! $repositoryChangePullNumber;
 @endphp
 
 <section class="changes-view" aria-label="{{ __('repository-workspace.changes') }}">
@@ -46,6 +54,9 @@
                     @if ($repositorySelectedRepair->base_sha)
                         <code>{{ str($repositorySelectedRepair->base_sha)->substr(0, 12) }}</code>
                     @endif
+                    @if ($addressedIds !== [])
+                        <span class="field-hint">{{ trans_choice('repository-workspace.findings_addressed_count', count($addressedIds), ['count' => count($addressedIds)]) }}</span>
+                    @endif
                 </p>
             </div>
             <a class="text-link" href="{{ $runUrl }}">{{ __('run-results.view_run') }}</a>
@@ -53,15 +64,123 @@
     @endif
 
     @if ($activeFile)
+        @if ($repositoryChangePullNumber && ! $repositorySelectedCandidate)
+            <section class="changes-accept-bar" aria-labelledby="changes-publication-top-heading">
+                <div class="changes-accept-meta">
+                    <h3 id="changes-publication-top-heading">{{ __('qa-workflow.publication') }}</h3>
+                    <p class="field-hint">
+                        @if ($publicationState === 'merged')
+                            {{ __('qa-workflow.pr_merged') }}
+                        @elseif ($publicationState === 'auto_merge_enabled')
+                            {{ __('qa-workflow.auto_merge_enabled') }}
+                        @else
+                            {{ __('qa-workflow.pr_opened') }}
+                        @endif
+                    </p>
+                </div>
+                <div class="action-row">
+                    <a class="button button-primary" href="{{ route('projects.workspace', [$project, 'pull-requests', 'pull' => $repositoryChangePullNumber]) }}">
+                        <x-icon name="github" />
+                        {{ __('repository-workspace.pr_count', ['number' => $repositoryChangePullNumber]) }}
+                    </a>
+                </div>
+            </section>
+        @elseif ($canPublishChangeRun)
+            <section class="changes-accept-bar" aria-labelledby="changes-accept-heading">
+                <div class="changes-accept-meta">
+                    <div class="changes-accept-title-row">
+                        <h3 id="changes-accept-heading">{{ __('repository-workspace.review_and_accept') }}</h3>
+                        <span class="badge {{ ($availability['verified'] ?? false) ? 'badge-success' : 'badge-neutral' }}">
+                            {{ ($availability['verified'] ?? false) ? __('repository-workspace.ready_to_pull') : __('repository-workspace.confirm_before_pull') }}
+                        </span>
+                    </div>
+                    <p class="field-hint">
+                        {{ __('repository-workspace.selected_files_count', ['selected' => $selectedCount, 'total' => $allFileCount]) }}
+                        @if ($availability['needs_confirmation'] ?? false)
+                            · {{ __('repository-workspace.review_diff_before_confirm') }}
+                        @endif
+                    </p>
+                    @error('publication') <p class="notice notice-error" role="alert">{{ $message }}</p> @enderror
+                    @if (is_string($publicationNotice) && $publicationNotice !== '')
+                        <p class="notice notice-warning" role="status">{{ $publicationNotice }}</p>
+                    @endif
+                </div>
+                <div class="action-row repair-publish-actions">
+                    <button type="button" class="button button-primary"
+                        wire:click="publishReviewedRepair(false, false)"
+                        wire:confirm="{{ __('run-results.confirm_pr') }}"
+                        wire:loading.attr="disabled"
+                        wire:target="publishReviewedRepair"
+                        @disabled($selectedCount === 0)>
+                        <x-icon name="github" />
+                        {{ __('run-results.accept_create_pr') }}
+                    </button>
+                    <button type="button" class="button button-secondary"
+                        wire:click="publishReviewedRepair(true, false)"
+                        wire:confirm="{{ __('run-results.confirm_auto_merge') }}"
+                        wire:loading.attr="disabled"
+                        wire:target="publishReviewedRepair"
+                        @disabled($selectedCount === 0)>
+                        {{ __('run-results.accept_pull_to_repo') }}
+                    </button>
+                    <button type="button" class="button button-quiet"
+                        wire:click="publishReviewedRepair(false, true)"
+                        wire:confirm="{{ __('run-results.confirm_draft') }}"
+                        wire:loading.attr="disabled"
+                        wire:target="publishReviewedRepair"
+                        @disabled($selectedCount === 0)>
+                        {{ __('run-results.create_draft') }}
+                    </button>
+                </div>
+            </section>
+        @elseif ($availability && ! ($availability['has_pr'] ?? false) && ! $repositorySelectedCandidate && is_string($availability['reason'] ?? null) && $availability['reason'] !== 'no_patch')
+            <section class="changes-accept-bar changes-accept-blocked" aria-labelledby="changes-publication-blocked-heading">
+                <div class="changes-accept-meta">
+                    <h3 id="changes-publication-blocked-heading">{{ __('repository-workspace.review_and_accept') }}</h3>
+                    <p class="field-hint">
+                        @if ($availability['needs_write_access'] ?? false)
+                            {{ __('repository-workspace.publish_needs_write_access') }}
+                        @elseif ($availability['has_active_run'] ?? false)
+                            {{ __('repository-workspace.publish_wait_active_run') }}
+                        @elseif (($availability['reason'] ?? null) === 'commit_mismatch')
+                            {{ __('repository-workspace.publish_commit_mismatch') }}
+                        @else
+                            {{ __('qa-workflow.review_publish_unavailable') }}
+                        @endif
+                    </p>
+                </div>
+                @if ($availability['needs_write_access'] ?? false)
+                    <a class="button button-secondary" href="{{ route('dashboard', ['panel' => 'settings']) }}#github-connection">
+                        {{ __('dashboard-panels.github.account_settings') }}
+                    </a>
+                @endif
+            </section>
+        @endif
+
         <div class="changes-review">
             <nav class="changes-file-list" aria-label="{{ __('repository-workspace.files') }}">
-                <p class="repo-change-count">{{ trans_choice('repository-workspace.files_changed', count($repositoryChanges)) }}</p>
+                <div class="changes-file-list-header">
+                    <p class="repo-change-count">{{ trans_choice('repository-workspace.files_changed', $allFileCount) }}</p>
+                    @if ($showSelection)
+                        <button type="button" class="text-link changes-select-toggle" wire:click="toggleSelectAllChangeFiles">
+                            {{ $selectedCount === $allFileCount ? __('repository-workspace.deselect_all') : __('repository-workspace.select_all') }}
+                        </button>
+                    @endif
+                </div>
                 @foreach ($repositoryChanges as $changedFile)
-                    <a class="changes-file" href="{{ route('projects.workspace', [$project, 'changes', $runPath, 'candidate' => $repositoryCandidateId, 'file' => $changedFile['path']]) }}"
-                        @if ($activeFile['path'] === $changedFile['path']) aria-current="page" @endif>
-                        <x-icon name="description" />
-                        <span>{!! str_replace('/', '/<wbr>', e($changedFile['path'])) !!}</span>
-                    </a>
+                    <div class="changes-file-row">
+                        @if ($showSelection)
+                            <label class="changes-file-check" title="{{ __('repository-workspace.include_in_pr') }}">
+                                <input type="checkbox" wire:model.live="selectedChangeFiles" value="{{ $changedFile['path'] }}">
+                                <span class="sr-only">{{ $changedFile['path'] }}</span>
+                            </label>
+                        @endif
+                        <a class="changes-file" href="{{ route('projects.workspace', [$project, 'changes', $runPath, 'candidate' => $repositoryCandidateId, 'file' => $changedFile['path']]) }}"
+                            @if ($activeFile['path'] === $changedFile['path']) aria-current="page" @endif>
+                            <x-icon name="description" />
+                            <span>{!! str_replace('/', '/<wbr>', e($changedFile['path'])) !!}</span>
+                        </a>
+                    </div>
                 @endforeach
             </nav>
             <div class="changes-diff">
@@ -81,6 +200,9 @@
                             <li>
                                 <a class="inline-link" href="{{ $runUrl }}#finding-{{ $finding->id }}">{{ $finding->title }}</a>
                                 <span class="badge {{ in_array($finding->severity, ['critical', 'high'], true) ? 'badge-warning' : 'badge-neutral' }}">{{ __('ui.severity.'.$finding->severity) }}</span>
+                                @if (in_array($finding->id, $addressedIds, true))
+                                    <span class="badge badge-success">{{ __('repository-workspace.addressed') }}</span>
+                                @endif
                             </li>
                         @endforeach
                     </ul>
@@ -97,11 +219,24 @@
             <section class="changes-evidence-section" aria-labelledby="changes-verification-heading">
                 <h3 id="changes-verification-heading">{{ __('ui.verification_results') }}</h3>
                 <p class="changes-state-line">
-                    <span class="badge {{ $verificationState === 'passed' ? 'badge-success' : ($verificationState === 'failed' ? 'badge-warning' : 'badge-neutral') }}">{{ __('qa-workflow.verification_state.'.$verificationState) }}</span>
+                    <span class="badge {{ in_array($verificationState, ['passed', 'sandbox_passed'], true) ? 'badge-success' : ($verificationState === 'failed' ? 'badge-warning' : 'badge-neutral') }}">{{ __('qa-workflow.verification_state.'.$verificationState) }}</span>
                     @if (is_string($verification['message'] ?? null))
                         <span>{{ $verification['message'] }}</span>
                     @endif
                 </p>
+                @if ($sandboxChecks !== [])
+                    <ul class="changes-sandbox-checks">
+                        @foreach ($sandboxChecks as $check)
+                            <li>
+                                <span class="badge {{ ($check['ok'] ?? false) ? 'badge-success' : 'badge-warning' }}">{{ ($check['ok'] ?? false) ? __('qa-workflow.rule_status.passed') : __('qa-workflow.rule_status.failed') }}</span>
+                                <code>{{ $check['command'] ?? 'sandbox' }}</code>
+                                @if (is_string($check['summary'] ?? null) && $check['summary'] !== '')
+                                    <span class="field-hint">{{ $check['summary'] }}</span>
+                                @endif
+                            </li>
+                        @endforeach
+                    </ul>
+                @endif
                 @if (array_intersect(array_keys($verification), array_keys(__('run-results.gates'))) !== [])
                     <dl class="changes-gate-list">
                         @foreach (__('run-results.gates') as $gate => $label)
@@ -115,26 +250,6 @@
                     </dl>
                 @endif
             </section>
-
-            @if ($repositoryChangePullNumber && ! $repositorySelectedCandidate)
-                <section class="changes-evidence-section" aria-labelledby="changes-publication-heading">
-                    <h3 id="changes-publication-heading">{{ __('qa-workflow.publication') }}</h3>
-                    <p><a class="text-link" href="{{ route('projects.workspace', [$project, 'pull-requests', 'pull' => $repositoryChangePullNumber]) }}">{{ __('repository-workspace.pr_count', ['number' => $repositoryChangePullNumber]) }}</a></p>
-                </section>
-            @elseif ($canPublishChangeRun)
-                <section class="changes-evidence-section" aria-labelledby="changes-publication-heading">
-                    <h3 id="changes-publication-heading">{{ __('qa-workflow.publication') }}</h3>
-                    @error('publication') <p class="notice notice-error" role="alert">{{ $message }}</p> @enderror
-                    <div class="action-row repair-publish-actions">
-                        <button type="button" class="button button-primary" wire:click="publishReviewedRepair(false)" wire:confirm="{{ __('run-results.confirm_draft') }}" wire:loading.attr="disabled" wire:target="publishReviewedRepair">
-                            {{ __('run-results.create_draft') }}
-                        </button>
-                        <button type="button" class="button button-secondary" wire:click="publishReviewedRepair(true)" wire:confirm="{{ __('run-results.confirm_auto_merge') }}" wire:loading.attr="disabled" wire:target="publishReviewedRepair">
-                            {{ __('run-results.create_auto_merge') }}
-                        </button>
-                    </div>
-                </section>
-            @endif
         </div>
     @elseif (! $repositoryError)
         <div class="changes-empty-state">

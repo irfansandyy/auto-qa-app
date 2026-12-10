@@ -39,8 +39,11 @@ class WebsiteReview
     /** @return array{frontend: array, hardening: array, performance: array, findings: list<array>} */
     public function summarize(array $observation, string $mode, ?string $screenshot, array $sectors = QaSectors::ALL): array
     {
+        $enricher = app(FindingEvidenceEnricher::class);
+        $pageUrl = is_string($observation['snapshot']['url'] ?? null) ? $observation['snapshot']['url'] : null;
         $viewports = $observation['frontend']['viewports'] ?? null;
         $signals = $observation['hardening'] ?? null;
+        $observedHeaders = is_array($observation['hardening_headers'] ?? null) ? $observation['hardening_headers'] : null;
         $frontend = ['status' => match (true) {
             array_intersect($sectors, ['ui', 'ux']) === [] => 'disabled',
             is_array($viewports) => 'reviewed',
@@ -65,11 +68,21 @@ class WebsiteReview
                 }
                 $viewport = $item['viewport'] ?? null;
                 [$title, $expected, $remediation] = self::FRONTEND_CHECKS[$code];
+                $evidence = [
+                    'category' => 'frontend',
+                    'sector' => $sector,
+                    'code' => $code,
+                    'count' => $item['count'],
+                    'remediation' => $remediation,
+                    ...($pageUrl !== null ? ['url' => $pageUrl] : []),
+                    ...(in_array($viewport, ['desktop', 'mobile'], true) ? ['viewport' => $viewport] : []),
+                    ...(is_array($item['samples'] ?? null) && $item['samples'] !== [] ? ['dom_samples' => array_slice($item['samples'], 0, 5)] : []),
+                    ...($screenshot !== null ? ['artifact' => $screenshot] : []),
+                ];
+                $evidence['references'] = $enricher->referencesFor($evidence);
                 $findings[] = ['title' => $title, 'severity' => 'medium', 'status' => 'observed', 'expected' => $expected,
                     'actual' => $code === 'horizontal_overflow' ? $item['count'].' px of horizontal overflow.' : $item['count'].' matching observation(s).',
-                    'evidence' => ['category' => 'frontend', 'sector' => $sector, 'code' => $code, 'count' => $item['count'], 'remediation' => $remediation,
-                        ...(in_array($viewport, ['desktop', 'mobile'], true) ? ['viewport' => $viewport] : []),
-                        ...($screenshot !== null && $viewport !== 'desktop' ? ['artifact' => $screenshot] : [])],
+                    'evidence' => $evidence,
                 ];
             }
         }
@@ -80,9 +93,33 @@ class WebsiteReview
                     || ($code === 'hsts' && ($signals['https'] ?? null) !== true)) {
                     continue;
                 }
+                $headerKey = match ($code) {
+                    'hsts' => 'strict-transport-security',
+                    'nosniff' => 'x-content-type-options',
+                    'csp' => 'content-security-policy',
+                    'frame_restriction' => 'x-frame-options',
+                    default => null,
+                };
+                $observedHeaderProof = [];
+                if ($observedHeaders !== null && $headerKey !== null) {
+                    $observedHeaderProof[$headerKey] = $observedHeaders[$headerKey] ?? 'missing';
+                    if ($code === 'frame_restriction') {
+                        $observedHeaderProof['content-security-policy'] = $observedHeaders['content-security-policy'] ?? 'missing';
+                    }
+                }
+                $evidence = [
+                    'category' => 'hardening',
+                    'sector' => 'security',
+                    'code' => $code,
+                    'remediation' => $remediation,
+                    ...($pageUrl !== null ? ['url' => $pageUrl] : []),
+                    ...($observedHeaderProof !== [] ? ['observed_headers' => $observedHeaderProof] : []),
+                    ...($screenshot !== null ? ['artifact' => $screenshot] : []),
+                ];
+                $evidence['references'] = $enricher->referencesFor($evidence);
                 $findings[] = ['title' => $title, 'severity' => $code === 'https' ? 'medium' : 'low', 'status' => 'recommendation', 'expected' => $expected,
                     'actual' => 'The starting document response did not show this setting.',
-                    'evidence' => ['category' => 'hardening', 'sector' => 'security', 'code' => $code, 'remediation' => $remediation],
+                    'evidence' => $evidence,
                 ];
             }
         }
@@ -98,10 +135,21 @@ class WebsiteReview
                 $metrics[$code] = $value;
                 if ($value > $budget) {
                     $unit = str_ends_with($code, '_ms') ? ' ms' : (str_ends_with($code, '_bytes') ? ' bytes' : '');
+                    $evidence = [
+                        'category' => 'performance',
+                        'sector' => 'performance',
+                        'code' => $code,
+                        'remediation' => $remediation,
+                        'measured_value' => $value.$unit,
+                        'budget_value' => $budget.$unit,
+                        ...($pageUrl !== null ? ['url' => $pageUrl] : []),
+                        ...($screenshot !== null ? ['artifact' => $screenshot] : []),
+                    ];
+                    $evidence['references'] = $enricher->referencesFor($evidence);
                     $findings[] = ['title' => $title, 'severity' => 'medium', 'status' => 'recommendation',
                         'expected' => 'This diagnostic uses a sample budget of '.$budget.$unit.'.',
                         'actual' => 'The browser measured '.$value.$unit.' during this page load.',
-                        'evidence' => ['category' => 'performance', 'sector' => 'performance', 'code' => $code, 'remediation' => $remediation]];
+                        'evidence' => $evidence];
                 }
             }
             $performance = ['status' => $metrics === [] ? 'unavailable' : (count($metrics) < count(self::PERFORMANCE_BUDGETS) ? 'partial' : 'reviewed'), 'metrics' => $metrics];

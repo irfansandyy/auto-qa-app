@@ -29,11 +29,11 @@ class GeminiThinkingTest extends TestCase
     #[TestWith(['gemini-3.6-flash', ['thinkingLevel' => 'high'], 65_536])]
     #[TestWith(['gemini-3.5-flash-lite', ['thinkingLevel' => 'high'], 65_536])]
     #[TestWith(['gemini-3.1-flash-lite', ['thinkingLevel' => 'high'], 65_536])]
-    #[TestWith(['gemini-2.5-flash-lite', ['thinkingBudget' => 24_576], 32_768])]
-    #[TestWith(['gemini-2.5-pro', ['thinkingBudget' => 32_768], 40_960])]
+    #[TestWith(['gemini-2.5-flash-lite', ['thinkingBudget' => 24_576], 65_536])]
+    #[TestWith(['gemini-2.5-pro', ['thinkingBudget' => 32_768], 65_536])]
     #[TestWith(['gemma-4-31b-it', ['thinkingLevel' => 'high'], 32_768])]
     #[TestWith(['gemma-4-26b-a4b-it', ['thinkingLevel' => 'high'], 32_768])]
-    #[TestWith(['gemini-unlisted-model', null, 6_144])]
+    #[TestWith(['gemini-unlisted-model', null, 16_384])]
     public function test_managed_models_request_their_supported_thinking_setting(string $model, ?array $thinking, int $outputTokens): void
     {
         $url = self::GOOGLE_MODELS.$model.':generateContent';
@@ -103,8 +103,9 @@ class GeminiThinkingTest extends TestCase
             && $request['generationConfig']['thinkingConfig'] === ['thinkingLevel' => 'xhigh']);
     }
 
-    #[TestWith(['gemini-4-hydrogen', ['thinkingLevel' => 'MEDIUM']])]
-    #[TestWith(['gemini-3.8-flash', ['thinkingLevel' => 'MEDIUM']])]
+    #[TestWith(['gemini-4-hydrogen', ['thinkingLevel' => 'XHIGH']])]
+    #[TestWith(['gemini-4-neon', ['thinkingLevel' => 'XHIGH']])]
+    #[TestWith(['gemini-3.8-flash', ['thinkingLevel' => 'HIGH']])]
     #[TestWith(['gemini-3.6-flash', ['thinkingLevel' => 'HIGH']])]
     #[TestWith(['gemini-3.5-flash-lite', ['thinkingLevel' => 'HIGH']])]
     #[TestWith(['gemini-3.1-flash-lite', ['thinkingLevel' => 'HIGH']])]
@@ -113,6 +114,27 @@ class GeminiThinkingTest extends TestCase
     public function test_tool_thinking_supports_every_managed_google_model(string $model, array $expected): void
     {
         $this->assertSame($expected, app(GeminiModelPool::class)->toolThinking($model));
+    }
+
+    public function test_output_token_limit_error_steps_down_without_stripping_thinking_config(): void
+    {
+        $url = self::GOOGLE_MODELS.'gemini-4-hydrogen:generateContent';
+        Http::preventStrayRequests();
+        Http::fake([$url => Http::sequence()
+            ->push(['error' => ['status' => 'INVALID_ARGUMENT', 'message' => 'maxOutputTokens exceeds output token limit']], 400)
+            ->push(self::RESPONSE)]);
+
+        $decision = $this->managedClient('gemini-4-hydrogen')->decide('Check the page.', []);
+
+        $this->assertSame(['tool' => 'finish'], $decision);
+        $attempts = Http::recorded()->map(fn (array $pair): array => [
+            $pair[0]['generationConfig']['maxOutputTokens'],
+            $pair[0]['generationConfig']['thinkingConfig'] ?? null,
+        ])->all();
+        $this->assertSame([
+            [65_536, ['thinkingLevel' => 'xhigh']],
+            [32_768, ['thinkingLevel' => 'xhigh']],
+        ], $attempts);
     }
 
     private function managedClient(string $model): ModelClient

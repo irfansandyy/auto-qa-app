@@ -34,7 +34,10 @@
                 x-data="traceElapsedTimer(@js($progress['started_at_iso']))"
                 aria-label="{{ __('ui.run_progress.elapsed') }}"
                 x-text="formatted">00:00</span>
-            <span class="field-hint">{{ __('ui.run_progress.estimates.'.$progress['estimate_key']) }}</span>
+            <span class="field-hint"
+                x-text="progress.estimate?.label || @js($progress['estimate']['label'])"
+                :title="progress.estimate?.basis || @js($progress['estimate']['basis'])"
+                title="{{ $progress['estimate']['basis'] }}">{{ $progress['estimate']['label'] }}</span>
         </div>
     </div>
 

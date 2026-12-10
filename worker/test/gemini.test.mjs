@@ -419,6 +419,31 @@ test('geminiTurn enables includeThoughts by default and falls back cleanly on HT
 
   assert.equal(resultWithObjectBase.calls[0].name, 'inspect_page');
   assert.deepEqual(objectConfigs, [{ includeThoughts: true, thinkingLevel: 'HIGH' }, { thinkingLevel: 'HIGH' }]);
+
+  const xhighConfigs = [];
+  const resultWithXhigh = await geminiTurn({ ...input, thinking: { thinkingLevel: 'XHIGH' }, max_output_tokens: 65536 }, () => ({
+    models: {
+      generateContentStream: async ({ config }) => {
+        xhighConfigs.push({ thinkingConfig: config.thinkingConfig, maxOutputTokens: config.maxOutputTokens });
+        if (xhighConfigs.length === 1) {
+          throw Object.assign(new Error('Thinking level is unsupported: THINKING_LEVEL_XHIGH'), { status: 400 });
+        }
+        if (xhighConfigs.length === 2) {
+          throw Object.assign(new Error('maxOutputTokens exceeds output token limit'), { status: 400 });
+        }
+        return (async function* () {
+          yield { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'inspect_page', args: {} } }] }, finishReason: 'STOP' }] };
+        })();
+      },
+    },
+  }));
+
+  assert.equal(resultWithXhigh.calls[0].name, 'inspect_page');
+  assert.deepEqual(xhighConfigs, [
+    { thinkingConfig: { includeThoughts: true, thinkingLevel: 'XHIGH' }, maxOutputTokens: 65536 },
+    { thinkingConfig: { includeThoughts: true, thinkingLevel: 'HIGH' }, maxOutputTokens: 65536 },
+    { thinkingConfig: { includeThoughts: true, thinkingLevel: 'HIGH' }, maxOutputTokens: 32768 },
+  ]);
 });
 
 test('geminiTurn streams full thoughts and assistant_text beyond 5000 chars and flushes partials on error', async () => {

@@ -238,3 +238,123 @@ test('guided observe includes redacted name attribute on form controls and prese
     await manager.shutdown();
   }
 });
+
+test('guided screenshots remain enabled on pages with password fields while masking password inputs', async () => {
+  const { manager, page } = browserFixture();
+  const maskedSelectors = [];
+  page.waitForLoadState = async () => {};
+  page.locator = (selector) => ({
+    selector,
+    async count() { return selector === 'input[type="password"]' ? 1 : 0; },
+    async ariaSnapshot() { return ''; },
+  });
+  page.getByText = (text) => ({ text });
+  page.screenshot = async (options) => {
+    for (const loc of options.mask ?? []) {
+      if (loc?.selector) maskedSelectors.push(loc.selector);
+    }
+    return Buffer.from('fake-png');
+  };
+  try {
+    const started = await manager.start({ url: 'http://localhost:8080/login', mode: 'local', profile: 'guided' });
+    const session = manager.session(started.session_id);
+    assert.equal(await manager.mayCapture(session), true);
+    const filename = await manager.preview(session);
+    assert.match(filename, /^browser-[a-z0-9-]+-preview-\d+\.png$/);
+    assert.ok(maskedSelectors.includes('input[type="password"]'));
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test('browser supports multiple concurrent isolated sessions without closing the shared browser early', async () => {
+  let launches = 0;
+  let browserCloses = 0;
+  let contextSeq = 0;
+
+  function makePage() {
+    return {
+      currentUrl: 'about:blank',
+      url() { return this.currentUrl; },
+      on() {},
+      mainFrame() { return this; },
+      async goto(url) { this.currentUrl = url; },
+      async evaluate(callback, { epoch }) {
+        return { url: this.currentUrl, title: 'App', text: 'Body', elements: [{ id: `e${epoch}-1`, tag: 'button', role: 'button', label: 'Go', text: 'Go', type: '' }] };
+      },
+      locator() {
+        return {
+          async count() { return 0; },
+          async ariaSnapshot() { return ''; },
+        };
+      },
+      async waitForLoadState() {},
+      async screenshot() { return Buffer.from('fake-png'); },
+    };
+  }
+
+  const chromium = {
+    executablePath: () => process.execPath,
+    async launch() {
+      launches += 1;
+      return {
+        async newContext() {
+          const cid = ++contextSeq;
+          const page = makePage();
+          return {
+            cid,
+            closed: false,
+            setDefaultTimeout() {},
+            setDefaultNavigationTimeout() {},
+            async newPage() { return page; },
+            async route() {},
+            async routeWebSocket() {},
+            on() {},
+            tracing: { async start() {}, async stop() {} },
+            async close() { this.closed = true; },
+          };
+        },
+        async close() { browserCloses += 1; },
+      };
+    },
+  };
+
+  const manager = new BrowserManager({
+    chromium,
+    policy: createTargetPolicy({ localTargets: parseLocalTargets('http://localhost:8080') }),
+    evidenceDir: join(tmpdir(), 'autoqa-browser-concurrency-evidence'),
+    maxSessions: 2,
+  });
+
+  try {
+    const healthBefore = await manager.health();
+    assert.equal(healthBefore.max_sessions, 2);
+
+    const [s1, s2] = await Promise.all([
+      manager.start({ url: 'http://localhost:8080/user-a', mode: 'local', profile: 'guided' }),
+      manager.start({ url: 'http://localhost:8080/user-b', mode: 'local', profile: 'guided' }),
+    ]);
+
+    assert.equal(launches, 1);
+    assert.notEqual(s1.session_id, s2.session_id);
+    assert.notEqual(manager.session(s1.session_id).context.cid, manager.session(s2.session_id).context.cid);
+
+    // 3rd concurrent session must be cleanly rejected with 409.
+    await assert.rejects(
+      manager.start({ url: 'http://localhost:8080/user-c', mode: 'local', profile: 'guided' }),
+      /up to 2 concurrent sessions/,
+    );
+
+    // Closing user 1's guided session MUST NOT close the shared Chromium browser while user 2 is active.
+    await manager.close(s1.session_id);
+    assert.equal(browserCloses, 0);
+    assert.equal(manager.sessions.size, 1);
+
+    // Closing the final active guided session closes the shared browser cleanly.
+    await manager.close(s2.session_id);
+    assert.equal(browserCloses, 1);
+    assert.equal(manager.sessions.size, 0);
+  } finally {
+    await manager.shutdown();
+  }
+});

@@ -297,7 +297,8 @@ class TraceWorkflowImprovementsTest extends TestCase
             $this->assertSame('Progress bar discrepancy', $titles[0]);
             $this->assertSame('Horizontal overflow on mobile', $titles[1]);
             $this->assertSame('Hard-coded debug true', $titles[2]);
-            $this->assertNotContains('Advisory 1', $titles);
+            $this->assertContains('Advisory 1', $titles);
+            $this->assertGreaterThan(2, array_search('Advisory 1', $titles, true));
             $this->assertSame('Progress counter uses stale computed array.', $decoded['findings'][0]['evidence']['root_cause_analysis']);
             $this->assertSame('Recalculate completedCount after status update.', $decoded['findings'][0]['evidence']['suggested_code_fix']);
             $this->assertContains('resources/views/home.blade.php', $decoded['repository_paths']);
@@ -424,14 +425,15 @@ class TraceWorkflowImprovementsTest extends TestCase
             'evidence' => ['sector' => 'backend', 'rule' => 'model_observed_defect'],
         ]);
 
-        $this->mock(GitHubAppClient::class);
+        $github = $this->mock(GitHubAppClient::class);
+        $github->shouldReceive('readFiles')->zeroOrMoreTimes()->andReturn([]);
         $tree = [['path' => 'app/Http/Controllers/HomeController.php', 'size' => 30]];
 
         $model = $this->mock(ModelClient::class);
         $model->shouldReceive('toolTurn')->once()->ordered()->andReturn([
             'assistant' => 'a1',
             'calls' => [
-                ['id' => 'c1', 'name' => 'read_source', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php', 'lines' => 200]],
+                ['id' => 'c1', 'name' => 'read_source', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php', 'lines' => 900]],
                 ['id' => 'c2', 'name' => 'search_source', 'arguments' => ['query' => '', 'paths' => ['app/Http/Controllers/HomeController.php']]],
                 ['id' => 'c3', 'name' => 'stage_edit', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php', 'before' => 'a', 'after' => 'b', 'finding_ids' => [999]]],
                 ['id' => 'c4', 'name' => 'verify_candidate', 'arguments' => []],

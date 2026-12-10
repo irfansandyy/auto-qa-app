@@ -26,14 +26,17 @@
         @error('runMode') <p class="field-error" role="alert">{{ $message }}</p> @enderror
     </fieldset>
 
-    @if ($canFixProject && $runMode === 'check_and_fix' && $project->repair_policy === 'verified_pr')
+    @if ($canFixProject && $runMode === 'check_and_fix')
         <div class="field run-publication">
             <label for="run-publication">{{ __('qa-workflow.publication') }}</label>
-            <select id="run-publication" wire:model="publicationMode" data-run-preference>
+            <select id="run-publication" wire:model.live="publicationMode" data-run-preference>
                 @foreach (\App\Models\QaRun::PUBLICATION_MODES as $mode)
                     <option value="{{ $mode }}">{{ __('qa-workflow.publication_modes.'.$mode) }}</option>
                 @endforeach
             </select>
+            @if (is_string($publicationMode) && in_array($publicationMode, \App\Models\QaRun::PUBLICATION_MODES, true))
+                <p class="field-hint">{{ __('qa-workflow.publication_help.'.$publicationMode) }}</p>
+            @endif
 
             @if ($needsPublicationGrant)
                 <p class="field-hint">{{ __('qa-workflow.publication_needs_access') }}

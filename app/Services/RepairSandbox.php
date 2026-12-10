@@ -369,22 +369,24 @@ class RepairSandbox
 
     private function validatePatch(array $files, string $test): void
     {
-        if (! $files || count($files) > 5 || ! isset($files[$test]) || ! preg_match('~^tests/Feature/[A-Za-z0-9_/]*Test\.php$~D', $test)) {
+        if (! $files || count($files) > PatchPolicy::MAX_FILES || ! isset($files[$test]) || ! preg_match('~^tests/Feature/[A-Za-z0-9_/]*Test\.php$~D', $test)) {
             throw new InvalidArgumentException('The isolated repair needs one new tests/Feature/*Test.php regression file.');
         }
         $total = 0;
         $tests = 0;
         foreach ($files as $path => $content) {
-            if (! is_string($path) || ! preg_match('~^(?:(?:app|resources/views|routes|tests/Feature)/[A-Za-z0-9_./-]+\.php|public/[A-Za-z0-9_./-]+\.(?:js|css))$~D', $path)
-                || str_starts_with($path, 'public/build/') || str_contains($path, '..') || str_contains($path, '//') || ! is_string($content)
-                || str_contains($content, "\0") || preg_match('//u', $content) !== 1) {
+            $isTest = is_string($path) && str_starts_with($path, 'tests/');
+            $allowed = is_string($path) && ($isTest
+                ? preg_match('~^tests/Feature/[A-Za-z0-9_/]+Test\.php$~D', $path) === 1
+                : GuidedProjectSource::supports($path));
+            if (! $allowed || ! is_string($content) || str_contains($content, "\0") || preg_match('//u', $content) !== 1) {
                 throw new InvalidArgumentException('The isolated patch is outside the permitted text-file repair scope.');
             }
             $total += strlen($content);
-            $tests += str_starts_with($path, 'tests/') ? 1 : 0;
+            $tests += $isTest ? 1 : 0;
         }
-        if ($tests !== 1 || $total > 65536) {
-            throw new InvalidArgumentException('A repair needs exactly one new regression file and at most 64 KB of combined content.');
+        if ($tests !== 1 || $total > PatchPolicy::MAX_TOTAL_BYTES) {
+            throw new InvalidArgumentException('A repair needs exactly one new regression file and at most 3 MB of combined content.');
         }
     }
 

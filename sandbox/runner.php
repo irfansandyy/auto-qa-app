@@ -269,7 +269,7 @@ function validateAndApply(array $payload, string $phase): void
     }
     $files = $payload['files'] ?? [];
     $test = $payload['test'] ?? '';
-    if (! is_array($files) || count($files) < 1 || count($files) > 5 || ! is_string($test)
+    if (! is_array($files) || count($files) < 1 || count($files) > 40 || ! is_string($test)
         || ! preg_match('~^tests/Feature/[A-Za-z0-9_/]*Test\.php$~D', $test) || ! isset($files[$test])
         || file_exists(WORKSPACE.'/'.$test)) {
         throw new RuntimeException('The regression test must be a new feature-test file.');
@@ -278,18 +278,17 @@ function validateAndApply(array $payload, string $phase): void
     $tests = 0;
     foreach ($files as $path => $content) {
         if (! is_string($path) || ! safeRelativePath($path) || excludedSource($path)
-            || ! preg_match('~^(?:(?:app|resources/views|routes|tests/Feature)/[A-Za-z0-9_./-]+\.php|public/[A-Za-z0-9_./-]+\.(?:js|css))$~D', $path)
+            || $path === 'public/index.php'
+            || ! preg_match('~^(?:(?:app|bootstrap|config|database/(?:migrations|seeders|factories)|resources/(?:views|lang)|routes|lang|tests/Feature)/[A-Za-z0-9_./-]+\.(?:php|json)|(?:public|resources/(?:js|css|scss))/[A-Za-z0-9_./-]+\.(?:[cm]?[jt]sx?|css|scss|vue|svelte|svg|json|txt)|(?:composer|package)\.(?:json|lock)|phpunit\.xml(?:\.dist)?)$~D', $path)
             || ! is_string($content) || str_contains($content, "\0") || preg_match('//u', $content) !== 1) {
             throw new RuntimeException('The patch contains an unsupported file or content.');
         }
         $total += strlen($content);
         if (str_starts_with($path, 'tests/')) {
             $tests++;
-        } elseif (! is_file(WORKSPACE.'/'.$path)) {
-            throw new RuntimeException('Application repairs may only modify existing source files.');
         }
     }
-    if ($total > 65536 || $tests !== 1 || hash('sha256', json_encode($files)) !== ($payload['patch_sha256'] ?? null)) {
+    if ($total > 3 * 1024 * 1024 || $tests !== 1 || hash('sha256', json_encode($files)) !== ($payload['patch_sha256'] ?? null)) {
         throw new RuntimeException('The patch exceeds its bounds or does not match the verification identity.');
     }
     if ($phase === 'baseline_suite') {
@@ -409,7 +408,7 @@ $phase = $argv[1] ?? '';
 $payload = [];
 try {
     if (! in_array($phase, ['baseline_suite', 'baseline_regression_assertion', 'patched_regression', 'patched_suite', 'preview', 'baseline_preview'], true)
-        || filesize('/input/payload.json') > 131072) {
+        || filesize('/input/payload.json') > 4 * 1024 * 1024) {
         throw new RuntimeException('The trusted runner input is invalid.');
     }
     $payload = json_decode(file_get_contents('/input/payload.json'), true, 32, JSON_THROW_ON_ERROR);

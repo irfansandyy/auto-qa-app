@@ -10,7 +10,7 @@ class GeminiPoolState
 
     public const RATE_WINDOW_SECONDS = 61.5;
 
-    public const MAX_PACE_WAIT_MS = 20_000;
+    public const MAX_PACE_WAIT_MS = 70_000;
 
     private const INVALID_KEY_TTL_SECONDS = 3600;
 
@@ -255,6 +255,9 @@ class GeminiPoolState
             ];
         }
         $paceMs = min(60_000, max(0, (int) config('autoqa.gemini_tool_pace_ms', 12000)));
+        if (str_starts_with($model, 'gemma-')) {
+            $paceMs = min($paceMs, 2000);
+        }
         $maxPerMinute = $paceMs >= 1000 ? max(1, (int) floor(60_000 / $paceMs)) : null;
 
         return [

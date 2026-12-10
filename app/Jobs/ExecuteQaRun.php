@@ -26,7 +26,10 @@ class ExecuteQaRun implements ShouldQueue
 
     public function middleware(): array
     {
-        return [(new WithoutOverlapping('autoqa-heavy'))->shared()->releaseAfter(10)->expireAfter(3720)];
+        $projectId = QaRun::query()->whereKey($this->runId)->value('project_id');
+        $lockKey = $projectId !== null ? 'autoqa-project-'.$projectId : 'autoqa-run-'.$this->runId;
+
+        return [(new WithoutOverlapping($lockKey))->shared()->releaseAfter(10)->expireAfter(3720)];
     }
 
     public function handle(QaAgent $agent): void

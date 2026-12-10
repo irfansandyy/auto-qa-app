@@ -72,6 +72,40 @@ class QaDecisionSchemas
         ], ['actions']);
     }
 
+    /** @return array<string, mixed> */
+    public static function browserPlan(): array
+    {
+        return self::object([
+            'stack_summary' => ['type' => 'string'],
+            'system_prompt_addendum' => ['type' => 'string'],
+            'priority_flows' => ['type' => 'array', 'items' => ['type' => 'string']],
+            'routes_to_visit' => ['type' => 'array', 'items' => ['type' => 'string']],
+            'edge_cases' => ['type' => 'array', 'items' => ['type' => 'string']],
+            'min_recommended_actions' => ['type' => 'integer'],
+        ], ['stack_summary', 'system_prompt_addendum', 'priority_flows', 'routes_to_visit', 'edge_cases']);
+    }
+
+    /** @return array<string, mixed> */
+    public static function repairPlan(): array
+    {
+        $findingPlan = self::object([
+            'finding_ids' => ['type' => 'array', 'items' => ['type' => 'integer']],
+            'category' => ['type' => 'string'],
+            'strategy' => ['type' => 'string'],
+            'files_to_modify' => ['type' => 'array', 'items' => ['type' => 'string']],
+            'dependency_actions' => ['type' => 'array', 'items' => ['type' => 'string']],
+        ], ['finding_ids', 'category', 'strategy', 'files_to_modify']);
+
+        return self::object([
+            'stack_summary' => ['type' => 'string'],
+            'system_prompt_addendum' => ['type' => 'string'],
+            'finding_plans' => ['type' => 'array', 'items' => $findingPlan],
+            'sandbox_commands' => ['type' => 'array', 'items' => ['type' => 'string']],
+            'verification_plan' => ['type' => 'string'],
+            'edge_cases_to_guard' => ['type' => 'array', 'items' => ['type' => 'string']],
+        ], ['stack_summary', 'system_prompt_addendum', 'finding_plans', 'verification_plan', 'edge_cases_to_guard']);
+    }
+
     /** @return array<string, array<string, mixed>> */
     private static function actionArguments(): array
     {

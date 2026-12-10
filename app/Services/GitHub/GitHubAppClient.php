@@ -2,6 +2,8 @@
 
 namespace App\Services\GitHub;
 
+use App\Services\GuidedProjectSource;
+use App\Services\PatchPolicy;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
@@ -15,9 +17,9 @@ class GitHubAppClient
 {
     private const API = 'https://api.github.com';
 
-    private const WORKSPACE_FILE_BYTES = 131072;
+    private const WORKSPACE_FILE_BYTES = 524_288;
 
-    private const WORKSPACE_BLOB_RESPONSE_BYTES = 262144;
+    private const WORKSPACE_BLOB_RESPONSE_BYTES = 1_572_864;
 
     private const WORKSPACE_INDEX_MAX_BYTES = 10000000;
 
@@ -886,7 +888,7 @@ class GitHubAppClient
     public function readFiles(string $repositoryUrl, string $ref, array $paths): array
     {
         return $this->readBoundedFiles($repositoryUrl, $ref, $paths,
-            (int) config('github.max_read_file_bytes', 65536), (int) config('github.max_read_total_bytes', 262144));
+            (int) config('github.max_read_file_bytes', 512 * 1024), (int) config('github.max_read_total_bytes', 4 * 1024 * 1024));
     }
 
     /** @return array<string, string> */
@@ -907,7 +909,7 @@ class GitHubAppClient
         $total = 0;
         $trees = [];
 
-        foreach (array_slice(array_unique(array_filter($paths, 'is_string')), 0, 20) as $path) {
+        foreach (array_slice(array_unique(array_filter($paths, 'is_string')), 0, 40) as $path) {
             if (! is_string($path) || ! $this->safePath($path)) {
                 continue;
             }
@@ -955,16 +957,18 @@ class GitHubAppClient
         }
 
         $files = [];
+        $maxFileBytes = (int) config('github.max_read_file_bytes', 512 * 1024);
         foreach ($data['tree'] ?? [] as $entry) {
             $path = $entry['path'] ?? '';
+            $entryLimit = GuidedProjectSource::isLockfile((string) $path) ? max($maxFileBytes, PatchPolicy::MAX_LOCKFILE_BYTES) : $maxFileBytes;
             if (($entry['type'] ?? null) !== 'blob' || ($entry['mode'] ?? null) === '120000'
                 || ! is_string($path) || ! $this->safePath($path)
                 || (! $this->sourceCandidate($path) && ! ($includeMigrations && str_starts_with($path, 'database/migrations/')))
-                || ($entry['size'] ?? PHP_INT_MAX) > (int) config('github.max_read_file_bytes', 65536)) {
+                || ($entry['size'] ?? PHP_INT_MAX) > $entryLimit) {
                 continue;
             }
             $files[] = ['path' => $path, 'size' => (int) $entry['size']];
-            if (count($files) >= 500) {
+            if (count($files) >= 1500) {
                 break;
             }
         }
@@ -1860,22 +1864,27 @@ class GitHubAppClient
 
     private function assertRepairFiles(array $files): void
     {
-        if ($files === [] || count($files) > 5) {
-            throw new InvalidArgumentException('A repair must contain between one and five files.');
+        if ($files === [] || count($files) > PatchPolicy::MAX_FILES) {
+            throw new InvalidArgumentException('A repair must contain between one and '.PatchPolicy::MAX_FILES.' files.');
         }
         $bytes = 0;
         foreach ($files as $path => $content) {
-            if (! is_string($path) || ! $this->safePath($path)
-                || (! preg_match('~^(app|resources|routes|tests)/~', $path) && ! $this->directlyServedAsset($path))) {
-                throw new InvalidArgumentException('Repair files must use safe application, test, or directly served asset paths.');
+            $isAllowed = is_string($path) && $this->safePath($path) && (
+                GuidedProjectSource::supports($path)
+                || preg_match('~^tests/(?:Feature|Unit)/[A-Za-z0-9_/]+Test\.php$~D', $path) === 1
+                || preg_match('~^(app|bootstrap|config|database/(?:migrations|seeders|factories)|resources|routes|lang|tests)/~', $path) === 1
+                || $this->directlyServedAsset($path)
+            );
+            if (! $isAllowed) {
+                throw new InvalidArgumentException('Repair files must use safe application, dependency, configuration, test, or asset paths.');
             }
             if (! is_string($content) || str_contains($content, "\0") || preg_match('//u', $content) !== 1) {
                 throw new InvalidArgumentException('Repair files must contain UTF-8 text.');
             }
             $bytes += strlen($content);
         }
-        if ($bytes > 65536) {
-            throw new InvalidArgumentException('Combined repair file content must not exceed 64 KB.');
+        if ($bytes > PatchPolicy::MAX_TOTAL_BYTES) {
+            throw new InvalidArgumentException('Combined repair file content must not exceed 3 MB.');
         }
     }
 
@@ -1902,10 +1911,9 @@ class GitHubAppClient
 
     private function sourceCandidate(string $path): bool
     {
-        return preg_match('~^(app|resources|routes|tests|config)/~', $path) === 1
-            || preg_match('~^(?:src/)?(?:pages|app|server|routes|backend|components|client|frontend|lib)/[A-Za-z0-9_./-]+\.(?:[cm]?[jt]s|[jt]sx)$~D', $path) === 1
-            || $this->directlyServedAsset($path)
-            || in_array($path, ['composer.json', 'composer.lock', 'package.json', 'phpunit.xml', 'phpunit.xml.dist'], true);
+        return GuidedProjectSource::supports($path)
+            || preg_match('~^(app|bootstrap|config|database/(?:migrations|seeders|factories)|resources|routes|tests|lang)/~', $path) === 1
+            || $this->directlyServedAsset($path);
     }
 
     private function directlyServedAsset(string $path): bool

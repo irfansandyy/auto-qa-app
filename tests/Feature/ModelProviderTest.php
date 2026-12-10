@@ -67,7 +67,7 @@ class ModelProviderTest extends TestCase
                 return $request->hasHeader('x-api-key', 'private-api-key')
                     && $request->hasHeader('anthropic-version', '2023-06-01')
                     && ! $request->hasHeader('Authorization') && $data['model'] === 'test-model'
-                    && $data['max_tokens'] === 6144 && is_string($data['system'])
+                    && $data['max_tokens'] === 32_768 && is_string($data['system'])
                     && $data['messages'][0]['role'] === 'user' && ! isset($data['response_format']);
             }
             if ($provider === 'gemini') {
@@ -75,14 +75,14 @@ class ModelProviderTest extends TestCase
                     && ! $request->hasHeader('Authorization')
                     && $data['contents'][0]['role'] === 'user'
                     && is_string($data['systemInstruction']['parts'][0]['text'])
-                    && $data['generationConfig'] === ['responseMimeType' => 'application/json', 'maxOutputTokens' => 6144];
+                    && $data['generationConfig'] === ['responseMimeType' => 'application/json', 'maxOutputTokens' => 16_384];
             }
 
             return $request->hasHeader('Authorization', 'Bearer private-api-key')
                 && $data['model'] === 'test-model' && $data['messages'][0]['role'] === 'system'
                 && $data['response_format'] === ['type' => 'json_object']
-                && ($provider === 'openai' ? $data['max_completion_tokens'] === 6144 && ! isset($data['temperature'], $data['max_tokens'])
-                    : $data['max_tokens'] === 6144);
+                && ($provider === 'openai' ? $data['max_completion_tokens'] === 32_768 && ! isset($data['temperature'], $data['max_tokens'])
+                    : $data['max_tokens'] === 16_384);
         });
     }
 
