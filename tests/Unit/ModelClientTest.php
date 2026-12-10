@@ -148,9 +148,10 @@ class ModelClientTest extends TestCase
             'minimum override' => [180, 1, 1],
             'zero override is bounded' => [180, 0, 1],
             'negative override is bounded' => [180, -30, 1],
-            'maximum override' => [180, 900, 900],
-            'overlong override is bounded' => [180, 1200, 900],
-            'configured default is also bounded' => [1200, null, 900],
+            'maximum override' => [180, 1200, 1200],
+            'overlong override is bounded' => [180, 1500, 1200],
+            'configured default up to 1200 is honored' => [1200, null, 1200],
+            'overlong configured default is also bounded' => [1500, null, 1200],
         ];
     }
 
@@ -491,17 +492,59 @@ class ModelClientTest extends TestCase
 
         [$result, $trace] = Context::scope(function (): array {
             $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
-            $result = $model->toolTurn('Repair', '{}', [], [], microtime(true) + 600, static fn () => null);
+            $result = $model->toolTurn('Repair', '{}', [], [], microtime(true) + 1800, static fn () => null);
 
             return [$result, Context::getHidden('qa_model_attempts')];
         }, hidden: ['qa_run_id' => 1, 'qa_tool_stage' => 'repair_tool_turn', 'qa_model_attempts' => []]);
 
         $this->assertSame('search_source', $result['calls'][0]['name']);
         $this->assertSame([
-            ['model' => 'gemini-4-hydrogen', 'payload_timeout' => 480, 'idle_timeout' => 120, 'http_timeout' => 495],
-            ['model' => 'gemini-3.8-flash', 'payload_timeout' => 480, 'idle_timeout' => 120, 'http_timeout' => 495],
+            ['model' => 'gemini-4-hydrogen', 'payload_timeout' => 1200, 'idle_timeout' => 1200, 'http_timeout' => 1215],
+            ['model' => 'gemini-3.8-flash', 'payload_timeout' => 1200, 'idle_timeout' => 1200, 'http_timeout' => 1215],
         ], $observed);
         $this->assertSame(['timeout', 'completed'], array_column($trace, 'outcome'));
+    }
+
+    public function test_tool_turn_accepts_1200s_turn_and_idle_timeout_and_bounds_overlong_idle_timeout(): void
+    {
+        config([
+            'autoqa.model_timeout' => 1200,
+            'autoqa.model_idle_timeout' => 1200,
+            'autoqa.gemini_models' => ['gemini-4-hydrogen'],
+            'autoqa.gemini_api_keys' => ['slot-key-1'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $observed = [];
+        Http::fake([
+            'http://127.0.0.1:8811/internal/gemini-turn' => function (Request $request, array $options) use (&$observed) {
+                $observed[] = [
+                    'payload_timeout' => $request['timeout'],
+                    'idle_timeout' => $request['idle_timeout'],
+                    'http_timeout' => $options['timeout'],
+                ];
+
+                return Http::response([
+                    'assistant' => '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}',
+                    'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]],
+                ]);
+            },
+        ]);
+
+        $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+        $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), microtime(true) + 1800, static fn () => null);
+
+        config([
+            'autoqa.model_timeout' => 1500,
+            'autoqa.model_idle_timeout' => 1500,
+        ]);
+        $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), microtime(true) + 1800, static fn () => null);
+
+        $this->assertSame([
+            ['payload_timeout' => 1200, 'idle_timeout' => 1200, 'http_timeout' => 1215],
+            ['payload_timeout' => 1500, 'idle_timeout' => 1200, 'http_timeout' => 1515],
+        ], $observed);
     }
 
     public function test_streamed_ndjson_thoughts_populate_run_activity_feed_while_scrubbing_secrets(): void

@@ -57,7 +57,9 @@ PROMPT;
         $secrets = GuidedRunInput::secrets($credentials);
         $extended = $run->review_depth === 'extended';
         $limit = min(180, max(1, (int) config('autoqa.max_steps', 25)) * ($extended ? 4 : 1));
-        $timeLimit = $extended ? 960 : 360;
+        $timeLimit = $extended
+            ? max(60, (int) config('autoqa.browser_review_extended_timeout', 2400))
+            : max(60, (int) config('autoqa.browser_review_timeout', 1200));
         $deadline = microtime(true) + $timeLimit;
         $steps = $observations = 0;
         $history = $scenarios = $diagnostics = $artifacts = $pages = $observedUrls = $source = $rules = [];

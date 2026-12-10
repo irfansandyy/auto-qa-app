@@ -62,6 +62,7 @@ export function createServer({ token, manager }) {
         };
         response.on('close', onClose);
         try {
+          manager?.touchActiveSessions?.();
           if (/\bapplication\/x-ndjson\b/i.test(request.headers.accept ?? '')) {
             response.writeHead(200, {
               'content-type': 'application/x-ndjson; charset=utf-8',
@@ -72,6 +73,7 @@ export function createServer({ token, manager }) {
             const turn = await geminiTurn(payload, undefined, {
               signal: clientAbort.signal,
               onProgress: (event) => {
+                manager?.touchActiveSessions?.();
                 if (!response.writableEnded) {
                   response.write(`${JSON.stringify(event)}\n`);
                 }
@@ -87,6 +89,7 @@ export function createServer({ token, manager }) {
           log(turn.error?.issue ?? 'completed', turn.error?.status ?? 200);
           return send(200, turn);
         } finally {
+          manager?.touchActiveSessions?.();
           response.off('close', onClose);
         }
       }

@@ -265,13 +265,13 @@ function safeToolTarget(call) {
 
 export async function geminiTurn(input, createClient = (options) => new GoogleGenAI(options), options = {}) {
   const { api_key: apiKey, model, system, initial, history, tools, timeout, idle_timeout: rawIdleTimeout } = input;
-  const idleTimeout = rawIdleTimeout === undefined ? Math.min(timeout, 120) : rawIdleTimeout;
+  const idleTimeout = rawIdleTimeout === undefined ? Math.min(timeout, 1200) : rawIdleTimeout;
   if (typeof apiKey !== 'string' || !/^[^\s\x00-\x1f]{8,512}$/.test(apiKey)
     || typeof model !== 'string' || !/^(?:gemini|gemma)-[a-z0-9][a-z0-9.-]{0,100}$/.test(model)
     || typeof system !== 'string' || typeof initial !== 'string' || !Array.isArray(history)
     || !validTools(tools) || history.length > 180
-    || !Number.isInteger(timeout) || timeout < 1 || timeout > 900
-    || !Number.isInteger(idleTimeout) || idleTimeout < 1 || idleTimeout > 300) {
+    || !Number.isInteger(timeout) || timeout < 1 || timeout > 1800
+    || !Number.isInteger(idleTimeout) || idleTimeout < 1 || idleTimeout > 1200) {
     return { error: { status: 400, issue: 'invalid_gateway_request' } };
   }
   const visionTools = /^gemini-(?:3[.-]|4-)/.test(model);

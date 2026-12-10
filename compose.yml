@@ -118,9 +118,9 @@ services:
       browser:
         condition: service_healthy
         restart: true
-    command: ["php", "artisan", "queue:work", "database", "--sleep=2", "--timeout=1800", "--no-interaction"]
+    command: ["php", "artisan", "queue:work", "database", "--sleep=2", "--timeout=3600", "--no-interaction"]
     restart: unless-stopped
-    stop_grace_period: 31m
+    stop_grace_period: 61m
     mem_limit: 512m
 
   mail:

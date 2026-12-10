@@ -23,7 +23,7 @@ function shortSecretPattern(secret, flags) {
 }
 
 export class BrowserManager {
-  constructor({ chromium, policy, evidenceDir, idleTimeout = 20 * 60 * 1000 }) {
+  constructor({ chromium, policy, evidenceDir, idleTimeout = 45 * 60 * 1000 }) {
     this.chromium = chromium;
     this.policy = policy;
     this.evidenceDir = resolvePath(evidenceDir);
@@ -66,6 +66,13 @@ export class BrowserManager {
     if (session.guided) return;
     session[kind].push({ sequence: ++session.logSequences[kind], value });
     if (session[kind].length > maxLogs) session[kind].shift();
+  }
+
+  touchActiveSessions() {
+    const now = Date.now();
+    for (const session of this.sessions.values()) {
+      session.lastUsed = now;
+    }
   }
 
   async withSession(id, callback) {

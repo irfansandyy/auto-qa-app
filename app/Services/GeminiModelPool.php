@@ -92,7 +92,7 @@ class GeminiModelPool
                     return null;
                 }
                 $attemptDeadline = $position < count($models) - 1
-                    ? min($deadline, hrtime(true) + max(5, min(180, intdiv($timeout, 2))) * 1_000_000_000)
+                    ? min($deadline, hrtime(true) + max(5, min(1200, intdiv($timeout, 2))) * 1_000_000_000)
                     : $deadline;
                 $started = hrtime(true);
                 $retriedConfiguration = false;
