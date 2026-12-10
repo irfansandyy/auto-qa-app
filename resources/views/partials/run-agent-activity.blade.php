@@ -1,6 +1,7 @@
 @php
-    $feed = is_array($run->report['agent_feed'] ?? null)
-        ? array_values(array_filter($run->report['agent_feed'], 'is_array'))
+    $rawFeed = $run->report['agent_feed'] ?? ($run->report['progress']['feed'] ?? []);
+    $feed = is_array($rawFeed)
+        ? array_values(array_filter($rawFeed, 'is_array'))
         : [];
     $formatAgentDuration = static function (array $item): ?string {
         $ms = is_int($item['duration_ms'] ?? null) ? $item['duration_ms'] : null;
@@ -29,14 +30,16 @@
 @endphp
 
 @if ($feed !== [])
-    <details class="result-details agent-trace-details">
-        <summary>
-            <x-icon name="guidance-stars" class="agent-summary-icon" />
-            <span>{{ __('ui.run_progress.agent.heading') }}</span>
+    <section class="finding-section agent-trace-panel agent-trace-details" aria-labelledby="agent-activity-heading">
+        <div class="agent-trace-header">
+            <h3 id="agent-activity-heading" class="agent-trace-heading">
+                <x-icon name="guidance-stars" class="agent-summary-icon" />
+                <span>{{ __('ui.run_progress.agent.heading') }}</span>
+            </h3>
             <span class="rule-summary-counts">
                 {{ trans_choice('ui.run_progress.agent.actions_count', count($feed), ['count' => count($feed)]) }}@if ($reasoningSummary) · {{ __('ui.run_progress.agent.reasoning_time', ['duration' => $reasoningSummary]) }}@endif
             </span>
-        </summary>
+        </div>
 
         <ol class="agent-stream-list agent-stream-static">
             @foreach ($feed as $item)
@@ -44,6 +47,9 @@
                     $kind = $item['kind'] ?? 'tool';
                     $status = $item['status'] ?? 'done';
                     $duration = $formatAgentDuration($item);
+                    $hasThought = is_string($item['thought'] ?? null) && trim($item['thought']) !== '';
+                    $hasResponse = is_string($item['response'] ?? null) && trim($item['response']) !== '';
+                    $hasBody = $hasThought || $hasResponse;
                 @endphp
                 <li class="agent-item" data-kind="{{ $kind }}" data-status="{{ $status }}">
                     <div class="agent-item-icon" aria-hidden="true">
@@ -58,7 +64,7 @@
 
                     <div class="agent-item-content">
                         @if ($kind === 'thinking')
-                            <details class="agent-thought-static">
+                            <details class="agent-thought-static" open>
                                 <summary class="agent-thought-toggle">
                                     <span class="agent-thought-label">
                                         {{ $duration ? __('ui.run_progress.agent.thought_for', ['duration' => $duration]) : ($item['title'] ?? __('ui.run_progress.agent.thinking')) }}
@@ -69,12 +75,18 @@
                                     @if ($status === 'error' && is_string($item['detail'] ?? null) && $item['detail'] !== '')
                                         <span class="agent-item-detail agent-item-detail-error">{{ $item['detail'] }}</span>
                                     @endif
-                                    @if (is_string($item['thought'] ?? null) && $item['thought'] !== '')
+                                    @if ($hasBody)
                                         <x-icon name="expand-more" class="agent-chevron" />
                                     @endif
                                 </summary>
-                                @if (is_string($item['thought'] ?? null) && $item['thought'] !== '')
-                                    <div class="agent-thought-body"><span class="agent-thought-text">{{ $item['thought'] }}</span></div>
+                                @if ($hasThought)
+                                    <div class="agent-thought-body agent-md">{!! \App\Support\SafeMarkdown::toHtml($item['thought']) !!}</div>
+                                @endif
+                                @if ($hasResponse)
+                                    <div class="agent-response-body agent-md">
+                                        <div class="agent-response-label">{{ __('ui.run_progress.agent.response_label') }}</div>
+                                        {!! \App\Support\SafeMarkdown::toHtml($item['response']) !!}
+                                    </div>
                                 @endif
                             </details>
                         @else
@@ -99,5 +111,5 @@
                 </li>
             @endforeach
         </ol>
-    </details>
+    </section>
 @endif

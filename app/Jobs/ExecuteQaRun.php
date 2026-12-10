@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Models\QaRun;
 use App\Services\QaAgent;
+use App\Services\RunActivityFeed;
 use App\Services\RunDiagnostics;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -67,13 +68,7 @@ class ExecuteQaRun implements ShouldQueue
                     'finished_at' => $finishedAt,
                 ];
                 if (is_array($latestFeed) && $latestFeed !== []) {
-                    $finishedAtIso = $finishedAt->toIso8601String();
-                    $report['agent_feed'] = array_map(
-                        static fn (array $entry): array => ($entry['status'] ?? null) === 'running'
-                            ? [...$entry, 'status' => 'error', 'finished_at' => $entry['finished_at'] ?? $finishedAtIso]
-                            : $entry,
-                        array_values(array_filter($latestFeed, 'is_array')),
-                    );
+                    $report['agent_feed'] = RunActivityFeed::finalizeEntries($latestFeed, 'error');
                     $attributes['report'] = $report;
                 }
                 $run->update($attributes);

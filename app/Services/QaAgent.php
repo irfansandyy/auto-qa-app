@@ -208,6 +208,14 @@ class QaAgent
                         'frames' => RunDiagnostics::frames($e),
                     ]);
                     $report = $this->includeModelAttempts($current->report ?? []);
+                    $persistedFeed = $report['progress']['feed'] ?? null;
+                    $memoryFeed = app(RunActivityFeed::class)->entries();
+                    $latestFeed = is_array($persistedFeed) && count($persistedFeed) >= count($memoryFeed)
+                        ? $persistedFeed
+                        : $memoryFeed;
+                    if (is_array($latestFeed) && $latestFeed !== []) {
+                        $report['agent_feed'] = RunActivityFeed::finalizeEntries($latestFeed, 'error');
+                    }
                     if ($modern) {
                         $report['rule_results'] = app(RuleExecution::class)->finalize($current, false);
                     }
@@ -1738,15 +1746,13 @@ class QaAgent
     {
         $this->assertActive($run);
         $report = $this->includeModelAttempts($report);
-        $latestFeed = $run->fresh()?->report['progress']['feed'] ?? app(RunActivityFeed::class)->entries();
+        $persistedFeed = $run->fresh()?->report['progress']['feed'] ?? null;
+        $memoryFeed = app(RunActivityFeed::class)->entries();
+        $latestFeed = is_array($persistedFeed) && count($persistedFeed) >= count($memoryFeed)
+            ? $persistedFeed
+            : $memoryFeed;
         if (is_array($latestFeed) && $latestFeed !== []) {
-            $finishedAt = now()->toIso8601String();
-            $report['agent_feed'] = array_map(
-                static fn (array $entry): array => ($entry['status'] ?? null) === 'running'
-                    ? [...$entry, 'status' => 'done', 'finished_at' => $entry['finished_at'] ?? $finishedAt]
-                    : $entry,
-                array_slice(array_values(array_filter($latestFeed, 'is_array')), -40),
-            );
+            $report['agent_feed'] = RunActivityFeed::finalizeEntries($latestFeed, $status === 'failed' ? 'error' : 'done');
         }
         if (isset($run->report['rule_results'])) {
             $report['rule_results'] = app(RuleExecution::class)->finalize($run, ($report['checked_pages'] ?? []) !== []);

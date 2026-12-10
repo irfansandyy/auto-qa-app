@@ -374,3 +374,93 @@ test('server.mjs refreshes active browser sessions on gemini-turn start, progres
 
   assert.ok(manager.touchCalls >= 4, `Expected at least 4 touchActiveSessions calls, got ${manager.touchCalls}`);
 });
+
+test('geminiTurn enables includeThoughts by default and falls back cleanly on HTTP 400', async () => {
+  const configs = [];
+  const resultWithNullBase = await geminiTurn(input, () => ({
+    models: {
+      generateContentStream: async ({ config }) => {
+        configs.push(config.thinkingConfig);
+        if (configs.length === 1) {
+          throw Object.assign(new Error('Unknown field include_thoughts in thinking_config'), { status: 400 });
+        }
+        return (async function* () {
+          yield { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'inspect_page', args: {} } }] }, finishReason: 'STOP' }] };
+        })();
+      },
+    },
+  }));
+
+  assert.equal(resultWithNullBase.calls[0].name, 'inspect_page');
+  assert.deepEqual(configs, [{ includeThoughts: true }, undefined]);
+
+  const objectConfigs = [];
+  const resultWithObjectBase = await geminiTurn({ ...input, thinking: { thinkingLevel: 'HIGH' } }, () => ({
+    models: {
+      generateContentStream: async ({ config }) => {
+        objectConfigs.push(config.thinkingConfig);
+        if (objectConfigs.length === 1) {
+          throw Object.assign(new Error('Invalid thinkingConfig: includeThoughts unsupported'), { status: 400 });
+        }
+        return (async function* () {
+          yield { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'inspect_page', args: {} } }] }, finishReason: 'STOP' }] };
+        })();
+      },
+    },
+  }));
+
+  assert.equal(resultWithObjectBase.calls[0].name, 'inspect_page');
+  assert.deepEqual(objectConfigs, [{ includeThoughts: true, thinkingLevel: 'HIGH' }, { thinkingLevel: 'HIGH' }]);
+});
+
+test('geminiTurn streams full thoughts and assistant_text beyond 5000 chars and flushes partials on error', async () => {
+  const longThought = 'T'.repeat(5500);
+  const longText = 'R'.repeat(5200);
+  const events = [];
+
+  const result = await geminiTurn(input, () => ({
+    models: {
+      generateContentStream: async () => (async function* () {
+        yield { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: longThought.slice(0, 2600) }] } }] };
+        yield { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: longThought.slice(2600) }] } }] };
+        yield { candidates: [{ content: { role: 'model', parts: [{ text: longText.slice(0, 2500) }] } }] };
+        yield { candidates: [{ content: { role: 'model', parts: [{ text: longText.slice(2500) }] } }] };
+        yield { candidates: [{ content: { role: 'model', parts: [{ text: 'Signed text', thoughtSignature: 'c2lnbmVk' }] } }] };
+        yield { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'finish_qa', args: { summary: 'Done' } } }] }, finishReason: 'STOP' }] };
+      })(),
+    },
+  }), { onProgress: (event) => events.push(event) });
+
+  assert.equal(result.thoughts, longThought);
+  assert.equal(result.text, `${longText}Signed text`);
+  assert.equal(events.some((event) => event.type === 'thought' && event.text === longThought), true);
+  assert.equal(events.some((event) => event.type === 'assistant_text' && event.text === `${longText}Signed text`), true);
+  const assistant = JSON.parse(result.assistant);
+  assert.deepEqual(assistant.parts, [
+    { thought: true, text: longThought },
+    { text: longText },
+    { text: 'Signed text', thoughtSignature: 'c2lnbmVk' },
+    { functionCall: { name: 'finish_qa', args: { summary: 'Done' } } },
+  ]);
+
+  const partialEvents = [];
+  const errored = await geminiTurn(input, () => ({
+    models: {
+      generateContentStream: async () => (async function* () {
+        yield { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'Partial ' }] } }] };
+        yield { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'thought' }] } }] };
+        yield { candidates: [{ content: { role: 'model', parts: [{ text: 'Partial ' }] } }] };
+        yield { candidates: [{ content: { role: 'model', parts: [{ text: 'answer' }] } }] };
+        throw Object.assign(new Error('Stream aborted'), { name: 'AbortError' });
+      })(),
+    },
+  }), { onProgress: (event) => partialEvents.push(event) });
+
+  assert.deepEqual(errored, {
+    error: { status: null, issue: 'timeout' },
+    thoughts: 'Partial thought',
+    text: 'Partial answer',
+  });
+  assert.equal(partialEvents.some((event) => event.type === 'thought' && event.text === 'Partial thought'), true);
+  assert.equal(partialEvents.some((event) => event.type === 'assistant_text' && event.text === 'Partial answer'), true);
+});

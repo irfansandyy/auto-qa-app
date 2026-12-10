@@ -17,6 +17,7 @@ use App\Services\QaSectors;
 use App\Services\RepairPublication;
 use App\Services\RepositoryAccess;
 use App\Services\RuleExecution;
+use App\Services\RunActivityFeed;
 use App\Services\RunDiagnostics;
 use App\Services\TargetPolicy;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -968,7 +969,14 @@ class Dashboard extends Component
                 throw ValidationException::withMessages(['run' => __('qa-workflow.publication_in_progress')]);
             }
             if (! in_array($run->status, self::TERMINAL_STATUSES, true)) {
-                $run->update(['status' => 'cancelled', 'target_credentials' => null, 'finished_at' => now()]);
+                $report = is_array($run->report) ? $run->report : [];
+                $progressFeed = $report['progress']['feed'] ?? null;
+                $attributes = ['status' => 'cancelled', 'target_credentials' => null, 'finished_at' => now()];
+                if (is_array($progressFeed) && $progressFeed !== []) {
+                    $report['agent_feed'] = RunActivityFeed::finalizeEntries($progressFeed, 'error', 'Cancelled');
+                    $attributes['report'] = $report;
+                }
+                $run->update($attributes);
             }
         });
         RunDiagnostics::event($run, 'cancel', 'requested');
