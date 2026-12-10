@@ -150,6 +150,14 @@ test('an upstream schema rejection and project quota include distinct causes', a
     { error: { status: 'RESOURCE_EXHAUSTED' } }, { status: 429, headers: { 'Retry-After': '30' } },
   ));
   assert.deepEqual(await geminiTurn(input), { error: { status: 429, issue: 'rate_limit', retry_after: 30 } });
+  fetch.mock.mockImplementation(async () => Response.json(
+    { error: { status: 'UNAVAILABLE' } }, { status: 503, headers: { 'Retry-After': '12' } },
+  ));
+  assert.deepEqual(await geminiTurn(input), { error: { status: 503, issue: 'unavailable', retry_after: 12 } });
+  fetch.mock.mockImplementation(async () => Response.json(
+    { error: { status: 'UNAVAILABLE' } }, { status: 503 },
+  ));
+  assert.deepEqual(await geminiTurn(input), { error: { status: 503, issue: 'unavailable' } });
 });
 
 test('configured gateway base URL and CONNECT proxy route streamed SSE calls without leaking proxy credentials', async (t) => {

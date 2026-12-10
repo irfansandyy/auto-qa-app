@@ -9,6 +9,8 @@ use App\Models\Project;
 use App\Models\QaRun;
 use App\Models\User;
 use App\Services\GitHub\GitHubAppClient;
+use App\Services\ModelClient;
+use App\Services\NativeRepair;
 use App\Services\QaAgent;
 use App\Services\RepairSandbox;
 use App\Services\RepositoryAccess;
@@ -170,5 +172,105 @@ class NativeRepairWorkflowTest extends TestCase
         Livewire::actingAs($owner)->test(RepositoryWorkspace::class, ['section' => 'changes', 'projectId' => $project->id, 'runId' => $run->id,
             'candidateId' => $candidate->id])
             ->assertSee($before)->assertSee($after);
+    }
+
+    public function test_native_repair_tools_document_limits_and_return_pinpoint_self_correcting_errors(): void
+    {
+        $tools = collect((new \ReflectionMethod(NativeRepair::class, 'tools'))->invoke(null))->keyBy('name');
+        $this->assertStringContainsString('1..4', $tools['search_source']['parameters']['properties']->paths['description']);
+        $this->assertStringContainsString('1..100', $tools['read_source']['parameters']['properties']->lines['description']);
+        $this->assertStringContainsString('read_source', $tools['stage_edit']['description']);
+        $this->assertStringContainsString('1..4000', $tools['stage_edit']['parameters']['properties']->before['description']);
+        $this->assertStringContainsString('0..6000', $tools['stage_edit']['parameters']['properties']->after['description']);
+        $this->assertStringContainsString('^tests/Feature/[A-Za-z0-9_/]+Test\\.php$', $tools['stage_regression']['parameters']['properties']->path['description']);
+        $this->assertStringContainsString('1..9000', $tools['stage_regression']['parameters']['properties']->source['description']);
+        $this->assertStringContainsString('1..2400', $tools['finish_repair']['parameters']['properties']->diagnosis['description']);
+
+        $owner = User::factory()->create(['model_provider' => 'openai', 'model_name' => 'gpt-fixture', 'model_api_key' => 'fixture-key']);
+        $project = Project::factory()->for($owner)->local()->publishing()->create([
+            'repository_url' => 'https://github.com/fixture/repair-pinpoint',
+            'deployed_sha' => str_repeat('b', 40),
+        ]);
+        $run = QaRun::factory()->for($project)->create(['base_sha' => str_repeat('b', 40), 'run_mode' => QaRun::CHECK_AND_FIX]);
+        $finding = $run->findings()->create([
+            'title' => 'Controller error',
+            'severity' => 'high',
+            'status' => 'observed',
+            'expected' => 'Returns 200',
+            'actual' => 'Returns 500',
+            'evidence' => ['sector' => 'backend', 'rule' => 'model_observed_defect'],
+        ]);
+
+        $path = 'app/Http/Controllers/TaskController.php';
+        $reservedPath = 'app/Http/Controllers/ReservedController.php';
+        $source = "<?php\n// line 2\nreturn response('Error', 500);";
+        $github = $this->mock(GitHubAppClient::class);
+        $github->shouldReceive('readFiles')->once()->with($project->repository_url, $run->base_sha, [$path])->andReturn([$path => $source]);
+        $tree = [
+            ['path' => $path, 'size' => strlen($source)],
+            ['path' => $reservedPath, 'size' => 120],
+            ['path' => 'composer.json', 'size' => 120],
+            ['path' => 'phpunit.xml', 'size' => 120],
+        ];
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturn([
+            'assistant' => 'a1',
+            'calls' => [
+                ['id' => 'c1', 'name' => 'search_source', 'arguments' => ['query' => 'Task', 'paths' => ['a', 'b', 'c', 'd', 'e']]],
+                ['id' => 'c2', 'name' => 'read_source', 'arguments' => ['path' => $path, 'start' => 1, 'lines' => 150]],
+                ['id' => 'c3', 'name' => 'read_source', 'arguments' => ['path' => $path, 'start' => 99, 'lines' => 10]],
+                ['id' => 'c4', 'name' => 'stage_edit', 'arguments' => ['path' => $path, 'before' => 'Error', 'after' => 'Ok', 'finding_ids' => [$finding->id]]],
+                ['id' => 'c5', 'name' => 'stage_edit', 'arguments' => ['path' => $reservedPath, 'before' => 'Error', 'after' => 'Ok', 'finding_ids' => [$finding->id]]],
+                ['id' => 'c6', 'name' => 'read_source', 'arguments' => ['path' => $path, 'start' => 1, 'lines' => 10]],
+                ['id' => 'c7', 'name' => 'stage_edit', 'arguments' => ['path' => $path, 'before' => str_repeat('x', 4005), 'after' => 'Ok', 'finding_ids' => [$finding->id]]],
+                ['id' => 'c8', 'name' => 'stage_edit', 'arguments' => ['path' => $path, 'before' => "return response('Error', 500);", 'after' => "return response('Ok', 200);", 'finding_ids' => [999999]]],
+                ['id' => 'c9', 'name' => 'stage_edit', 'arguments' => ['path' => $path, 'before' => "return response('Error', 500);", 'after' => "return response('Ok', 200);", 'finding_ids' => [$finding->id]]],
+                ['id' => 'c10', 'name' => 'stage_regression', 'arguments' => ['path' => 'tests/Unit/BadTest.php', 'source' => '<?php']],
+            ],
+        ]);
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturnUsing(function (string $system, string $initial, array $history) use ($finding): array {
+            $outputs = array_column($history[0]['results'], 'output', 'id');
+
+            $this->assertSame('invalid_arguments', $outputs['c1']['code']);
+            $this->assertSame('paths', $outputs['c1']['field']);
+            $this->assertSame('5 paths', $outputs['c1']['actual']);
+
+            $this->assertSame('invalid_arguments', $outputs['c2']['code']);
+            $this->assertSame('lines', $outputs['c2']['field']);
+            $this->assertSame(150, $outputs['c2']['actual']);
+            $this->assertSame('1..100', $outputs['c2']['limit_or_allowed']);
+
+            $this->assertSame('invalid_line_range', $outputs['c3']['code']);
+            $this->assertSame(3, $outputs['c3']['total_lines']);
+
+            $this->assertSame('edit_path_unavailable', $outputs['c4']['code']);
+            $this->assertTrue($outputs['c4']['must_read_first']);
+            $this->assertFalse($outputs['c4']['reserved']);
+
+            $this->assertSame('edit_path_unavailable', $outputs['c5']['code']);
+            $this->assertTrue($outputs['c5']['reserved']);
+
+            $this->assertSame(3, $outputs['c6']['total_lines']);
+
+            $this->assertSame('invalid_arguments', $outputs['c7']['code']);
+            $this->assertSame('before', $outputs['c7']['field']);
+            $this->assertSame('4005 bytes', $outputs['c7']['actual']);
+
+            $this->assertSame('invalid_finding_ids', $outputs['c8']['code']);
+            $this->assertSame([$finding->id], $outputs['c8']['available_finding_ids']);
+
+            $this->assertTrue($outputs['c9']['staged']);
+
+            $this->assertSame('invalid_regression', $outputs['c10']['code']);
+            $this->assertSame('path', $outputs['c10']['field']);
+
+            return ['assistant' => 'a2', 'calls' => [['id' => 'c11', 'name' => 'finish_repair', 'arguments' => ['diagnosis' => 'Fixed response status.', 'finding_ids' => [$finding->id]]]]];
+        });
+
+        $result = app(NativeRepair::class)->propose($run, $model, $tree, [$reservedPath], fn () => null, fn () => ['status' => 'pending']);
+
+        $this->assertSame('candidate_retained', $result['reason']);
+        $this->assertSame("<?php\n// line 2\nreturn response('Ok', 200);", $result['files'][$path]);
     }
 }

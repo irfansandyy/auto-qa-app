@@ -221,4 +221,147 @@ class GuidedBrowserReviewTest extends TestCase
         $this->assertNull($run->target_credentials);
         $this->assertNull($run->pr_url);
     }
+
+    public function test_tools_schemas_and_authentication_context_document_limits_and_password_policy(): void
+    {
+        $tools = collect(GuidedBrowserReview::tools())->keyBy('name');
+        $this->assertStringContainsString('EXACT element id', $tools['interact']['parameters']['properties']->role_or_selector['description']);
+        $this->assertStringContainsString('NEVER call fill on input[type=password]', $tools['interact']['parameters']['properties']->value['description']);
+        $this->assertStringContainsString('Enter, Tab, Escape, Space, ArrowDown, or ArrowUp', $tools['interact']['parameters']['properties']->value['description']);
+        $this->assertStringContainsString('1024', $tools['navigate']['parameters']['properties']->url['description']);
+        $this->assertStringContainsString('1..180', $tools['report_bug']['parameters']['properties']->title['description']);
+        $this->assertStringContainsString('1..10', $tools['report_bug']['parameters']['properties']->reproduction_steps['description']);
+        $this->assertStringContainsString('1..1600', $tools['finish_qa']['parameters']['properties']->summary['description']);
+
+        $project = Project::factory()->create(['website_url' => 'https://demo.example.test/login']);
+        $credentials = [
+            'email' => 'qa@example.test',
+            'password' => 'super-secret-pass-42!',
+            'fields' => [['label' => 'Workspace', 'type' => 'text', 'value' => 'acme-secret-ws']],
+        ];
+        $run = QaRun::factory()->for($project)->create([
+            'qa_sectors' => ['ux'],
+            'target_credentials' => $credentials,
+        ]);
+        $form = ['url' => $project->website_url, 'elements' => [
+            ['id' => 'e1-1', 'tag' => 'input', 'type' => 'text', 'label' => 'Account', 'autocomplete' => 'username', 'name' => 'user_login'],
+            ['id' => 'e1-2', 'tag' => 'input', 'type' => 'password', 'label' => 'Password', 'name' => 'password'],
+            ['id' => 'e1-3', 'tag' => 'input', 'type' => 'text', 'label' => '', 'placeholder' => 'Workspace', 'name' => 'workspace_slug'],
+            ['id' => 'e1-4', 'tag' => 'button', 'type' => 'submit', 'label' => 'Sign in'],
+        ]];
+        $dashboard = ['url' => 'https://demo.example.test/home', 'document_status' => 200, 'text' => 'Dashboard', 'elements' => []];
+        $browser = $this->mock(BrowserWorker::class);
+        $browser->shouldReceive('startGuided')->once()->andReturn(['session_id' => 'guided', 'snapshot' => $form]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided', ['tool' => 'fill', 'id' => 'e1-1', 'value' => 'qa@example.test', 'sensitive' => true])
+            ->andReturn(['snapshot' => $form]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided', ['tool' => 'fill', 'id' => 'e1-2', 'value' => 'super-secret-pass-42!', 'sensitive' => true])
+            ->andReturn(['snapshot' => $form]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided', ['tool' => 'fill', 'id' => 'e1-3', 'value' => 'acme-secret-ws', 'sensitive' => true])
+            ->andReturn(['snapshot' => $form]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided', ['tool' => 'click', 'id' => 'e1-4'])
+            ->andReturn(['snapshot' => $dashboard]);
+        $browser->shouldReceive('guidedEvents')->once()->with('guided')->andReturn([]);
+        $browser->shouldReceive('close')->once()->with('guided')->andReturn(['artifacts' => []]);
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('forUser')->once()->andReturnSelf();
+        $model->shouldReceive('toolTurn')->once()->andReturnUsing(function (string $system, string $initial): array {
+            $decoded = json_decode($initial, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertTrue($decoded['authentication']['pre_authenticated']);
+            $this->assertTrue($decoded['authentication']['signed_in_by_harness']);
+            $this->assertSame(['email', 'password', 'Workspace'], $decoded['authentication']['configured_fields']);
+            $this->assertStringContainsString('input[type="password"]', $decoded['authentication']['password_field_policy']);
+            $this->assertStringNotContainsString('super-secret-pass-42!', $initial);
+            $this->assertStringNotContainsString('acme-secret-ws', $initial);
+            $this->assertStringContainsString('pre_authenticated', $system);
+
+            return ['assistant' => 'a1', 'calls' => [['name' => 'finish_qa', 'arguments' => ['summary' => 'Verified pre-authenticated session.']]]];
+        });
+
+        $result = app(GuidedBrowserReview::class)->review($run, fn () => null, fn () => null);
+        $this->assertSame('Verified pre-authenticated session.', $result['summary']);
+    }
+
+    public function test_select_validation_synthetic_input_pinpoint_errors_and_fallback_lessons(): void
+    {
+        $project = Project::factory()->create(['website_url' => 'https://demo.example.test/form']);
+        $run = QaRun::factory()->for($project)->create(['qa_sectors' => ['ux']]);
+        $page = [
+            'url' => 'https://demo.example.test/form',
+            'document_status' => 200,
+            'text' => 'Task Form',
+            'elements' => [
+                ['id' => 'e1-1', 'tag' => 'input', 'type' => 'text', 'label' => 'Filter'],
+                ['id' => 'e1-2', 'tag' => 'input', 'type' => 'password', 'label' => 'Password'],
+                ['id' => 'e1-3', 'tag' => 'select', 'label' => 'Quarter', 'options' => [
+                    ['value' => 'q1', 'text' => 'Q1: 2026/01 & 2026/02'],
+                    ['value' => 'q2', 'text' => 'Q2: 2026/03 & 2026/04'],
+                ]],
+                ['id' => 'e1-4', 'tag' => 'a', 'role' => 'link', 'label' => 'Tasks', 'text' => 'Tasks', 'read_only_url' => 'https://demo.example.test/tasks'],
+            ],
+        ];
+        $browser = $this->mock(BrowserWorker::class);
+        $browser->shouldReceive('startGuided')->once()->andReturn(['session_id' => 'guided', 'snapshot' => $page]);
+        // Only valid calls should reach BrowserWorker::act!
+        $browser->shouldReceive('act')->once()->ordered()->with('guided', ['tool' => 'navigate', 'url' => 'https://demo.example.test/hidden'])
+            ->andThrow(new \RuntimeException('Guided QA can only follow a visible link or revisit a page it opened earlier.'));
+        $browser->shouldReceive('act')->once()->ordered()->with('guided', ['tool' => 'fill', 'id' => 'e1-1', 'value' => 'due:2026/12/31 status=open! #1 50%? a&b;'])
+            ->andReturn(['snapshot' => $page]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided', ['tool' => 'select', 'id' => 'e1-3', 'value' => 'Q1: 2026/01 & 2026/02'])
+            ->andReturn(['snapshot' => $page]);
+        $browser->shouldReceive('guidedEvents')->times(9)->with('guided')->andReturn([]);
+        $browser->shouldReceive('close')->once()->with('guided')->andReturn(['artifacts' => []]);
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('forUser')->once()->andReturnSelf();
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturn([
+            'assistant' => 't1',
+            'calls' => [
+                ['id' => 'c1', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => '#filter-input', 'value' => 'x']],
+                ['id' => 'c2', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => 'e1-99', 'value' => 'x']],
+                ['id' => 'c3', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => 'e1-2', 'value' => 'abc']],
+                ['id' => 'c4', 'name' => 'interact', 'arguments' => ['action' => 'press', 'role_or_selector' => 'e1-1', 'value' => 'ArrowRight']],
+                ['id' => 'c5', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => 'e1-3', 'value' => 'Q9: Unknown']],
+                ['id' => 'c6', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => 'e1-1', 'value' => '<script>alert(1)</script>']],
+                ['id' => 'c7', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => 'e1-1', 'value' => 'javascript:alert(1)']],
+                ['id' => 'c8', 'name' => 'navigate', 'arguments' => ['url' => 'https://demo.example.test/hidden']],
+                ['id' => 'c9', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => 'e1-1', 'value' => 'due:2026/12/31 status=open! #1 50%? a&b;']],
+                ['id' => 'c10', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => 'e1-3', 'value' => ' Q1: 2026/01 & 2026/02 ']],
+            ],
+        ]);
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturnUsing(function (string $system, string $initial, array $history): array {
+            $results = array_column($history[0]['results'], 'output', 'id');
+            $this->assertSame('invalid_element_selector', $results['c1']['code']);
+            $this->assertSame('role_or_selector', $results['c1']['field']);
+            $this->assertSame('#filter-input', $results['c1']['actual']);
+            $this->assertNotEmpty($results['c1']['corrective_hint']);
+
+            $this->assertSame('stale_element_ref', $results['c2']['code']);
+            $this->assertSame('password_field_blocked', $results['c3']['code']);
+            $this->assertSame('invalid_press_key', $results['c4']['code']);
+            $this->assertSame(['Enter', 'Tab', 'Escape', 'Space', 'ArrowDown', 'ArrowUp'], $results['c4']['limit_or_allowed']);
+
+            $this->assertSame('invalid_select_option', $results['c5']['code']);
+            $this->assertSame(['Q1: 2026/01 & 2026/02', 'Q2: 2026/03 & 2026/04'], $results['c5']['limit_or_allowed']);
+
+            $this->assertSame('invalid_synthetic_input', $results['c6']['code']);
+            $this->assertSame('invalid_synthetic_input', $results['c7']['code']);
+            $this->assertSame('unvisited_navigate_url', $results['c8']['code']);
+            $this->assertArrayNotHasKey('error', $results['c9']);
+            $this->assertArrayNotHasKey('error', $results['c10']);
+
+            throw new \RuntimeException('Rate limited mid-session', 429);
+        });
+        $model->shouldReceive('switchToolFallback')->once()->andReturnTrue();
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturnUsing(function (string $system, string $initial): array {
+            $decoded = json_decode($initial, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertCount(5, $decoded['recent_tool_error_lessons']);
+            $this->assertSame(['invalid_press_key', 'invalid_select_option', 'invalid_synthetic_input', 'invalid_synthetic_input', 'unvisited_navigate_url'], array_column($decoded['recent_tool_error_lessons'], 'code'));
+
+            return ['assistant' => 't3', 'calls' => [['name' => 'finish_qa', 'arguments' => ['summary' => 'Recovered and completed review.']]]];
+        });
+
+        $result = app(GuidedBrowserReview::class)->review($run, fn () => null, fn () => null);
+        $this->assertSame('Recovered and completed review.', $result['summary']);
+    }
 }

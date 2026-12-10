@@ -559,4 +559,116 @@ class ModelClientTest extends TestCase
         Http::assertSentCount(1);
         Sleep::assertNeverSlept();
     }
+
+    public function test_server_gemini_rotates_and_records_calm_activity_on_503_unavailable_and_429_rate_limit(): void
+    {
+        Sleep::fake(syncWithCarbon: true);
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+            'autoqa.gemini_api_keys' => ['slot-key-1'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        Http::fake([
+            $gateway => Http::sequence()
+                ->push(['error' => ['status' => 503, 'issue' => 'unavailable', 'retry_after' => 30]])
+                ->push(['assistant' => '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}', 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]])
+                ->push(['error' => ['status' => 429, 'issue' => 'rate_limit', 'retry_after' => 60]]),
+        ]);
+
+        [$result, $entries] = Context::scope(function (): array {
+            app(RunActivityFeed::class)->reset();
+            $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+            $deadline = microtime(true) + 120;
+            $first = $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), $deadline, static fn () => null);
+            $entriesAfterRotate = app(RunActivityFeed::class)->entries();
+            try {
+                $model->toolTurn('Inspect', '{}', [['assistant' => $first['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['ok' => true]]]]], GuidedBrowserReview::tools(), $deadline, static fn () => null);
+                $this->fail('Expected 429 on pinned slot.');
+            } catch (RuntimeException) {
+                $this->assertSame('rate_limit', $model->toolFailure());
+                $this->assertFalse($model->switchToolFallback());
+            }
+
+            return [$first, $entriesAfterRotate];
+        }, hidden: ['qa_run_id' => 777, 'qa_tool_stage' => 'browser_tool_turn', 'qa_model_attempts' => []]);
+
+        $this->assertSame('inspect_page', $result['calls'][0]['name']);
+        $this->assertCount(2, $entries);
+        $this->assertSame('done', $entries[0]['status']);
+        $this->assertSame('Model busy (503) — switching model', $entries[0]['detail']);
+        $this->assertSame('done', $entries[1]['status']);
+    }
+
+    public function test_server_gemini_switches_tool_fallback_on_mid_session_503_unavailable(): void
+    {
+        Sleep::fake(syncWithCarbon: true);
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+            'autoqa.gemini_api_keys' => ['slot-key-1'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        Http::fake([
+            $gateway => Http::sequence()
+                ->push(['assistant' => '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}', 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]])
+                ->push(['error' => ['status' => 503, 'issue' => 'unavailable', 'retry_after' => 25]])
+                ->push(['assistant' => '{"role":"model","parts":[{"functionCall":{"name":"finish_qa","args":{"summary":"Ok"}}}]}', 'calls' => [['name' => 'finish_qa', 'id' => null, 'arguments' => ['summary' => 'Ok']]]]),
+        ]);
+
+        $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+        $deadline = microtime(true) + 120;
+        $first = $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), $deadline, static fn () => null);
+        try {
+            $model->toolTurn('Inspect', '{}', [['assistant' => $first['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['ok' => true]]]]], GuidedBrowserReview::tools(), $deadline, static fn () => null);
+            $this->fail('Expected 503 on pinned slot.');
+        } catch (RuntimeException) {
+            $this->assertSame('unavailable', $model->toolFailure());
+            $this->assertTrue($model->switchToolFallback());
+        }
+
+        $rotated = $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), $deadline, static fn () => null);
+        $this->assertSame('finish_qa', $rotated['calls'][0]['name']);
+        Sleep::assertNeverSlept();
+    }
+
+    public function test_compatible_tool_turn_maps_503_to_unavailable_and_retries_within_wait_cap(): void
+    {
+        Sleep::fake(syncWithCarbon: true);
+        Http::fake([
+            'https://api.openai.com/v1/chat/completions' => Http::sequence()
+                ->push(['error' => 'overloaded'], 503, ['Retry-After' => '3'])
+                ->push(['choices' => [['message' => ['role' => 'assistant', 'tool_calls' => [[
+                    'id' => 'c1', 'type' => 'function', 'function' => ['name' => 'search_source', 'arguments' => '{"query":"Home"}'],
+                ]]]]]])
+                ->push(['error' => 'overloaded'], 503, ['Retry-After' => '30']),
+        ]);
+        $user = new User(['model_provider' => 'openai', 'model_name' => 'gpt-4o-mini', 'model_api_key' => 'sk-test-key']);
+
+        [$result, $entries] = Context::scope(function () use ($user): array {
+            app(RunActivityFeed::class)->reset();
+            $model = (new ModelClient)->forUser($user);
+            $ok = $model->toolTurn('Repair', '{}', [], [], microtime(true) + 120, static fn () => null);
+
+            return [$ok, app(RunActivityFeed::class)->entries()];
+        }, hidden: ['qa_run_id' => 778, 'qa_tool_stage' => 'repair_tool_turn', 'qa_model_attempts' => []]);
+
+        $this->assertSame('search_source', $result['calls'][0]['name']);
+        $this->assertCount(2, $entries);
+        $this->assertSame('done', $entries[0]['status']);
+        $this->assertSame('Provider busy (503) — retrying in 3s', $entries[0]['detail']);
+
+        $client = (new ModelClient)->forUser($user);
+        try {
+            $client->toolTurn('Repair', '{}', [], [], microtime(true) + 120, static fn () => null);
+            $this->fail('Expected 503 when Retry-After exceeds cap.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame(503, $exception->getCode());
+            $this->assertSame('unavailable', $client->toolFailure());
+        }
+    }
 }

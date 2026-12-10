@@ -244,7 +244,7 @@ class ModelClient
                     }
                     $error = $result['error'] ?? null;
                     $status = $error['status'] ?? null;
-                    $issue = $error['issue'] ?? null;
+                    $issue = $error['issue'] ?? ($status === 503 ? 'unavailable' : ($status === 429 ? 'rate_limit' : null));
                     $assistant = $result['assistant'] ?? null;
                     $calls = $result['calls'] ?? [];
                     if (is_string($assistant) && $this->containsCredential($assistant)) {
@@ -270,11 +270,6 @@ class ModelClient
 
                         return ['assistant' => $assistant, 'calls' => $calls];
                     }
-                    $feed?->finishThinking($thinkingId, null, 'error', match ($issue) {
-                        'rate_limit' => 'Rate limited',
-                        'timeout' => 'Timed out',
-                        default => 'Unavailable',
-                    });
                     $this->toolFailure = $issue ?? 'model_returned_no_calls';
                     $lastFailure = new RuntimeException(match ($issue) {
                         'invalid_gateway_request', 'invalid_gateway_history' => 'TRACE rejected the native tool request locally.',
@@ -284,11 +279,13 @@ class ModelClient
                         'model_unavailable' => 'Google could not find the configured model for this project.',
                         'failed_precondition' => 'Google reported a project prerequisite.',
                         'rate_limit' => 'Google rate limited this model request.',
+                        'unavailable' => 'The Google model is temporarily unavailable.',
                         'timeout' => 'The Google model timed out.',
                         default => 'Google did not return a usable native tool call.',
                     }, $status ?? ($error === null ? 460 : 0));
                     if (in_array($issue, ['region_unavailable', 'billing_required'], true)) {
                         $this->toolGooglePermanentFailure = true;
+                        $feed?->finishThinking($thinkingId, null, 'error', 'Unavailable');
 
                         break 3;
                     }
@@ -297,27 +294,41 @@ class ModelClient
                     } elseif ($status === 429 || $issue === 'rate_limit') {
                         $cooldownSeconds = max(45, min(3600, (int) ($error['retry_after'] ?? 0)));
                         $this->toolGeminiCooldowns[$slotKey] = $this->cooldownClock() + $cooldownSeconds;
-                    } elseif (in_array($status, [500, 502, 503, 504], true) || in_array($issue, ['timeout', 'provider_error'], true)) {
+                    } elseif (in_array($status, [500, 502, 503, 504], true) || in_array($issue, ['unavailable', 'timeout', 'provider_error'], true)) {
                         $cooldownSeconds = max(20, min(300, (int) ($error['retry_after'] ?? 0)));
                         $this->toolGeminiCooldowns[$slotKey] = $this->cooldownClock() + $cooldownSeconds;
                     }
                     $delay = max((2 ** ($attempt + 1)) * 1000, (int) ($error['retry_after'] ?? 0) * 1000);
-                    $retryableHttp = in_array($status, [429, 500, 502, 503, 504], true);
+                    $retryableHttp = in_array($status, [429, 500, 502, 503, 504], true) || in_array($issue, ['rate_limit', 'unavailable'], true);
                     $retryableTransport = $issue === 'timeout' || ($status === null && $issue === 'provider_error');
-                    if (! $retryableHttp && ! $retryableTransport) {
-                        break;
+                    $canRetrySameSlot = $attempt < $retries
+                        && ($retryableHttp || $retryableTransport)
+                        && ! ($issue === 'timeout' && (($this->toolGemini !== null && $this->hasAvailableToolGemini($model, $slot))
+                            || $attempt >= 1 || ($deadline - microtime(true)) < 30))
+                        && ! ($this->toolGemini !== null && (in_array($status, [429, 503], true) || in_array($issue, ['rate_limit', 'unavailable'], true)) && $delay > 15_000 && $this->hasAvailableToolGemini($model, $slot));
+                    $effectiveWaitMs = $canRetrySameSlot ? $this->plannedToolWaitMs($slotKey, $delay, google: true) : 0;
+                    $willRetrySameSlot = $canRetrySameSlot
+                        && $delay <= self::MAX_TOOL_RETRY_WAIT_MS
+                        && $effectiveWaitMs <= self::MAX_TOOL_RETRY_WAIT_MS
+                        && microtime(true) + ($effectiveWaitMs / 1000.0) < $deadline;
+                    $willRotate = ! $willRetrySameSlot
+                        && $this->provider === 'server_gemini'
+                        && ! $this->toolGooglePermanentFailure
+                        && ($this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady());
+                    if (in_array($issue, ['rate_limit', 'unavailable'], true) || in_array($status, [429, 503], true)) {
+                        $isRateLimit = $status === 429 || $issue === 'rate_limit';
+                        if ($willRetrySameSlot) {
+                            $waitSeconds = (int) max(1, round($effectiveWaitMs / 1000.0));
+                            $feed?->finishThinking($thinkingId, null, 'done', ($isRateLimit ? 'Rate limited — retrying in ' : 'Model busy (503) — retrying in ').$waitSeconds.'s');
+                        } elseif ($willRotate) {
+                            $feed?->finishThinking($thinkingId, null, 'done', $isRateLimit ? 'Rate limited — switching model' : 'Model busy (503) — switching model');
+                        } else {
+                            $feed?->finishThinking($thinkingId, null, 'error', $isRateLimit ? 'Rate limited' : 'Temporarily unavailable');
+                        }
+                    } else {
+                        $feed?->finishThinking($thinkingId, null, 'error', $issue === 'timeout' ? 'Timed out' : 'Unavailable');
                     }
-                    if ($issue === 'timeout' && (($this->toolGemini !== null && $this->hasAvailableToolGemini($model, $slot))
-                        || $attempt >= 1 || ($deadline - microtime(true)) < 30)) {
-                        break;
-                    }
-                    if ($this->toolGemini !== null && $status === 429 && $delay > 15_000 && $this->hasAvailableToolGemini($model, $slot)) {
-                        break;
-                    }
-                    $effectiveWaitMs = $this->plannedToolWaitMs($slotKey, $delay, google: true);
-                    if ($delay > self::MAX_TOOL_RETRY_WAIT_MS
-                        || $effectiveWaitMs > self::MAX_TOOL_RETRY_WAIT_MS
-                        || microtime(true) + ($effectiveWaitMs / 1000.0) >= $deadline) {
+                    if (! $willRetrySameSlot) {
                         break;
                     }
                 }
@@ -325,7 +336,7 @@ class ModelClient
                     break 2;
                 }
                 if (! in_array($status, [401, 403, 404, 429, 500, 502, 503, 504], true)
-                    && ! in_array($issue, ['timeout', 'failed_precondition'], true)
+                    && ! in_array($issue, ['timeout', 'failed_precondition', 'rate_limit', 'unavailable'], true)
                     && ! ($status === null && $issue === 'provider_error')) {
                     throw $lastFailure;
                 }
@@ -350,7 +361,7 @@ class ModelClient
     public function switchToolFallback(): bool
     {
         if ($this->provider !== 'server_gemini'
-            || ! in_array($this->toolFailure, ['region_unavailable', 'billing_required', 'model_unavailable', 'rate_limit', 'timeout', 'provider_error', 'failed_precondition'], true)) {
+            || ! in_array($this->toolFailure, ['region_unavailable', 'billing_required', 'model_unavailable', 'rate_limit', 'unavailable', 'timeout', 'provider_error', 'failed_precondition'], true)) {
             return false;
         }
         if (! $this->useSenopatiTools) {
@@ -494,18 +505,43 @@ class ModelClient
                 400, 422 => 'upstream_tool_schema',
                 404 => 'model_unavailable',
                 429 => 'rate_limit',
+                503 => 'unavailable',
                 default => $response->successful() ? null : 'provider_error',
             };
-            $feed?->finishThinking($thinkingId, null, $response->successful() ? 'done' : 'error', $response->successful() ? null : 'HTTP '.$status);
+            $retryAfter = trim((string) $response->header('Retry-After'));
+            $seconds = ctype_digit($retryAfter) ? (int) $retryAfter : ($retryAfter !== '' ? (strtotime($retryAfter) ?: 0) - time() : 0);
+            $delay = max((2 ** ($attempt + 1)) * 1000, max(0, min(86400, $seconds)) * 1000);
+            $willRetry = $attempt < 2
+                && in_array($status, [429, 500, 502, 503, 504], true)
+                && $delay <= self::MAX_TOOL_RETRY_WAIT_MS
+                && microtime(true) + $delay / 1000 < $deadline;
+            $canFallbackToGemini = ! $willRetry
+                && $this->provider === 'server_gemini'
+                && $this->useSenopatiTools
+                && in_array($status, [429, 503], true)
+                && $this->hasAvailableToolGemini();
+            if ($response->successful()) {
+                $feed?->finishThinking($thinkingId, null, 'done');
+            } elseif ($willRetry && in_array($status, [429, 503], true)) {
+                $waitSeconds = (int) max(1, round($delay / 1000.0));
+                $feed?->finishThinking($thinkingId, null, 'done', ($status === 429 ? 'Rate limited — retrying in ' : 'Provider busy (503) — retrying in ').$waitSeconds.'s');
+            } elseif ($canFallbackToGemini) {
+                $feed?->finishThinking($thinkingId, null, 'done', $status === 429 ? 'Rate limited — switching model' : 'Provider busy (503) — switching model');
+            } else {
+                $feed?->finishThinking($thinkingId, null, 'error', match ($status) {
+                    429 => 'Rate limited',
+                    503 => 'Temporarily unavailable',
+                    default => 'HTTP '.$status,
+                });
+            }
             $this->recordDecision($response->successful() ? 'completed' : 'http_error', $provider, $model, null, $started, $status,
                 $response->json($anthropic ? 'stop_reason' : 'choices.0.finish_reason'), $response->header('x-request-id'),
-                $status === 429 ? 'rate_limit' : null);
-            $retryAfter = $response->header('Retry-After');
-            $seconds = ctype_digit($retryAfter) ? (int) $retryAfter : (strtotime($retryAfter) ?: 0) - time();
-            $delay = max((2 ** ($attempt + 1)) * 1000, max(0, min(86400, $seconds)) * 1000);
-            if (! in_array($status, [429, 500, 502, 503, 504], true)
-                || $delay > self::MAX_TOOL_RETRY_WAIT_MS
-                || microtime(true) + $delay / 1000 >= $deadline) {
+                match ($status) {
+                    429 => 'rate_limit',
+                    503 => 'unavailable',
+                    default => null,
+                });
+            if (! $willRetry) {
                 break;
             }
         }

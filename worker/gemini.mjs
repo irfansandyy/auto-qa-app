@@ -80,7 +80,8 @@ function briefError(error, retryAfter) {
   const status = Number(error.status) || null;
   const issue = /user location is not supported|location is not supported/i.test(body) ? 'region_unavailable'
     : status === 429 ? 'rate_limit'
-      : /bill(?:ing)?\b/i.test(body) && (status === 400 || status === 403) ? 'billing_required'
+      : status === 503 ? 'unavailable'
+        : /bill(?:ing)?\b/i.test(body) && (status === 400 || status === 403) ? 'billing_required'
         : status === 404 ? 'model_unavailable'
           : /FAILED_PRECONDITION/i.test(body) ? 'failed_precondition'
             : status === 400 && /schema|functionDeclaration|functionResponse|thought.?signature/i.test(body) ? 'upstream_tool_schema'

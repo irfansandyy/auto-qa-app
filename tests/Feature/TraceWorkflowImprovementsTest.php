@@ -356,4 +356,55 @@ class TraceWorkflowImprovementsTest extends TestCase
         $this->assertSame([], $result['files']);
         $this->assertSame('provider_timeout', $result['reason']);
     }
+
+    public function test_native_repair_preserves_tool_error_lessons_across_fallback_and_maps_unavailable_to_provider_unavailable(): void
+    {
+        $owner = User::factory()->create(['model_provider' => 'server_gemini']);
+        $project = Project::factory()->for($owner)->local()->publishing()->create([
+            'repository_url' => self::REPOSITORY,
+            'deployed_sha' => self::SHA,
+        ]);
+        $run = QaRun::factory()->for($project)->create(['base_sha' => self::SHA, 'run_mode' => QaRun::CHECK_AND_FIX]);
+        $run->findings()->create([
+            'title' => 'Sort regression',
+            'severity' => 'medium',
+            'status' => 'observed',
+            'expected' => 'Chronological order',
+            'actual' => 'Alphabetical order',
+            'evidence' => ['sector' => 'backend', 'rule' => 'model_observed_defect'],
+        ]);
+
+        $this->mock(GitHubAppClient::class);
+        $tree = [['path' => 'app/Http/Controllers/HomeController.php', 'size' => 30]];
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturn([
+            'assistant' => 'a1',
+            'calls' => [
+                ['id' => 'c1', 'name' => 'read_source', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php', 'lines' => 200]],
+                ['id' => 'c2', 'name' => 'search_source', 'arguments' => ['query' => '', 'paths' => ['app/Http/Controllers/HomeController.php']]],
+                ['id' => 'c3', 'name' => 'stage_edit', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php', 'before' => 'a', 'after' => 'b', 'finding_ids' => [999]]],
+                ['id' => 'c4', 'name' => 'verify_candidate', 'arguments' => []],
+                ['id' => 'c5', 'name' => 'read_source', 'arguments' => ['path' => 'app/Missing.php']],
+                ['id' => 'c6', 'name' => 'unknown_tool_call', 'arguments' => []],
+            ],
+        ]);
+        $model->shouldReceive('toolTurn')->once()->ordered()->andThrow(new \RuntimeException('Model temporarily unavailable', 503));
+        $model->shouldReceive('switchToolFallback')->once()->andReturnTrue();
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturnUsing(function (string $system, string $initial): array {
+            $decoded = json_decode($initial, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertCount(5, $decoded['recent_tool_error_lessons']);
+            $this->assertSame(['invalid_arguments', 'invalid_finding_ids', 'empty_candidate', 'path_unavailable', 'unknown_tool'], array_column($decoded['recent_tool_error_lessons'], 'code'));
+
+            throw new \RuntimeException('Fallback model temporarily unavailable', 503);
+        });
+        $model->shouldReceive('toolFailure')->once()->andReturn('unavailable');
+
+        $result = app(NativeRepair::class)->propose($run, $model, $tree, [], fn () => null, fn () => ['status' => 'pending']);
+
+        $this->assertSame([], $result['files']);
+        $this->assertSame('provider_unavailable', $result['reason']);
+        $this->assertNotSame('qa-workflow.repair_reasons.provider_unavailable', __('qa-workflow.repair_reasons.provider_unavailable', [], 'en'));
+        $this->assertNotSame('qa-workflow.repair_reasons.provider_unavailable', __('qa-workflow.repair_reasons.provider_unavailable', [], 'id'));
+    }
 }
