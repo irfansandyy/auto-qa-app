@@ -122,17 +122,19 @@ services:
   sandbox-daemon:
     logging: *trace-logging
     image: docker:27-dind
+    hostname: sandbox-daemon
     privileged: true
     restart: unless-stopped
     mem_limit: 4g
     environment:
       DOCKER_TLS_CERTDIR: /certs
+      DOCKER_TLS_SAN: DNS:sandbox-daemon
     volumes:
       - sandbox_docker_certs:/certs/client
       - sandbox_docker_data:/var/lib/docker
       - sandbox_workspaces:/var/autoqa-sandboxes
     healthcheck:
-      test: ["CMD-SHELL", "DOCKER_HOST=tcp://127.0.0.1:2376 DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH=/certs/client docker info >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "DOCKER_HOST=tcp://sandbox-daemon:2376 DOCKER_TLS_VERIFY=1 DOCKER_CERT_PATH=/certs/client docker info >/dev/null 2>&1"]
       interval: 5s
       timeout: 5s
       retries: 24
