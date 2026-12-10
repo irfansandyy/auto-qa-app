@@ -635,6 +635,7 @@ class QaAgent
             $linkLimit = 0;
         }
         $knownRegressions = $linkLimit > 0 ? app(ProjectQaMemory::class)->regressionPages($run) : [];
+        $commitPriority = $linkLimit > 0 ? $this->commitLinkPriority($run, $sourceSha) : [];
 
         while (true) {
             $snapshot = $state['snapshot'];
@@ -692,7 +693,7 @@ class QaAgent
             if ($followedLinks >= $linkLimit) {
                 break;
             }
-            $link = $this->nextAutomaticLink($snapshot, $origin, $visited, GuidedRunInput::guidance($run->guidance), $knownRegressions);
+            $link = $this->nextAutomaticLink($snapshot, $origin, $visited, GuidedRunInput::guidance($run->guidance), $knownRegressions, $commitPriority);
             if ($link === null) {
                 break;
             }
@@ -800,13 +801,62 @@ class QaAgent
     }
 
     /**
+     * @return array{recheck_issues?: array<string, true>, recheck_passed?: array<string, true>, yet_to_test?: array<string, true>, already_passed?: array<string, true>}
+     */
+    private function commitLinkPriority(QaRun $run, ?string $sourceSha): array
+    {
+        $context = app(ProjectQaMemory::class)->commitAwareContext($run, $sourceSha);
+        $alreadyPassed = [];
+        foreach ($context['already_passed_this_commit'] ?? [] as $item) {
+            if (is_string($item['url'] ?? null)) {
+                $alreadyPassed[$item['url']] = true;
+            }
+        }
+
+        $recheckIssues = [];
+        $recheckPassed = [];
+        foreach ($context['needs_recheck_for_new_commit'] ?? [] as $item) {
+            $url = $item['url'] ?? null;
+            if (! is_string($url) || isset($alreadyPassed[$url])) {
+                continue;
+            }
+            if (in_array($item['prior_outcome'] ?? null, ['diagnosed', 'fixed', 'failed'], true)) {
+                $recheckIssues[$url] = true;
+            } else {
+                $recheckPassed[$url] = true;
+            }
+        }
+
+        $yetToTest = [];
+        foreach ($context['yet_to_be_tested'] ?? [] as $item) {
+            $url = $item['url'] ?? null;
+            if (is_string($url) && ! isset($alreadyPassed[$url])) {
+                $yetToTest[$url] = true;
+            }
+        }
+
+        return [
+            'recheck_issues' => $recheckIssues,
+            'recheck_passed' => $recheckPassed,
+            'yet_to_test' => $yetToTest,
+            'already_passed' => $alreadyPassed,
+        ];
+    }
+
+    /**
      * @param  array<string, true>  $knownRegressions
+     * @param  array{recheck_issues?: array<string, true>, recheck_passed?: array<string, true>, yet_to_test?: array<string, true>, already_passed?: array<string, true>}  $commitPriority
      * @return array{url: string, label: string, target: array}|null
      */
-    private function nextAutomaticLink(array $snapshot, string $origin, array $visited, ?string $guidance, array $knownRegressions): ?array
+    private function nextAutomaticLink(array $snapshot, string $origin, array $visited, ?string $guidance, array $knownRegressions, array $commitPriority = []): ?array
     {
         $terms = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($guidance ?? ''), flags: PREG_SPLIT_NO_EMPTY) ?: [];
         $terms = array_slice(array_unique(array_filter($terms, fn (string $term): bool => mb_strlen($term) >= 4)), 0, 20);
+        $recheckIssues = $commitPriority['recheck_issues'] ?? [];
+        $recheckPassed = $commitPriority['recheck_passed'] ?? [];
+        $yetToTest = $commitPriority['yet_to_test'] ?? [];
+        $alreadyPassed = $commitPriority['already_passed'] ?? [];
+        $hasCommitMemory = $recheckIssues !== [] || $recheckPassed !== [] || $yetToTest !== [] || $alreadyPassed !== [];
         $bestLink = null;
         $bestScore = -1;
         foreach ($snapshot['elements'] ?? [] as $element) {
@@ -827,12 +877,20 @@ class QaAgent
             if (isset($knownRegressions[$url])) {
                 return ['url' => $url, 'label' => $label, 'target' => array_intersect_key($element, array_flip(['id', 'tag', 'role', 'label', 'text', 'type']))];
             }
-            $score = count(array_filter($terms, fn (string $term): bool => str_contains($text, $term)));
+            $tier = match (true) {
+                isset($recheckIssues[$url]) => 4000,
+                isset($recheckPassed[$url]) => 3000,
+                isset($yetToTest[$url]) => 2000,
+                ! isset($alreadyPassed[$url]) => 1000,
+                default => 0,
+            };
+            $termScore = count(array_filter($terms, fn (string $term): bool => str_contains($text, $term)));
+            $score = $tier + ($termScore * 10);
             if ($score > $bestScore) {
                 $bestLink = ['url' => $url, 'label' => $label, 'target' => array_intersect_key($element, array_flip(['id', 'tag', 'role', 'label', 'text', 'type']))];
                 $bestScore = $score;
             }
-            if ($terms === [] && $knownRegressions === []) {
+            if ($terms === [] && $knownRegressions === [] && ! $hasCommitMemory) {
                 break;
             }
         }
@@ -1775,6 +1833,7 @@ class QaAgent
             'failed_rule_count' => count(array_filter($report['rule_results'] ?? [], fn (array $rule): bool => $rule['status'] === 'failed')),
             'duration_ms' => $run->started_at ? (int) $run->started_at->diffInMilliseconds(now()) : null,
         ]);
+        app(ProjectQaMemory::class)->recordRun($run, $this->qaPassword !== null ? [$this->qaPassword] : []);
     }
 
     private function includeModelAttempts(array $report): array
