@@ -224,7 +224,7 @@ export class BrowserManager {
       const labels = [...(element.labels ?? [])].map((label) => label.innerText).join(' ');
       const text = [element.getAttribute('aria-label'), element.innerText, labels, element.name, element.id].filter(Boolean).join(' ').slice(0, 500);
       const password = form?.querySelectorAll('input[type="password"]');
-      const submitLabels = [...(form?.elements ?? [])].filter((field) => field.type === 'submit').map((field) => field.innerText || field.value || field.getAttribute('aria-label')).join(' ');
+      const submitLabels = [...(form?.elements ?? [])].filter((field) => field.type === 'submit').map((field) => field.innerText || field.value || field.getAttribute('aria-label') || field.getAttribute('title')).join(' ');
       const login = form && password?.length === 1
         && (element.formMethod || form.method).toLowerCase() === 'post'
         && /(?:login|log[-_ ]?in|sign[-_ ]?in|masuk|session)/i.test(`${formUrl ?? ''} ${submitLabels}`);
@@ -332,15 +332,16 @@ export class BrowserManager {
         element.setAttribute('data-autoqa-ref', id);
         const labels = element.labels ? [...element.labels].map((label) => label.innerText).join(' ') : '';
         const labelledBy = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/).map((id) => document.getElementById(id)?.innerText ?? '').join(' ');
+        const submitLabel = element.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes(element.type) ? element.value : '';
         elements.push({
           id, tag: element.tagName.toLowerCase(), role: element.getAttribute('role') ?? '',
-          label: short(element.getAttribute('aria-label') || labelledBy || labels || element.getAttribute('placeholder') || element.getAttribute('title'), 160),
+          label: short(element.getAttribute('aria-label') || labelledBy || labels || element.getAttribute('placeholder') || element.getAttribute('title') || submitLabel, 160),
           text: short(element.innerText, 200), type: element.getAttribute('type') ?? '',
           disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'),
           ...(['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName) ? {
             required: Boolean(element.required || element.getAttribute('aria-required') === 'true'),
             has_value: hasValue(element),
-            ...(guided ? { autocomplete: short(element.getAttribute('autocomplete'), 30), placeholder: short(element.getAttribute('placeholder'), 160) } : {}),
+            ...(guided ? { autocomplete: short(element.getAttribute('autocomplete'), 30), placeholder: short(element.getAttribute('placeholder'), 160), name: short(element.getAttribute('name'), 80) } : {}),
           } : {}),
           ...(element.tagName === 'SELECT' ? { options: [...element.options].slice(0, 25).map((option) => ({ value: short(option.value, 160), text: short(option.text, 160) })) } : {}),
           ...((readOnly || guided) && element.tagName === 'A' && !element.hasAttribute('download') && !element.closest('form, [hidden], [inert], [aria-hidden="true"]')
@@ -392,6 +393,7 @@ export class BrowserManager {
       if (session.guided) {
         if (element.placeholder) element.placeholder = this.redact(session, element.placeholder);
         if (element.autocomplete) element.autocomplete = this.redact(session, element.autocomplete);
+        if (element.name) element.name = this.redact(session, element.name);
         for (const option of element.options ?? []) {
           option.value = this.redact(session, option.value);
           option.text = this.redact(session, option.text);

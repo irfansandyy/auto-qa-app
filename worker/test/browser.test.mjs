@@ -171,3 +171,70 @@ test('BrowserManager defaults idleTimeout to 45m and touchActiveSessions refresh
     assert.equal(manager.sessions.size, 1);
   } finally { await manager.shutdown(); }
 });
+
+test('guided observe includes redacted name attribute on form controls and preserves password protections', async () => {
+  const { manager, page } = browserFixture();
+  const makeElement = (attrs, extra = {}) => ({
+    tagName: extra.tagName ?? 'INPUT',
+    type: attrs.type ?? '',
+    innerText: extra.innerText ?? '',
+    value: attrs.value ?? '',
+    disabled: false,
+    required: false,
+    labels: [],
+    options: [],
+    selectedOptions: [],
+    getBoundingClientRect: () => ({ width: 120, height: 32 }),
+    closest: () => null,
+    setAttribute(key, val) { attrs[key] = val; },
+    getAttribute(key) { return attrs[key] ?? null; },
+    ...extra,
+  });
+  const domElements = [
+    makeElement({ type: 'text', name: 'user_login-secret-hint', autocomplete: 'username', placeholder: 'Enter username' }),
+    makeElement({ type: 'password', name: 'password' }),
+    makeElement({ type: 'submit', value: 'Sign in' }),
+  ];
+  const prevDoc = globalThis.document;
+  const prevStyle = globalThis.getComputedStyle;
+  const prevLocation = globalThis.location;
+  globalThis.document = {
+    title: 'Sign in',
+    images: [],
+    body: { innerText: 'Sign in', checkVisibility: () => true },
+    getElementById: () => null,
+    querySelectorAll: (selector) => (selector === '[data-autoqa-ref]' ? [] : domElements),
+  };
+  globalThis.getComputedStyle = () => ({ visibility: 'visible', display: 'block' });
+  globalThis.location = { href: 'http://localhost:8080/login' };
+
+  page.evaluate = async (callback, arg) => callback(arg);
+  page.waitForLoadState = async () => {};
+  page.locator = () => ({
+    async evaluate() {
+      return { type: 'password', text: 'Password password', loginUrl: null, linkUrl: null, credentialField: true };
+    },
+    async fill() {},
+    async count() { return 1; },
+    async ariaSnapshot() { return ''; },
+  });
+  try {
+    const started = await manager.start({ url: 'http://localhost:8080/login', mode: 'local', profile: 'guided' });
+    const session = manager.session(started.session_id);
+    session.secrets.add('secret-hint');
+    const observed = await manager.observe(session);
+    assert.equal(observed.elements[0].name, 'user_login-[redacted]');
+    assert.equal(observed.elements[0].autocomplete, 'username');
+    assert.equal(observed.elements[1].name, 'password');
+    assert.equal(observed.elements[2].label, 'Sign in');
+    await assert.rejects(
+      manager.act(started.session_id, { tool: 'fill', id: observed.elements[1].id, value: 'attempted-password' }),
+      /configured test credential/,
+    );
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.getComputedStyle = prevStyle;
+    globalThis.location = prevLocation;
+    await manager.shutdown();
+  }
+});

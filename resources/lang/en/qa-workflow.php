@@ -159,6 +159,7 @@ return [
         'no_readable_source' => 'No eligible source file was available at the pinned commit.',
         'provider_rejected_tools' => 'The selected model rejected native function calling. Choose a model that supports tools.',
         'provider_rate_limited' => 'The provider rate limit remained in effect after retries.',
+        'provider_unavailable' => 'The model provider was temporarily unavailable (HTTP 503). Retry the run or choose another model in Settings.',
         'tool_gateway_rejected' => 'TRACE rejected the tool request. Share the run link with support.',
         'provider_region_unavailable' => 'The provider does not serve this deployment region. Check the configured model connection.',
         'provider_prerequisite' => 'The provider reported a project prerequisite. Check project access and billing.',

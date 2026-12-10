@@ -159,6 +159,7 @@ return [
         'no_readable_source' => 'Tidak ada berkas sumber yang memenuhi syarat pada commit yang dipilih.',
         'provider_rejected_tools' => 'Model yang dipilih menolak pemanggilan fungsi. Pilih model yang mendukung alat.',
         'provider_rate_limited' => 'Batas laju penyedia masih berlaku setelah percobaan ulang.',
+        'provider_unavailable' => 'Penyedia model sedang tidak tersedia sementara (HTTP 503). Coba jalankan ulang atau pilih model lain di Pengaturan.',
         'tool_gateway_rejected' => 'TRACE menolak permintaan alat. Bagikan tautan pengujian ke dukungan.',
         'provider_region_unavailable' => 'Penyedia tidak melayani wilayah ini. Periksa koneksi model.',
         'provider_prerequisite' => 'Penyedia melaporkan prasyarat proyek. Periksa akses dan penagihan proyek.',
