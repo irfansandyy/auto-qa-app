@@ -76,7 +76,10 @@
 
 @if ($verification)
     <details class="result-details">
-        <summary>{{ __('ui.verification_results') }}</summary>
+        <summary>
+            <span>{{ __('ui.verification_results') }}</span>
+            <x-icon name="expand-more" class="dropdown-indicator" />
+        </summary>
         <p class="field-hint">{{ __('run-results.verification.'.(($verification['passed'] ?? null) === true ? 'passed' : 'incomplete')) }}</p>
         <dl class="repair-verification-list">
             @foreach (__('run-results.gates') as $gate => $label)

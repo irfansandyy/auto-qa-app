@@ -10,6 +10,7 @@
         <summary>
             <span>{{ __('qa-workflow.rule_results') }}</span>
             <span class="rule-summary-counts">{{ __('qa-workflow.rule_summary_counts', ['passed' => $passedCount, 'failed' => $failedCount, 'skipped' => $skippedCount]) }}</span>
+            <x-icon name="expand-more" class="dropdown-indicator" />
         </summary>
         <ul class="rule-result-list">
             @foreach ($executableResults as $rule)

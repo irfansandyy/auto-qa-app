@@ -139,7 +139,10 @@
     </section>
 
     <details class="run-help setup-help" wire:ignore.self>
-        <summary>{{ __('ui.before_starting') }}</summary>
+        <summary>
+            <span>{{ __('ui.before_starting') }}</span>
+            <x-icon name="expand-more" class="dropdown-indicator" />
+        </summary>
         <div class="disclosure-body">
             <p>{{ __('ui.permission_hint') }} {{ __('dashboard-panels.project.run_focus_help') }}</p>
             <h3>{{ __('ui.repository_access') }}</h3>
