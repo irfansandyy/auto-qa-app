@@ -11,7 +11,9 @@ use RuntimeException;
 
 final class NativeRepair
 {
-    private const MAX_CALLS = 24;
+    private const MAX_CALLS = 48;
+
+    private const MAX_TURNS = 32;
 
     private const MAX_FILE_BYTES = 32_768;
 
@@ -46,6 +48,8 @@ final class NativeRepair
     private ?array $decision = null;
 
     private string $lastReason = 'no_edit_staged';
+
+    private ?string $providerReason = null;
 
     public function __construct(
         private GitHubAppClient $github,
@@ -97,13 +101,15 @@ final class NativeRepair
             'guidance' => GuidedRunInput::guidance($run->guidance),
             'reserved_paths' => array_slice($reserved, 0, 24), 'verification' => $this->verificationCapability($run),
         ], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
-        $deadline = Context::getHidden('qa_repair_deadline', microtime(true) + max(10, min(600, (int) config('autoqa.model_repair_timeout', 600))));
+        $this->lastReason = 'no_edit_staged';
+        $this->providerReason = null;
+        $deadline = Context::getHidden('qa_repair_deadline', microtime(true) + max(10, min(3000, (int) config('autoqa.model_repair_timeout', 1800))));
         $calls = 0;
         $history = [];
         $responses = [];
         $verified = [];
         Context::addHidden('qa_tool_stage', 'repair_tool_turn');
-        for ($turnNumber = 0; $turnNumber < 16 && $calls < self::MAX_CALLS && $this->decision === null && microtime(true) < $deadline; $turnNumber++) {
+        for ($turnNumber = 0; $turnNumber < self::MAX_TURNS && $calls < self::MAX_CALLS && $this->decision === null && microtime(true) < $deadline; $turnNumber++) {
             $assertActive();
             try {
                 $turn = $model->toolTurn(self::INSTRUCTIONS, $initial, $history, self::tools(), $deadline, $assertActive);
@@ -120,7 +126,7 @@ final class NativeRepair
 
                     continue;
                 }
-                $this->lastReason = match ($model->toolFailure()) {
+                $this->providerReason = match ($model->toolFailure()) {
                     'invalid_gateway_request', 'invalid_gateway_history' => 'tool_gateway_rejected',
                     'upstream_tool_schema', 'invalid_request' => 'provider_rejected_tools',
                     'region_unavailable' => 'provider_region_unavailable',
@@ -135,11 +141,11 @@ final class NativeRepair
                         default => microtime(true) >= $deadline ? 'repair_budget' : 'provider_interrupted',
                     },
                 };
-                RunDiagnostics::event($run, 'repair_model', $this->lastReason, ['calls' => $calls]);
+                RunDiagnostics::event($run, 'repair_model', $this->providerReason, ['calls' => $calls]);
                 break;
             }
             if ($turn['calls'] === []) {
-                $this->lastReason = 'model_returned_no_calls';
+                $this->providerReason = 'model_returned_no_calls';
                 break;
             }
 
@@ -174,6 +180,9 @@ final class NativeRepair
                         if ($id !== null) {
                             $responses[$id][$key] = $output;
                         }
+                        if (! isset($output['error'])) {
+                            $this->lastReason = 'no_edit_staged';
+                        }
                         $feed->finishTool(
                             $toolEntryId,
                             isset($output['error']) ? 'error' : 'done',
@@ -200,15 +209,19 @@ final class NativeRepair
             }
             $history[] = ['assistant' => $turn['assistant'], 'results' => $results];
         }
-        if ($this->files === [] && $this->decision === null && microtime(true) >= $deadline && $this->lastReason === 'no_edit_staged') {
-            $this->lastReason = 'repair_budget';
-        }
+        $reason = match (true) {
+            $this->files !== [] => 'candidate_retained',
+            $this->providerReason !== null => $this->providerReason,
+            $this->decision !== null => 'no_edit_staged',
+            microtime(true) >= $deadline || $calls >= self::MAX_CALLS || $turnNumber >= self::MAX_TURNS => 'repair_budget',
+            default => $this->lastReason,
+        };
 
         return [
             'files' => $this->files, 'test' => $this->test, 'diagnosis' => $this->decision['diagnosis'] ?? null,
             'attempted' => array_values($this->attempted),
             'addressed' => $this->decision['finding_ids'] ?? [],
-            'reason' => $this->files !== [] ? 'candidate_retained' : $this->lastReason,
+            'reason' => $reason,
         ];
     }
 

@@ -83,7 +83,8 @@ class ExecuteQaRunTest extends TestCase
         $firstJob = new ExecuteQaRun($first->id);
         $secondJob = (new ExecuteQaRun($second->id))->withFakeQueueInteractions();
         $middleware = $secondJob->middleware()[0];
-        $lock = Cache::lock($firstJob->middleware()[0]->getLockKey($firstJob), 1860);
+        $lock = Cache::lock($firstJob->middleware()[0]->getLockKey($firstJob), 3720);
+        $this->assertSame(3720, $middleware->expiresAfter);
         $this->assertTrue($lock->get());
         $executed = false;
 
@@ -109,8 +110,66 @@ class ExecuteQaRunTest extends TestCase
         $payload = json_decode(DB::table('jobs')->where('id', $id)->value('payload'), true, flags: JSON_THROW_ON_ERROR);
 
         $this->assertSame(0, $payload['maxTries']);
-        $this->assertSame(1800, $payload['timeout']);
+        $this->assertSame(3600, $payload['timeout']);
         $this->assertTrue($payload['failOnTimeout']);
         $this->assertSame($run->id, unserialize($payload['data']['command'])->runId);
+    }
+
+    public function test_worker_failure_preserves_progress_feed_into_agent_feed_without_truncating(): void
+    {
+        $this->freezeTime();
+        $feed = [];
+        for ($i = 1; $i <= 43; $i++) {
+            $feed[] = [
+                'id' => 'act-'.$i,
+                'kind' => 'tool',
+                'phase' => 'repair',
+                'status' => 'done',
+                'title' => 'Read file '.$i,
+                'started_at' => now()->subSeconds(60 - $i)->toIso8601String(),
+                'finished_at' => now()->subSeconds(59 - $i)->toIso8601String(),
+            ];
+        }
+        $feed[] = [
+            'id' => 'act-44',
+            'kind' => 'tool',
+            'phase' => 'repair',
+            'status' => 'error',
+            'title' => 'Stage edit',
+            'started_at' => now()->subSeconds(10)->toIso8601String(),
+            'finished_at' => now()->subSeconds(9)->toIso8601String(),
+        ];
+        $feed[] = [
+            'id' => 'act-45',
+            'kind' => 'thinking',
+            'phase' => 'repair',
+            'status' => 'running',
+            'title' => 'Thinking through next repair step',
+            'thought' => 'Still analyzing controller logic.',
+            'started_at' => now()->subSeconds(5)->toIso8601String(),
+            'finished_at' => null,
+        ];
+        $run = QaRun::factory()->create([
+            'status' => 'repairing',
+            'report' => [
+                'setup' => ['mode' => 'check_and_fix'],
+                'progress' => [
+                    'stage' => 'repairing',
+                    'activity' => 'Thinking through next repair step',
+                    'feed' => $feed,
+                ],
+            ],
+        ]);
+
+        (new ExecuteQaRun($run->id))->failed(new RuntimeException('Worker exceeded memory or time limit'));
+
+        $run->refresh();
+        $this->assertSame('failed', $run->status);
+        $this->assertSame(['mode' => 'check_and_fix'], $run->report['setup']);
+        $this->assertCount(45, $run->report['agent_feed']);
+        $this->assertSame('done', $run->report['agent_feed'][0]['status']);
+        $this->assertSame('error', $run->report['agent_feed'][43]['status']);
+        $this->assertSame('error', $run->report['agent_feed'][44]['status']);
+        $this->assertSame(now()->toIso8601String(), $run->report['agent_feed'][44]['finished_at']);
     }
 }

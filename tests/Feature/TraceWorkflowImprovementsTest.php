@@ -9,6 +9,7 @@ use App\Models\QaRun;
 use App\Models\User;
 use App\Services\BrowserWorker;
 use App\Services\GitHub\GitHubAppClient;
+use App\Services\GuidedBrowserReview;
 use App\Services\ModelClient;
 use App\Services\NativeRepair;
 use App\Services\QaAgent;
@@ -355,5 +356,52 @@ class TraceWorkflowImprovementsTest extends TestCase
 
         $this->assertSame([], $result['files']);
         $this->assertSame('provider_timeout', $result['reason']);
+    }
+
+    public function test_guided_browser_review_uses_configured_1200s_and_2400s_time_budgets(): void
+    {
+        $this->assertSame(1200, config('autoqa.model_timeout'));
+        $this->assertSame(1200, config('autoqa.model_idle_timeout'));
+        $this->assertSame(1800, config('autoqa.model_repair_timeout'));
+        $this->assertSame(1200, config('autoqa.browser_review_timeout'));
+        $this->assertSame(2400, config('autoqa.browser_review_extended_timeout'));
+        $this->assertSame(3720, config('queue.connections.database.retry_after'));
+
+        $owner = User::factory()->create([
+            'model_provider' => 'openai',
+            'model_name' => 'gpt-fixture',
+            'model_api_key' => 'fixture-key-123',
+        ]);
+        $project = Project::factory()->for($owner)->local()->create([
+            'website_url' => 'http://127.0.0.1:9000',
+            'repository_url' => null,
+        ]);
+        $snapshot = [
+            'url' => 'http://127.0.0.1:9000',
+            'document_status' => 200,
+            'title' => 'Home',
+            'text' => 'Welcome',
+            'elements' => [],
+        ];
+        $browser = $this->mock(BrowserWorker::class);
+        $browser->shouldReceive('startGuided')->twice()->andReturn(['session_id' => 'guided-budget', 'snapshot' => $snapshot]);
+        $browser->shouldReceive('guidedEvents')->twice()->with('guided-budget')->andReturn([]);
+        $browser->shouldReceive('close')->twice()->with('guided-budget')->andReturn(['artifacts' => []]);
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('forUser')->twice()->andReturnSelf();
+        $model->shouldReceive('toolTurn')->twice()->andReturn([
+            'assistant' => 'done',
+            'calls' => [['id' => 'call_1', 'name' => 'finish_qa', 'arguments' => ['summary' => 'Done.']]],
+        ]);
+
+        $standardRun = QaRun::factory()->for($project)->create(['review_depth' => 'standard']);
+        $extendedRun = QaRun::factory()->for($project)->create(['review_depth' => 'extended']);
+
+        $standard = app(GuidedBrowserReview::class)->review($standardRun, static fn () => null, static fn () => null);
+        $extended = app(GuidedBrowserReview::class)->review($extendedRun, static fn () => null, static fn () => null);
+
+        $this->assertSame(1200, $standard['budget']['time_limit_seconds']);
+        $this->assertSame(2400, $extended['budget']['time_limit_seconds']);
     }
 }

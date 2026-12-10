@@ -153,3 +153,21 @@ test('hardening review exposes allowlisted positive signals only for the rendere
     https: true, hsts: false, nosniff: true, csp: true, frame_restriction: true,
   });
 });
+
+test('BrowserManager defaults idleTimeout to 45m and touchActiveSessions refreshes active sessions', async () => {
+  const { manager } = browserFixture();
+  try {
+    assert.equal(manager.idleTimeout, 45 * 60 * 1000);
+    const { session_id } = await manager.start({ url: 'http://localhost:8080/', mode: 'local' });
+    const session = manager.session(session_id);
+    const staleTimestamp = Date.now() - 10 * 60 * 1000;
+    session.lastUsed = staleTimestamp;
+    manager.idleTimeout = 60 * 1000;
+
+    manager.touchActiveSessions();
+
+    assert.ok(session.lastUsed > staleTimestamp);
+    await manager.expire();
+    assert.equal(manager.sessions.size, 1);
+  } finally { await manager.shutdown(); }
+});

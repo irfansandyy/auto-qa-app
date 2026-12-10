@@ -1234,7 +1234,7 @@ class QaAgent
         $hasPhpunit = in_array('composer.json', array_column($tree, 'path'), true)
             && array_intersect(['phpunit.xml', 'phpunit.xml.dist'], array_column($tree, 'path')) !== [];
         $remainingChecks = 2;
-        $deadline = microtime(true) + max(10, min(600, (int) config('autoqa.model_repair_timeout', 600)));
+        $deadline = microtime(true) + max(10, min(3000, (int) config('autoqa.model_repair_timeout', 1800)));
         Context::addHidden('qa_repair_deadline', $deadline);
 
         $retain = function (array $files, ?string $test, array $findings, bool $verify) use ($run, $sha, $origin, $hasPhpunit, $actions, $fullReplay, $deadline, &$remainingChecks): array {

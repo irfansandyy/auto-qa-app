@@ -71,8 +71,8 @@ class BrowserWorker
             return $this->request('POST', '/internal/gemini-turn', $payload, $timeout + 15);
         }
 
-        $idleTimeout = is_int($payload['idle_timeout'] ?? null) ? $payload['idle_timeout'] : min($timeout, 120);
-        $readTimeout = min($timeout + 15, max(10, $idleTimeout + 15));
+        $idleTimeout = is_int($payload['idle_timeout'] ?? null) ? $payload['idle_timeout'] : min($timeout, 1200);
+        $readTimeout = min($timeout + 15, max(30, $idleTimeout + 15));
         $response = $this->sendWorkerRequest(
             'POST',
             '/internal/gemini-turn',

@@ -172,4 +172,29 @@ class BrowserWorkerTest extends TestCase
             ['type' => 'tool_call', 'name' => 'read_source', 'target' => 'app/Http/Controllers/HomeController.php'],
         ], $events);
     }
+
+    public function test_gemini_turn_aligns_stream_read_timeout_to_1200s_default_and_explicit_idle_timeout(): void
+    {
+        $observed = [];
+        Http::fake(['http://127.0.0.1:3001/internal/gemini-turn' => function ($request, array $options) use (&$observed) {
+            $observed[] = ['timeout' => $options['timeout'], 'read_timeout' => $options['read_timeout'] ?? null];
+
+            return Http::response(
+                json_encode(['type' => 'result', 'turn' => ['assistant' => null, 'calls' => []]], JSON_THROW_ON_ERROR)."\n",
+                200,
+                ['Content-Type' => 'application/x-ndjson'],
+            );
+        }]);
+
+        $worker = new BrowserWorker;
+        $worker->geminiTurn(['model' => 'gemini-4-hydrogen'], 1500, static function (): void {});
+        $worker->geminiTurn(['model' => 'gemini-4-hydrogen', 'idle_timeout' => 1200], 1200, static function (): void {});
+        $worker->geminiTurn(['model' => 'gemini-4-hydrogen', 'idle_timeout' => 5], 120, static function (): void {});
+
+        $this->assertSame([
+            ['timeout' => 1515, 'read_timeout' => 1215],
+            ['timeout' => 1215, 'read_timeout' => 1215],
+            ['timeout' => 135, 'read_timeout' => 30],
+        ], $observed);
+    }
 }

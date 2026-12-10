@@ -133,7 +133,7 @@ class ModelClient
         } catch (\Throwable) {
             throw new RuntimeException(__('model-settings.connection_failed'));
         }
-        $requestTimeout = min(900, max(1, $timeout ?? (int) config('autoqa.model_timeout', 90)));
+        $requestTimeout = min(1200, max(1, $timeout ?? (int) config('autoqa.model_timeout', 1200)));
         $started = hrtime(true);
         if ($this->provider === 'server_gemini') {
             $hasFallback = $this->senopatiReady();
@@ -617,17 +617,15 @@ class ModelClient
 
     private function toolTimeout(float $deadline): int
     {
-        $base = max(1, (int) config('autoqa.model_timeout', 90));
-        $limit = Context::getHidden('qa_tool_stage') === 'repair_tool_turn'
-            ? min(max($base, 480), 600)
-            : min(max($base, 120), 240);
+        $configured = max(1, min(1800, (int) config('autoqa.model_timeout', 1200)));
+        $limit = min(1800, max($configured, 1200));
 
         return min($limit, max(1, (int) floor($deadline - microtime(true))));
     }
 
     private function toolIdleTimeout(int $timeout): int
     {
-        $idle = Context::getHidden('qa_tool_stage') === 'repair_tool_turn' ? 120 : 90;
+        $idle = max(1, min(1200, (int) config('autoqa.model_idle_timeout', 1200)));
 
         return min($timeout, $idle);
     }

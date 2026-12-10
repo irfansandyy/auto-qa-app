@@ -16,8 +16,11 @@ $googleModels = [
 return [
     'model_url' => env('MODEL_URL', 'http://127.0.0.1:11434/v1'),
     'model_name' => env('MODEL_NAME', 'qwen3:1.7b'),
-    'model_timeout' => (int) env('MODEL_TIMEOUT', 90),
-    'model_repair_timeout' => (int) env('MODEL_REPAIR_TIMEOUT', 600),
+    'model_timeout' => (int) env('MODEL_TIMEOUT', 1200),
+    'model_idle_timeout' => (int) env('MODEL_IDLE_TIMEOUT', 1200),
+    'model_repair_timeout' => (int) env('MODEL_REPAIR_TIMEOUT', 1800),
+    'browser_review_timeout' => (int) env('AUTOQA_BROWSER_REVIEW_TIMEOUT', 1200),
+    'browser_review_extended_timeout' => (int) env('AUTOQA_BROWSER_REVIEW_EXTENDED_TIMEOUT', 2400),
     'model_key' => env('MODEL_API_KEY', ''),
     'model_reasoning_effort' => env('MODEL_REASONING_EFFORT'),
     'gemini_tool_pace_ms' => (int) env('GEMINI_TOOL_PACE_MS', 12000),

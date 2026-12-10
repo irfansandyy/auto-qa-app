@@ -9,6 +9,8 @@ use App\Models\Project;
 use App\Models\QaRun;
 use App\Models\User;
 use App\Services\GitHub\GitHubAppClient;
+use App\Services\ModelClient;
+use App\Services\NativeRepair;
 use App\Services\QaAgent;
 use App\Services\RepairSandbox;
 use App\Services\RepositoryAccess;
@@ -170,5 +172,121 @@ class NativeRepairWorkflowTest extends TestCase
         Livewire::actingAs($owner)->test(RepositoryWorkspace::class, ['section' => 'changes', 'projectId' => $project->id, 'runId' => $run->id,
             'candidateId' => $candidate->id])
             ->assertSee($before)->assertSee($after);
+    }
+
+    public function test_native_repair_recovers_from_invalid_arguments_and_reports_no_edit_staged_on_finish(): void
+    {
+        $owner = User::factory()->create(['model_provider' => 'openai', 'model_name' => 'gpt-fixture', 'model_api_key' => 'fixture-key']);
+        $project = Project::factory()->for($owner)->local()->publishing()->create([
+            'repository_url' => 'https://github.com/example/trace-app',
+            'deployed_sha' => str_repeat('b', 40),
+        ]);
+        $run = QaRun::factory()->for($project)->create(['base_sha' => str_repeat('b', 40), 'run_mode' => QaRun::CHECK_AND_FIX]);
+        $run->findings()->create([
+            'title' => 'Controller bug',
+            'severity' => 'medium',
+            'status' => 'observed',
+            'expected' => '200 OK',
+            'actual' => '500 Error',
+            'evidence' => ['sector' => 'backend', 'rule' => 'model_observed_defect'],
+        ]);
+
+        $github = $this->mock(GitHubAppClient::class);
+        $github->shouldReceive('readFiles')->once()->andReturn(['app/Http/Controllers/HomeController.php' => "<?php\nclass HomeController {}\n"]);
+        $tree = [['path' => 'app/Http/Controllers/HomeController.php', 'size' => 32]];
+
+        $turn = 0;
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('toolTurn')->times(3)->andReturnUsing(function () use (&$turn): array {
+            $turn++;
+
+            return match ($turn) {
+                1 => ['assistant' => 'a1', 'calls' => [['id' => 'c1', 'name' => 'read_source', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php', 'start' => 0]]]],
+                2 => ['assistant' => 'a2', 'calls' => [['id' => 'c2', 'name' => 'read_source', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php', 'start' => 1, 'lines' => 20]]]],
+                3 => ['assistant' => 'a3', 'calls' => [['id' => 'c3', 'name' => 'finish_repair', 'arguments' => ['diagnosis' => 'No source edit needed.', 'finding_ids' => []]]]],
+            };
+        });
+
+        $result = app(NativeRepair::class)->propose($run, $model, $tree, [], fn () => null, fn () => ['status' => 'pending']);
+
+        $this->assertSame([], $result['files']);
+        $this->assertSame('no_edit_staged', $result['reason']);
+    }
+
+    public function test_native_repair_recovers_from_invalid_arguments_and_reports_repair_budget_at_32_turn_cap(): void
+    {
+        $owner = User::factory()->create(['model_provider' => 'openai', 'model_name' => 'gpt-fixture', 'model_api_key' => 'fixture-key']);
+        $project = Project::factory()->for($owner)->local()->publishing()->create([
+            'repository_url' => 'https://github.com/example/trace-app',
+            'deployed_sha' => str_repeat('b', 40),
+        ]);
+        $run = QaRun::factory()->for($project)->create(['base_sha' => str_repeat('b', 40), 'run_mode' => QaRun::CHECK_AND_FIX]);
+        $run->findings()->create([
+            'title' => 'Controller bug',
+            'severity' => 'medium',
+            'status' => 'observed',
+            'expected' => '200 OK',
+            'actual' => '500 Error',
+            'evidence' => ['sector' => 'backend', 'rule' => 'model_observed_defect'],
+        ]);
+
+        $github = $this->mock(GitHubAppClient::class);
+        $github->shouldReceive('readFiles')->once()->andReturn(['app/Http/Controllers/HomeController.php' => "<?php\nclass HomeController {}\n"]);
+        $tree = [['path' => 'app/Http/Controllers/HomeController.php', 'size' => 32]];
+
+        $turn = 0;
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('toolTurn')->times(32)->andReturnUsing(function () use (&$turn): array {
+            $turn++;
+            if ($turn === 1) {
+                return ['assistant' => 'a1', 'calls' => [['id' => 'c1', 'name' => 'read_source', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php', 'start' => 0]]]];
+            }
+
+            return ['assistant' => 'a'.$turn, 'calls' => [['id' => 'c'.$turn, 'name' => 'read_source', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php', 'start' => 1, 'lines' => 20]]]];
+        });
+
+        $result = app(NativeRepair::class)->propose($run, $model, $tree, [], fn () => null, fn () => ['status' => 'pending']);
+
+        $this->assertSame([], $result['files']);
+        $this->assertSame('repair_budget', $result['reason']);
+    }
+
+    public function test_native_repair_prioritizes_provider_reason_over_earlier_invalid_arguments(): void
+    {
+        $owner = User::factory()->create(['model_provider' => 'openai', 'model_name' => 'gpt-fixture', 'model_api_key' => 'fixture-key']);
+        $project = Project::factory()->for($owner)->local()->publishing()->create([
+            'repository_url' => 'https://github.com/example/trace-app',
+            'deployed_sha' => str_repeat('b', 40),
+        ]);
+        $run = QaRun::factory()->for($project)->create(['base_sha' => str_repeat('b', 40), 'run_mode' => QaRun::CHECK_AND_FIX]);
+        $run->findings()->create([
+            'title' => 'Controller bug',
+            'severity' => 'medium',
+            'status' => 'observed',
+            'expected' => '200 OK',
+            'actual' => '500 Error',
+            'evidence' => ['sector' => 'backend', 'rule' => 'model_observed_defect'],
+        ]);
+
+        $this->mock(GitHubAppClient::class);
+        $tree = [['path' => 'app/Http/Controllers/HomeController.php', 'size' => 32]];
+
+        $turn = 0;
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('toolTurn')->twice()->andReturnUsing(function () use (&$turn): array {
+            $turn++;
+            if ($turn === 1) {
+                return ['assistant' => 'a1', 'calls' => [['id' => 'c1', 'name' => 'read_source', 'arguments' => ['path' => 'app/Http/Controllers/HomeController.php', 'start' => 0]]]];
+            }
+
+            throw new RuntimeException('Provider timed out');
+        });
+        $model->shouldReceive('switchToolFallback')->once()->andReturnFalse();
+        $model->shouldReceive('toolFailure')->once()->andReturn('timeout');
+
+        $result = app(NativeRepair::class)->propose($run, $model, $tree, [], fn () => null, fn () => ['status' => 'pending']);
+
+        $this->assertSame([], $result['files']);
+        $this->assertSame('provider_timeout', $result['reason']);
     }
 }

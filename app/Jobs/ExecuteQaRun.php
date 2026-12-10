@@ -17,7 +17,7 @@ class ExecuteQaRun implements ShouldQueue
 
     public int $tries = 0;
 
-    public int $timeout = 1800;
+    public int $timeout = 3600;
 
     public bool $failOnTimeout = true;
 
@@ -25,7 +25,7 @@ class ExecuteQaRun implements ShouldQueue
 
     public function middleware(): array
     {
-        return [(new WithoutOverlapping('autoqa-heavy'))->shared()->releaseAfter(10)->expireAfter(1860)];
+        return [(new WithoutOverlapping('autoqa-heavy'))->shared()->releaseAfter(10)->expireAfter(3720)];
     }
 
     public function handle(QaAgent $agent): void
@@ -58,7 +58,25 @@ class ExecuteQaRun implements ShouldQueue
                 $run->update(['status' => $run->pr_url ? 'ready_for_review' : 'ready_to_publish', 'finished_at' => now(),
                     'report' => [...$run->report, 'publication_notice' => __('qa-workflow.publish_interrupted')]]);
             } elseif (in_array($run?->status, ['queued', 'testing', 'diagnosing', 'repairing'], true)) {
-                $run->update(['status' => 'failed', 'error' => 'The background worker stopped or exceeded its time limit. Start a new run after checking the worker.', 'finished_at' => now()]);
+                $finishedAt = now();
+                $report = is_array($run->report) ? $run->report : [];
+                $latestFeed = $report['progress']['feed'] ?? null;
+                $attributes = [
+                    'status' => 'failed',
+                    'error' => 'The background worker stopped or exceeded its time limit. Start a new run after checking the worker.',
+                    'finished_at' => $finishedAt,
+                ];
+                if (is_array($latestFeed) && $latestFeed !== []) {
+                    $finishedAtIso = $finishedAt->toIso8601String();
+                    $report['agent_feed'] = array_map(
+                        static fn (array $entry): array => ($entry['status'] ?? null) === 'running'
+                            ? [...$entry, 'status' => 'error', 'finished_at' => $entry['finished_at'] ?? $finishedAtIso]
+                            : $entry,
+                        array_values(array_filter($latestFeed, 'is_array')),
+                    );
+                    $attributes['report'] = $report;
+                }
+                $run->update($attributes);
             }
         });
     }

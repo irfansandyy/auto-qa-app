@@ -78,12 +78,12 @@ test('the authenticated gateway sends both production tool sets to GenerateConte
     [{ ...tool, parameters: { type: 'object', properties: [] } }],
     [{ ...tool, parameters: { ...tool.parameters, required: ['not_declared'] } }],
     [{ ...tool, parameters: { type: 'object', properties: { nested: { type: 'array' } } } }],
-    ...[{ idle_timeout: 0 }, { idle_timeout: 301 }].map((bad) => null),
+    ...[{ idle_timeout: 0 }, { idle_timeout: 1201 }].map((bad) => null),
   ]) {
     if (malformed === null) continue;
     assert.deepEqual(await turn(malformed), { error: { status: 400, issue: 'invalid_gateway_request' } });
   }
-  assert.equal((await geminiTurn({ ...input, idle_timeout: 301 })).error.issue, 'invalid_gateway_request');
+  assert.equal((await geminiTurn({ ...input, idle_timeout: 1201 })).error.issue, 'invalid_gateway_request');
   assert.equal(requests.length, 2);
 });
 
@@ -310,4 +310,67 @@ test('geminiTurn aborts a stalled transport via its hard timeout guard', { timeo
   }));
 
   assert.deepEqual(result, { error: { status: null, issue: 'timeout' } });
+});
+
+test('geminiTurn accepts 1200s turn/idle timeouts, allows up to 1800s turn, and rejects >1200s idle_timeout', async (t) => {
+  let fetchCalls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    fetchCalls += 1;
+    return sseResponse([
+      { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'finish_qa', args: { summary: 'Done' } } }] }, finishReason: 'STOP' }] },
+    ]);
+  });
+
+  const exact = await geminiTurn({ ...input, timeout: 1200, idle_timeout: 1200 });
+  assert.equal(exact.calls[0].name, 'finish_qa');
+
+  const extendedTurn = await geminiTurn({ ...input, timeout: 1800 });
+  assert.equal(extendedTurn.calls[0].name, 'finish_qa');
+
+  assert.deepEqual(await geminiTurn({ ...input, timeout: 1200, idle_timeout: 1201 }), { error: { status: 400, issue: 'invalid_gateway_request' } });
+  assert.deepEqual(await geminiTurn({ ...input, timeout: 1801, idle_timeout: 1200 }), { error: { status: 400, issue: 'invalid_gateway_request' } });
+  assert.equal(fetchCalls, 2);
+});
+
+test('server.mjs refreshes active browser sessions on gemini-turn start, progress, and completion', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => sseResponse([
+    { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'Keeping browser session warm.' }] } }] },
+    { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'inspect_page', args: {} } }] }, finishReason: 'STOP' }] },
+  ]));
+
+  const token = 'test-worker-token-32-characters-long';
+  const manager = {
+    touchCalls: 0,
+    touchActiveSessions() {
+      this.touchCalls += 1;
+    },
+  };
+  const server = createServer({ token, manager });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+
+  const res = await http.request({
+    hostname: '127.0.0.1',
+    port: server.address().port,
+    path: '/internal/gemini-turn',
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      accept: 'application/x-ndjson',
+    },
+  });
+  await new Promise((resolve, reject) => {
+    res.on('error', reject);
+    res.on('response', (response) => {
+      response.on('data', () => {});
+      response.on('end', resolve);
+    });
+    res.end(JSON.stringify(input));
+  });
+
+  assert.ok(manager.touchCalls >= 4, `Expected at least 4 touchActiveSessions calls, got ${manager.touchCalls}`);
 });
