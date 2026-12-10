@@ -57,4 +57,9 @@ class Project extends Model
     {
         return $this->hasMany(QaRun::class)->latest('number');
     }
+
+    public function qaMemories(): HasMany
+    {
+        return $this->hasMany(ProjectQaMemoryEntry::class);
+    }
 }

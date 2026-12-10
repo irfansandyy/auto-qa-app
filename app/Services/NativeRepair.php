@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Finding;
 use App\Models\QaRun;
 use App\Services\GitHub\GitHubAppClient;
 use Illuminate\Support\Facades\Context;
@@ -51,6 +52,7 @@ final class NativeRepair
         private GitHubAppClient $github,
         private PatchPolicy $policy,
         private RepositoryDiff $diff,
+        private ProjectQaMemory $memory,
     ) {}
 
     /** @return array{files: array<string, string>, test: ?string, diagnosis: ?string, attempted: list<int>, addressed: list<int>, reason: string} */
@@ -62,7 +64,14 @@ final class NativeRepair
         $candidates = $run->findings()->whereIn('status', ['observed', 'needs_review', 'recommendation'])
             ->orderBy('id')
             ->get(['id', 'title', 'severity', 'status', 'expected', 'actual', 'evidence']);
-        $codeRepairable = $candidates
+        $projectMemory = $this->memory->commitAwareContext($run, $run->base_sha);
+        $guidance = GuidedRunInput::guidance($run->guidance);
+        $requestsRefix = preg_match('/\b(?:re-?fix|re-?repair|re-?test|re-?verify|re-?check|try again|again|duplicate|force|even if fixed|already fixed)\b/i', $guidance) === 1;
+        $fixedEntries = $projectMemory['already_fixed_this_commit'] ?? [];
+        $repairCandidates = $requestsRefix || $fixedEntries === []
+            ? $candidates
+            : $candidates->reject(fn (Finding $finding): bool => $this->isAlreadyFixedOnCommit($finding, $run, $fixedEntries));
+        $codeRepairable = $repairCandidates
             ->filter(fn ($finding): bool => ($finding->evidence['category'] ?? null) !== 'dependency')
             ->sortBy(fn ($finding): array => [
                 $statusOrder[$finding->status] ?? 9,
@@ -70,7 +79,7 @@ final class NativeRepair
                 $severityOrder[$finding->severity] ?? 9,
                 $finding->id,
             ]);
-        $advisories = $candidates
+        $advisories = $repairCandidates
             ->filter(fn ($finding): bool => ($finding->evidence['category'] ?? null) === 'dependency')
             ->sortBy(fn ($finding): array => [$severityOrder[$finding->severity] ?? 9, $finding->id])
             ->take(4);
@@ -90,11 +99,24 @@ final class NativeRepair
         if ($this->tree === []) {
             return ['files' => [], 'test' => null, 'diagnosis' => null, 'attempted' => [], 'addressed' => [], 'reason' => 'no_readable_source'];
         }
+        if ($this->findings === []) {
+            return [
+                'files' => [],
+                'test' => null,
+                'diagnosis' => $candidates->isNotEmpty()
+                    ? 'All observed findings were already fixed on this commit according to QA memory.'
+                    : null,
+                'attempted' => [],
+                'addressed' => [],
+                'reason' => 'no_edit_staged',
+            ];
+        }
 
         $initial = json_encode([
             'revision' => $run->base_sha, 'expected_behavior' => $run->expected_behavior, 'findings' => $details,
             'repository_paths' => array_slice(array_keys($this->tree), 0, 80),
-            'guidance' => GuidedRunInput::guidance($run->guidance),
+            'guidance' => $guidance,
+            'project_memory' => $projectMemory,
             'reserved_paths' => array_slice($reserved, 0, 24), 'verification' => $this->verificationCapability($run),
         ], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
         $deadline = Context::getHidden('qa_repair_deadline', microtime(true) + max(10, min(600, (int) config('autoqa.model_repair_timeout', 600))));
@@ -555,5 +577,29 @@ final class NativeRepair
         asort($matches);
 
         return array_slice(array_keys($matches), 0, 5);
+    }
+
+    /** @param  list<array<string, mixed>>  $fixedEntries */
+    private function isAlreadyFixedOnCommit(Finding $finding, QaRun $run, array $fixedEntries): bool
+    {
+        $signature = $this->memory->findingSignatureForRun($finding, $run);
+        $title = Str::squish(mb_strtolower((string) $finding->title));
+        $evidence = is_array($finding->evidence) ? $finding->evidence : [];
+        $sector = is_string($evidence['sector'] ?? null) ? $evidence['sector'] : null;
+        $url = $this->memory->sameOriginUrlForProject($evidence['url'] ?? null, $run->project);
+
+        foreach ($fixedEntries as $entry) {
+            if (is_string($entry['finding_signature'] ?? null) && $entry['finding_signature'] === $signature) {
+                return true;
+            }
+            $entryTitle = is_string($entry['title'] ?? null) ? Str::squish(mb_strtolower($entry['title'])) : '';
+            if ($entryTitle !== '' && $entryTitle === $title
+                && (($entry['sector'] ?? null) === null || $entry['sector'] === $sector)
+                && (($entry['url'] ?? null) === null || $entry['url'] === $url)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

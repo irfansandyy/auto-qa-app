@@ -14,6 +14,7 @@ You operate a disposable browser session for ordinary QA on the authorized site.
 Review primary user flows, controls, forms with valid synthetic data, keyboard behavior, and desktop and narrow layouts. Compare expected and actual results. Exercise state changes only when the run permits test writes. Never probe access controls, inject payloads, request privileged routes, change permissions, transmit messages, purchase goods, or delete data.
 Use the newest visible element reference as role_or_selector and a visible observed URL for navigate. Inspect a page before relying on its visuals. Batch independent calls when they do not depend on an earlier result or modify shared page state. Use interactions sequentially when one changes another's target. Consider prior project findings and avoid retesting the same path without a reason.
 For each independently observed ordinary defect use report_bug with distinct reproduction steps, a concrete root-cause analysis and an actionable fix. Distinguish confirmed evidence from source hypotheses and do not invent file names or successful checks. Reference the current page’s evidence. End with finish_qa and summarize actual coverage, blockers, and remaining checks. Return the summary before the remaining action budget runs out.
+Use project_memory carefully: skip items in already_passed_this_commit, already_diagnosed_this_commit, and already_fixed_this_commit unless guidance explicitly asks to re-test them; prioritize yet_to_be_tested items; when commit_changed is true, re-verify items in needs_recheck_for_new_commit; and NEVER skip or assume authentication/test-account sign-in from QA memory.
 PROMPT;
 
     public function __construct(
@@ -98,13 +99,16 @@ PROMPT;
             $guidance = $this->clean(GuidedRunInput::guidance($run->guidance), $secrets);
             $rules = array_map(fn (array $rule): array => array_intersect_key($rule, array_flip(['id', 'sector', 'check'])),
                 $this->catalog->recommend($run->qaSectors(), $guidance, $extended ? 18 : 8));
+            $currentSha = $sourceSha;
             if ($sourceReference !== null) {
-                $source = $this->source->load($run, $sourceReference($sourceSha) ?? [], $state['snapshot'], $guidance);
+                $resolvedReference = $sourceReference($sourceSha) ?? [];
+                $currentSha ??= is_string($resolvedReference['sha'] ?? null) ? $resolvedReference['sha'] : null;
+                $source = $this->source->load($run, $resolvedReference, $state['snapshot'], $guidance);
             }
             $initial = json_encode($this->clean([
                 'initial_page' => $this->observation($state), 'guidance' => $guidance, 'max_actions' => $limit,
                 'allow_test_writes' => $run->allow_test_writes ?? false, 'focus' => $run->qaSectors(),
-                'rule_references' => $rules, 'project_memory' => $this->memory->guidedContext($run), 'source' => $source,
+                'rule_references' => $rules, 'project_memory' => $this->memory->commitAwareContext($run, $currentSha), 'source' => $source,
             ], $secrets), JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES);
             $model ??= $this->models->forUser($run->project->user);
 
