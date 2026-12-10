@@ -404,7 +404,8 @@ class NativeRepairWorkflowTest extends TestCase
 
         $this->assertSame([], $result['files']);
         $this->assertSame('provider_timeout', $result['reason']);
-=======
+    }
+
     public function test_native_repair_tools_document_limits_and_return_pinpoint_self_correcting_errors(): void
     {
         $tools = collect((new \ReflectionMethod(NativeRepair::class, 'tools'))->invoke(null))->keyBy('name');
