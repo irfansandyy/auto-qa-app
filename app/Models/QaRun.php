@@ -210,7 +210,11 @@ class QaRun extends Model
         $filesAudited = (int) ($progress['files_audited'] ?? ($this->report['audit']['repository']['files_reviewed'] ?? 0));
         $findingsCount = $this->findings->count();
 
-        $rawFeed = $progress['feed'] ?? $this->report['agent_feed'] ?? [];
+        $agentFeed = is_array($this->report['agent_feed'] ?? null) ? $this->report['agent_feed'] : null;
+        $progressFeed = is_array($progress['feed'] ?? null) ? $progress['feed'] : null;
+        $rawFeed = $this->isFinished() && $agentFeed !== null && $agentFeed !== []
+            ? $agentFeed
+            : ($progressFeed ?? $agentFeed ?? []);
         $feed = is_array($rawFeed) ? array_values(array_filter($rawFeed, 'is_array')) : [];
 
         return [

@@ -235,6 +235,9 @@ function createProxyFetch(proxy) {
   });
 }
 
+const MAX_TURN_TEXT_CHARS = 200_000;
+const STREAM_FLUSH_MS = 150;
+
 function isPlainThoughtPart(part) {
   if (!object(part) || part.thought !== true || typeof part.text !== 'string' || part.thoughtSignature !== undefined) {
     return false;
@@ -242,11 +245,26 @@ function isPlainThoughtPart(part) {
   return Object.keys(part).every((key) => key === 'thought' || key === 'text');
 }
 
+function isPlainTextPart(part) {
+  if (!object(part) || part.thought === true || typeof part.text !== 'string' || part.thoughtSignature !== undefined || part.functionCall !== undefined) {
+    return false;
+  }
+  return Object.keys(part).every((key) => key === 'text' || (key === 'thought' && part.thought === false));
+}
+
 function appendPart(parts, part) {
   if (!object(part)) return;
   const prev = parts.at(-1);
   if (isPlainThoughtPart(prev) && isPlainThoughtPart(part)) {
     prev.text += part.text;
+    return;
+  }
+  if (isPlainTextPart(prev) && isPlainTextPart(part)) {
+    prev.text += part.text;
+    return;
+  }
+  if (isPlainThoughtPart(part) || isPlainTextPart(part)) {
+    parts.push({ ...part });
     return;
   }
   parts.push(part);
@@ -319,6 +337,33 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
   if (onProgress) {
     heartbeatTimer = setInterval(() => onProgress({ type: 'heartbeat' }), 5000);
   }
+  let thoughtText = '';
+  let lastThoughtEmit = 0;
+  let emittedThoughtLength = 0;
+  let assistantText = '';
+  let lastTextEmit = 0;
+  let emittedTextLength = 0;
+
+  const flushThought = (force = false) => {
+    if (!onProgress || thoughtText.length <= emittedThoughtLength) return;
+    const isFirst = emittedThoughtLength === 0;
+    const now = Date.now();
+    if (!force && !isFirst && (now - lastThoughtEmit) < STREAM_FLUSH_MS) return;
+    emittedThoughtLength = thoughtText.length;
+    lastThoughtEmit = now;
+    onProgress({ type: 'thought', text: thoughtText });
+  };
+
+  const flushAssistantText = (force = false) => {
+    if (!onProgress || assistantText.length <= emittedTextLength) return;
+    const isFirst = emittedTextLength === 0;
+    const now = Date.now();
+    if (!force && !isFirst && (now - lastTextEmit) < STREAM_FLUSH_MS) return;
+    emittedTextLength = assistantText.length;
+    lastTextEmit = now;
+    onProgress({ type: 'assistant_text', text: assistantText });
+  };
+
   try {
     const ai = createClient({ apiKey, apiVersion: 'v1beta', httpOptions: {
       ...(baseUrl ? { baseUrl } : {}),
@@ -345,10 +390,10 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
     const baseThinking = object(input.thinking) ? input.thinking : null;
     let stream;
     try {
-      stream = await runStream(baseThinking ? { includeThoughts: true, ...baseThinking } : undefined);
+      stream = await runStream(baseThinking ? { includeThoughts: true, ...baseThinking } : { includeThoughts: true });
     } catch (error) {
-      if (baseThinking && Number(error?.status) === 400 && /include_?thoughts/i.test(error?.message ?? '')) {
-        stream = await runStream(baseThinking);
+      if (Number(error?.status) === 400 && /include_?thoughts|thinking_?config/i.test(error?.message ?? '')) {
+        stream = await runStream(baseThinking ?? undefined);
       } else {
         throw error;
       }
@@ -356,20 +401,9 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
 
     const parts = [];
     const calls = [];
-    let thoughtText = '';
-    let lastThoughtEmit = 0;
-    let emittedThoughtLength = 0;
     let responseId;
     let finishReason;
     let inputTokens;
-
-    const flushThought = () => {
-      if (onProgress && thoughtText.length > emittedThoughtLength) {
-        emittedThoughtLength = thoughtText.length;
-        lastThoughtEmit = Date.now();
-        onProgress({ type: 'thought', text: thoughtText.slice(-2400) });
-      }
-    };
 
     for await (const chunk of stream) {
       touchIdle();
@@ -382,32 +416,44 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
       for (const part of candidate?.content?.parts ?? []) {
         appendPart(parts, part);
         if (part?.thought === true && typeof part.text === 'string' && part.text.length > 0) {
-          if (thoughtText.length < 16_000) {
-            thoughtText += part.text.slice(0, 16_000 - thoughtText.length);
+          if (thoughtText.length < MAX_TURN_TEXT_CHARS) {
+            thoughtText += part.text.slice(0, MAX_TURN_TEXT_CHARS - thoughtText.length);
           }
-          if (onProgress && Date.now() - lastThoughtEmit >= 400) {
-            flushThought();
+          flushThought(false);
+        } else if (part?.thought !== true && typeof part?.text === 'string' && !part?.functionCall && part.text.length > 0) {
+          if (assistantText.length < MAX_TURN_TEXT_CHARS) {
+            assistantText += part.text.slice(0, MAX_TURN_TEXT_CHARS - assistantText.length);
           }
+          flushAssistantText(false);
         }
         if (part?.functionCall) {
-          flushThought();
+          flushThought(true);
+          flushAssistantText(true);
           const call = part.functionCall;
           calls.push({ name: call.name, id: call.id ?? null, arguments: call.args ?? {} });
           onProgress?.({ type: 'tool_call', name: call.name, target: safeToolTarget(call) });
         }
       }
     }
-    flushThought();
+    flushThought(true);
+    flushAssistantText(true);
 
     return {
       assistant: parts.length ? JSON.stringify({ role: 'model', parts }) : null, calls,
-      thoughts: thoughtText ? thoughtText.slice(0, 4000) : null,
+      thoughts: thoughtText || null,
+      text: assistantText || null,
       response_id: responseId, finish_reason: finishReason,
       input_tokens: inputTokens,
     };
   } catch (error) {
+    flushThought(true);
+    flushAssistantText(true);
     const failure = briefError(error, retryAfter);
-    return { error: failure };
+    return {
+      error: failure,
+      ...(thoughtText ? { thoughts: thoughtText } : {}),
+      ...(assistantText ? { text: assistantText } : {}),
+    };
   } finally {
     clearTimeout(hardTimer);
     if (idleTimer !== null) clearTimeout(idleTimer);

@@ -1,5 +1,181 @@
 import './repository-editor';
 
+const MAX_MARKDOWN_DEPTH = 4;
+
+function escapeMarkdownHtml(text) {
+    return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+function isSafeMarkdownUrl(escapedUrl) {
+    if (!/^https?:\/\/[^\/\s<>"'`][^\s<>"'`]*$/i.test(escapedUrl)) {
+        return false;
+    }
+    return !/(?:&quot;|&#0?39;|&lt;|&gt;)/i.test(escapedUrl);
+}
+
+function formatMarkdownEmphasis(text) {
+    return text
+        .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/gu, '<strong>$1</strong>')
+        .replace(/(?<![A-Za-z0-9_])__(?=\S)(.+?)(?<=\S)__(?![A-Za-z0-9_])/gu, '<strong>$1</strong>')
+        .replace(/(?<!\*)\*(?=\S)(?!\*)(.+?)(?<=\S)(?<!\*)\*(?!\*)/gu, '<em>$1</em>')
+        .replace(/(?<![A-Za-z0-9_])_(?=\S)(?!_)(.+?)(?<=\S)(?<!_)_(?![A-Za-z0-9_])/gu, '<em>$1</em>');
+}
+
+function renderMarkdownInline(text) {
+    const codePlaceholders = [];
+    const protectedText = text.replace(
+        /(?<!`)(``)(?!`)(.+?)(?<!`)\1(?!`)|(?<!`)(`)(?!`)([^`\n]+?)(?<!`)\3(?!`)/g,
+        (_, _g1, dblCode, _g3, sglCode) => {
+            const rawCode = dblCode !== undefined ? dblCode : (sglCode ?? '');
+            const idx = codePlaceholders.length;
+            codePlaceholders.push(`<code>${escapeMarkdownHtml(rawCode)}</code>`);
+            return `\x02CODE${idx}\x03`;
+        },
+    );
+
+    let escaped = escapeMarkdownHtml(protectedText);
+    const linkPlaceholders = [];
+    escaped = escaped.replace(
+        /\[([^\[\]\n]+)\]\(([^()\s\n]+)\)/g,
+        (fullMatch, label, url) => {
+            if (!isSafeMarkdownUrl(url)) {
+                return fullMatch;
+            }
+            const idx = linkPlaceholders.length;
+            linkPlaceholders.push(`<a href="${url}" target="_blank" rel="noopener noreferrer">${formatMarkdownEmphasis(label)}</a>`);
+            return `\x02LINK${idx}\x03`;
+        },
+    );
+
+    let formatted = formatMarkdownEmphasis(escaped);
+    if (linkPlaceholders.length > 0) {
+        formatted = formatted.replace(/\x02LINK(\d+)\x03/g, (_, idx) => linkPlaceholders[Number(idx)] ?? '');
+    }
+    if (codePlaceholders.length > 0) {
+        formatted = formatted.replace(/\x02CODE(\d+)\x03/g, (_, idx) => codePlaceholders[Number(idx)] ?? '');
+    }
+    return formatted;
+}
+
+function renderMarkdownBlocks(lines, depth) {
+    const blocks = [];
+    let paragraph = [];
+
+    const flushParagraph = () => {
+        if (paragraph.length === 0) {
+            return;
+        }
+        blocks.push(`<p>${paragraph.map((line) => renderMarkdownInline(line)).join('<br>')}</p>`);
+        paragraph = [];
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+
+        if (/^[ \t]{0,3}```[^`\n]*$/.test(line)) {
+            flushParagraph();
+            const codeLines = [];
+            for (i++; i < lines.length; i++) {
+                if (/^[ \t]{0,3}```[ \t]*$/.test(lines[i])) {
+                    break;
+                }
+                codeLines.push(lines[i]);
+            }
+            blocks.push(`<pre><code>${escapeMarkdownHtml(codeLines.join('\n'))}</code></pre>`);
+            continue;
+        }
+
+        if (line.trim() === '') {
+            flushParagraph();
+            continue;
+        }
+
+        const headingMatch = line.match(/^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*$/);
+        if (headingMatch) {
+            flushParagraph();
+            const headingText = headingMatch[1].replace(/[ \t]+#+$/, '');
+            blocks.push(`<h4 class="agent-md-h">${renderMarkdownInline(headingText)}</h4>`);
+            continue;
+        }
+
+        if (/^[ \t]{0,3}> ?(.*)$/.test(line)) {
+            flushParagraph();
+            const quoteLines = [];
+            while (i < lines.length) {
+                const quoteMatch = lines[i].match(/^[ \t]{0,3}> ?(.*)$/);
+                if (!quoteMatch) {
+                    break;
+                }
+                quoteLines.push(quoteMatch[1]);
+                i++;
+            }
+            i--;
+            const inner = depth < MAX_MARKDOWN_DEPTH
+                ? renderMarkdownBlocks(quoteLines, depth + 1)
+                : `<p>${quoteLines.map((qLine) => renderMarkdownInline(qLine)).join('<br>')}</p>`;
+            if (inner !== '') {
+                blocks.push(`<blockquote>${inner}</blockquote>`);
+            }
+            continue;
+        }
+
+        if (/^[ \t]*[-*][ \t]+(\S.*)$/.test(line)) {
+            flushParagraph();
+            const items = [];
+            while (i < lines.length) {
+                const itemMatch = lines[i].match(/^[ \t]*[-*][ \t]+(\S.*)$/);
+                if (!itemMatch) {
+                    break;
+                }
+                items.push(`<li>${renderMarkdownInline(itemMatch[1])}</li>`);
+                i++;
+            }
+            i--;
+            blocks.push(`<ul>${items.join('')}</ul>`);
+            continue;
+        }
+
+        if (/^[ \t]*\d+\.[ \t]+(\S.*)$/.test(line)) {
+            flushParagraph();
+            const items = [];
+            while (i < lines.length) {
+                const itemMatch = lines[i].match(/^[ \t]*\d+\.[ \t]+(\S.*)$/);
+                if (!itemMatch) {
+                    break;
+                }
+                items.push(`<li>${renderMarkdownInline(itemMatch[1])}</li>`);
+                i++;
+            }
+            i--;
+            blocks.push(`<ol>${items.join('')}</ol>`);
+            continue;
+        }
+
+        paragraph.push(line);
+    }
+
+    flushParagraph();
+    return blocks.join('\n');
+}
+
+export function renderSafeMarkdown(markdown) {
+    if (typeof markdown !== 'string' || markdown.trim() === '') {
+        return '';
+    }
+    const normalized = markdown
+        .replace(/\r\n?/g, '\n')
+        .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+    if (normalized.trim() === '') {
+        return '';
+    }
+    return renderMarkdownBlocks(normalized.split('\n'), 0);
+}
+
 window.addEventListener('pageshow', (event) => {
     if (event.persisted) window.location.reload();
 });
@@ -177,7 +353,11 @@ document.addEventListener('alpine:init', () => {
             if (Object.hasOwn(this.manualToggles, item.id)) {
                 return Boolean(this.manualToggles[item.id]);
             }
-            return item.status === 'running' && Boolean(item.thought);
+            return Boolean(item.thought || item.response);
+        },
+
+        renderMarkdown(text) {
+            return renderSafeMarkdown(text);
         },
 
         toggleThought(item) {

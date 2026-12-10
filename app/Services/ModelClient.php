@@ -218,10 +218,15 @@ class ModelClient
                     $idleTimeout = $this->toolIdleTimeout($timeout);
                     $thinkingId = $feed?->startThinking($phase, $thinkingTitle, $model);
                     $onEvent = $feed !== null ? function (array $event) use ($feed, $thinkingId): void {
-                        if (($event['type'] ?? null) === 'thought' && is_string($event['text'] ?? null)) {
-                            if (! $this->containsCredential($event['text'])) {
-                                $feed->updateThinking($thinkingId, $event['text']);
-                            }
+                        $type = $event['type'] ?? null;
+                        $text = $event['text'] ?? null;
+                        if (! is_string($text) || $this->containsCredential($text)) {
+                            return;
+                        }
+                        if ($type === 'thought') {
+                            $feed->updateThinking($thinkingId, $text);
+                        } elseif ($type === 'assistant_text') {
+                            $feed->updateResponse($thinkingId, $text);
                         }
                     } : null;
                     try {
@@ -265,16 +270,22 @@ class ModelClient
                     if ($usable) {
                         $rawThoughts = is_string($result['thoughts'] ?? null) ? $result['thoughts'] : null;
                         $safeThoughts = $rawThoughts !== null && ! $this->containsCredential($rawThoughts) ? $rawThoughts : null;
-                        $feed?->finishThinking($thinkingId, $safeThoughts, 'done');
+                        $rawText = is_string($result['text'] ?? null) ? $result['text'] : null;
+                        $safeText = $rawText !== null && ! $this->containsCredential($rawText) ? $rawText : null;
+                        $feed?->finishThinking($thinkingId, $safeThoughts, 'done', null, $safeText);
                         $this->toolGemini = [$model, $slot];
 
                         return ['assistant' => $assistant, 'calls' => $calls];
                     }
-                    $feed?->finishThinking($thinkingId, null, 'error', match ($issue) {
+                    $rawPartialThoughts = is_string($result['thoughts'] ?? null) ? $result['thoughts'] : null;
+                    $safePartialThoughts = $rawPartialThoughts !== null && ! $this->containsCredential($rawPartialThoughts) ? $rawPartialThoughts : null;
+                    $rawPartialText = is_string($result['text'] ?? null) ? $result['text'] : null;
+                    $safePartialText = $rawPartialText !== null && ! $this->containsCredential($rawPartialText) ? $rawPartialText : null;
+                    $feed?->finishThinking($thinkingId, $safePartialThoughts, 'error', match ($issue) {
                         'rate_limit' => 'Rate limited',
                         'timeout' => 'Timed out',
                         default => 'Unavailable',
-                    });
+                    }, $safePartialText);
                     $this->toolFailure = $issue ?? 'model_returned_no_calls';
                     $lastFailure = new RuntimeException(match ($issue) {
                         'invalid_gateway_request', 'invalid_gateway_history' => 'TRACE rejected the native tool request locally.',
@@ -496,7 +507,9 @@ class ModelClient
                 429 => 'rate_limit',
                 default => $response->successful() ? null : 'provider_error',
             };
-            $feed?->finishThinking($thinkingId, null, $response->successful() ? 'done' : 'error', $response->successful() ? null : 'HTTP '.$status);
+            if (! $response->successful()) {
+                $feed?->finishThinking($thinkingId, null, 'error', 'HTTP '.$status);
+            }
             $this->recordDecision($response->successful() ? 'completed' : 'http_error', $provider, $model, null, $started, $status,
                 $response->json($anthropic ? 'stop_reason' : 'choices.0.finish_reason'), $response->header('x-request-id'),
                 $status === 429 ? 'rate_limit' : null);
@@ -516,8 +529,12 @@ class ModelClient
             ? ['role' => 'assistant', 'content' => json_decode($response->body())->content ?? []]
             : $response->json('choices.0.message', []);
         if (! is_array($assistant) || $this->containsCredential(json_encode($assistant, JSON_THROW_ON_ERROR))) {
+            $feed?->finishThinking($thinkingId, null, 'error', 'Redacted output');
             throw new RuntimeException('The model returned credential-like output. Browser actions were paused.');
         }
+        [$extractedThought, $extractedText] = $this->extractCompatibleThoughtAndText($assistant, $anthropic);
+        $safeThought = $extractedThought !== null && ! $this->containsCredential($extractedThought) ? $extractedThought : null;
+        $safeText = $extractedText !== null && ! $this->containsCredential($extractedText) ? $extractedText : null;
         $calls = [];
         foreach ((array) ($anthropic ? $assistant['content'] : ($assistant['tool_calls'] ?? [])) as $call) {
             $call = (array) $call;
@@ -529,10 +546,80 @@ class ModelClient
                 ? (isset($function['input']) && is_object($function['input']) ? (array) $function['input'] : null) : json_decode(is_string($function['arguments'] ?? null) ? $function['arguments'] : '', true)];
         }
         if ($calls === []) {
+            $feed?->finishThinking($thinkingId, $safeThought, 'error', 'No tool calls', $safeText);
             throw new RuntimeException('The model returned no native browser tool calls.', 460);
         }
+        $feed?->finishThinking($thinkingId, $safeThought, 'done', null, $safeText);
 
         return ['assistant' => $assistant, 'calls' => $calls];
+    }
+
+    /**
+     * Extract thinking summary and non-thought assistant text from OpenAI/Anthropic compatible messages.
+     *
+     * @param  array<string, mixed>  $assistant
+     * @return array{0: ?string, 1: ?string}
+     */
+    private function extractCompatibleThoughtAndText(array $assistant, bool $anthropic): array
+    {
+        $thoughtParts = [];
+        $textParts = [];
+
+        $splitThinkTags = static function (string $content) use (&$thoughtParts, &$textParts): void {
+            if (preg_match_all('/<think>(.*?)<\/think>/s', $content, $matches) > 0) {
+                foreach ($matches[1] as $match) {
+                    if (trim($match) !== '') {
+                        $thoughtParts[] = trim($match);
+                    }
+                }
+                $content = preg_replace('/<think>.*?<\/think>/s', '', $content) ?? '';
+            }
+            if (trim($content) !== '') {
+                $textParts[] = trim($content);
+            }
+        };
+
+        if ($anthropic) {
+            foreach ((array) ($assistant['content'] ?? []) as $block) {
+                $block = (array) $block;
+                $type = $block['type'] ?? null;
+                if ($type === 'thinking') {
+                    $thinking = $block['thinking'] ?? ($block['text'] ?? null);
+                    if (is_string($thinking) && trim($thinking) !== '') {
+                        $thoughtParts[] = trim($thinking);
+                    }
+                } elseif ($type === 'text' && is_string($block['text'] ?? null)) {
+                    $splitThinkTags($block['text']);
+                }
+            }
+        } else {
+            $directReasoning = $assistant['reasoning_content'] ?? ($assistant['reasoning'] ?? null);
+            if (is_string($directReasoning) && trim($directReasoning) !== '') {
+                $thoughtParts[] = trim($directReasoning);
+            }
+            $content = $assistant['content'] ?? null;
+            if (is_string($content)) {
+                $splitThinkTags($content);
+            } elseif (is_array($content)) {
+                foreach ($content as $block) {
+                    $block = (array) $block;
+                    $type = $block['type'] ?? null;
+                    if ($type === 'thinking') {
+                        $thinking = $block['thinking'] ?? ($block['text'] ?? null);
+                        if (is_string($thinking) && trim($thinking) !== '') {
+                            $thoughtParts[] = trim($thinking);
+                        }
+                    } elseif ($type === 'text' && is_string($block['text'] ?? null)) {
+                        $splitThinkTags($block['text']);
+                    }
+                }
+            }
+        }
+
+        return [
+            $thoughtParts !== [] ? implode("\n\n", $thoughtParts) : null,
+            $textParts !== [] ? implode("\n\n", $textParts) : null,
+        ];
     }
 
     private function waitForToolRequest(float $deadline, callable $assertActive, int $delay, bool $google = false, string $slotKey = 'compatible'): void

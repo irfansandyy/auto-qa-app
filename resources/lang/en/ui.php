@@ -140,6 +140,7 @@ return [
             'actions_count' => ':count step|:count steps',
             'reasoning_time' => ':duration reasoning',
             'model_streaming' => 'Streaming response',
+            'response_label' => 'Response',
         ],
     ],
     'start_qa_run' => 'Start QA run',

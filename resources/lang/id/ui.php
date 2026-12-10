@@ -140,6 +140,7 @@ return [
             'actions_count' => ':count langkah',
             'reasoning_time' => ':duration penalaran',
             'model_streaming' => 'Mengalirkan respons',
+            'response_label' => 'Respons',
         ],
     ],
     'start_qa_run' => 'Mulai pengujian QA',

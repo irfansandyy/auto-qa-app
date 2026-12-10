@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\QaRun;
+use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
@@ -10,11 +11,9 @@ use Illuminate\Support\Str;
 
 class RunActivityFeed
 {
-    private const THROTTLE_MS = 650.0;
+    private const THROTTLE_MS = 200.0;
 
-    private const MAX_ENTRIES = 40;
-
-    private const MAX_THOUGHT_CHARS = 2400;
+    private const MAX_TEXT_CHARS = 200_000;
 
     private int|string|null $runId = null;
 
@@ -57,11 +56,11 @@ class RunActivityFeed
             'target' => null,
             'detail' => null,
             'thought' => null,
+            'response' => null,
             'started_at' => now()->toIso8601String(),
             'finished_at' => null,
             'duration_ms' => null,
         ];
-        $this->trimEntries();
         $this->flush();
 
         return $id;
@@ -77,19 +76,43 @@ class RunActivityFeed
         if ($index === null || ($this->entries[$index]['status'] ?? null) !== 'running') {
             return;
         }
+        $hadThought = is_string($this->entries[$index]['thought'] ?? null) && $this->entries[$index]['thought'] !== '';
         $cleaned = $this->scrubThought($thoughtText);
         if ($cleaned === '' || $cleaned === ($this->entries[$index]['thought'] ?? null)) {
             return;
         }
         $this->entries[$index]['thought'] = $cleaned;
         $nowMs = $this->nowMs();
-        if (($nowMs - ($this->lastFlushAt[$entryId] ?? 0.0)) >= self::THROTTLE_MS) {
+        if (! $hadThought || ($nowMs - ($this->lastFlushAt[$entryId] ?? 0.0)) >= self::THROTTLE_MS) {
             $this->lastFlushAt[$entryId] = $nowMs;
             $this->flush();
         }
     }
 
-    public function finishThinking(?string $entryId, ?string $finalThought = null, string $status = 'done', ?string $detail = null): void
+    public function updateResponse(?string $entryId, string $responseText): void
+    {
+        if ($entryId === null || $this->activeRunId() === null) {
+            return;
+        }
+        $this->syncRunScope();
+        $index = $this->findIndex($entryId);
+        if ($index === null || ($this->entries[$index]['status'] ?? null) !== 'running') {
+            return;
+        }
+        $hadResponse = is_string($this->entries[$index]['response'] ?? null) && $this->entries[$index]['response'] !== '';
+        $cleaned = $this->scrubThought($responseText);
+        if ($cleaned === '' || $cleaned === ($this->entries[$index]['response'] ?? null)) {
+            return;
+        }
+        $this->entries[$index]['response'] = $cleaned;
+        $nowMs = $this->nowMs();
+        if (! $hadResponse || ($nowMs - ($this->lastFlushAt[$entryId] ?? 0.0)) >= self::THROTTLE_MS) {
+            $this->lastFlushAt[$entryId] = $nowMs;
+            $this->flush();
+        }
+    }
+
+    public function finishThinking(?string $entryId, ?string $finalThought = null, string $status = 'done', ?string $detail = null, ?string $finalResponse = null): void
     {
         if ($entryId === null || $this->activeRunId() === null) {
             return;
@@ -103,6 +126,12 @@ class RunActivityFeed
             $cleaned = $this->scrubThought($finalThought);
             if ($cleaned !== '') {
                 $this->entries[$index]['thought'] = $cleaned;
+            }
+        }
+        if (is_string($finalResponse) && trim($finalResponse) !== '') {
+            $cleanedResponse = $this->scrubThought($finalResponse);
+            if ($cleanedResponse !== '') {
+                $this->entries[$index]['response'] = $cleanedResponse;
             }
         }
         $this->entries[$index]['status'] = in_array($status, ['done', 'error'], true) ? $status : 'done';
@@ -132,11 +161,11 @@ class RunActivityFeed
             'target' => $target !== null && trim($target) !== '' ? $this->scrubLine($target, 160) : null,
             'detail' => $detail !== null && trim($detail) !== '' ? $this->scrubLine($detail, 120) : null,
             'thought' => null,
+            'response' => null,
             'started_at' => now()->toIso8601String(),
             'finished_at' => null,
             'duration_ms' => null,
         ];
-        $this->trimEntries();
         $this->flush();
 
         return $id;
@@ -182,12 +211,59 @@ class RunActivityFeed
             'target' => $target !== null && trim($target) !== '' ? $this->scrubLine($target, 160) : null,
             'detail' => $detail !== null && trim($detail) !== '' ? $this->scrubLine($detail, 120) : null,
             'thought' => null,
+            'response' => null,
             'started_at' => $now,
             'finished_at' => $now,
             'duration_ms' => null,
         ];
-        $this->trimEntries();
         $this->flush();
+    }
+
+    /**
+     * Finalize any still-running feed entries without slicing history.
+     *
+     * @param  array<int|string, mixed>  $entries
+     * @return list<array<string, mixed>>
+     */
+    public static function finalizeEntries(array $entries, string $runningStatus = 'done', ?string $runningDetail = null): array
+    {
+        $status = in_array($runningStatus, ['done', 'error'], true) ? $runningStatus : 'done';
+        $now = now();
+        $finishedAt = $now->toIso8601String();
+        $detail = null;
+        if (is_string($runningDetail) && trim($runningDetail) !== '') {
+            $cleanedDetail = preg_replace('/[\x00-\x1f\x7f]/u', ' ', $runningDetail) ?? '';
+            $collapsedDetail = preg_replace('/\s+/u', ' ', trim($cleanedDetail)) ?? '';
+            if ($collapsedDetail !== '') {
+                $detail = mb_substr($collapsedDetail, 0, 120);
+            }
+        }
+
+        $finalized = [];
+        foreach (array_values(array_filter($entries, 'is_array')) as $entry) {
+            if (($entry['status'] ?? null) !== 'running') {
+                $finalized[] = $entry;
+
+                continue;
+            }
+            $updated = [
+                ...$entry,
+                'status' => $status,
+                'finished_at' => $entry['finished_at'] ?? $finishedAt,
+            ];
+            if ($detail !== null) {
+                $updated['detail'] = $detail;
+            }
+            if (! isset($updated['duration_ms']) && is_string($updated['started_at'] ?? null)) {
+                try {
+                    $updated['duration_ms'] = max(0, (int) round(Carbon::parse($updated['started_at'])->diffInMilliseconds($now)));
+                } catch (\Throwable) {
+                }
+            }
+            $finalized[] = $updated;
+        }
+
+        return $finalized;
     }
 
     /** @return list<array<string, mixed>> */
@@ -249,13 +325,6 @@ class RunActivityFeed
         return max(0, $elapsed);
     }
 
-    private function trimEntries(): void
-    {
-        if (count($this->entries) > self::MAX_ENTRIES) {
-            $this->entries = array_slice($this->entries, -self::MAX_ENTRIES);
-        }
-    }
-
     private function flush(): void
     {
         $runId = $this->activeRunId();
@@ -309,8 +378,8 @@ class RunActivityFeed
         $cleaned = preg_replace('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u', '', $this->redactSecrets($text)) ?? '';
         $cleaned = str_replace(["\r\n", "\r"], "\n", $cleaned);
         $cleaned = preg_replace("/\n{3,}/", "\n\n", trim($cleaned)) ?? '';
-        if (mb_strlen($cleaned) > self::MAX_THOUGHT_CHARS) {
-            return '…'.mb_substr($cleaned, -(self::MAX_THOUGHT_CHARS - 1));
+        if (mb_strlen($cleaned) > self::MAX_TEXT_CHARS) {
+            return mb_substr($cleaned, 0, self::MAX_TEXT_CHARS - 1).'…';
         }
 
         return $cleaned;

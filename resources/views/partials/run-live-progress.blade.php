@@ -117,10 +117,19 @@
                                     <code class="agent-model-chip" x-show="item.status === 'running' && item.model" x-text="item.model"></code>
                                     <span class="agent-item-detail agent-item-detail-error" x-show="item.status === 'error' && item.detail" x-text="item.detail"></span>
                                     <span class="agent-duration" x-show="item.status === 'running' && formatDuration(item)" x-text="formatDuration(item)"></span>
-                                    <x-icon name="expand-more" class="agent-chevron" x-show="item.thought" />
+                                    <x-icon name="expand-more" class="agent-chevron" x-show="item.thought || item.response" />
                                 </button>
 
-                                <div class="agent-thought-body" x-show="isExpanded(item) && item.thought"><span class="agent-thought-text" x-text="item.thought"></span><span class="agent-caret" x-show="item.status === 'running'" aria-hidden="true"></span></div>
+                                <div class="agent-thought-body agent-md" x-show="isExpanded(item) && item.thought">
+                                    <div class="agent-md-content" x-html="renderMarkdown(item.thought)"></div>
+                                    <span class="agent-caret" x-show="item.status === 'running' && !item.response" aria-hidden="true"></span>
+                                </div>
+
+                                <div class="agent-response-body agent-md" x-show="isExpanded(item) && item.response">
+                                    <div class="agent-response-label">{{ __('ui.run_progress.agent.response_label') }}</div>
+                                    <div class="agent-md-content" x-html="renderMarkdown(item.response)"></div>
+                                    <span class="agent-caret" x-show="item.status === 'running'" aria-hidden="true"></span>
+                                </div>
                             </div>
                         </template>
 
