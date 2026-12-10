@@ -434,6 +434,7 @@ class ModelClientTest extends TestCase
             'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
             'autoqa.gemini_api_keys' => ['slot-key-1'],
             'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_api_key' => null,
             'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
             'autoqa.browser_worker_token' => str_repeat('a', 32),
         ]);
@@ -610,6 +611,7 @@ class ModelClientTest extends TestCase
             'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
             'autoqa.gemini_api_keys' => ['slot-key-1'],
             'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_api_key' => null,
             'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
             'autoqa.browser_worker_token' => str_repeat('a', 32),
         ]);
@@ -652,6 +654,7 @@ class ModelClientTest extends TestCase
             'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
             'autoqa.gemini_api_keys' => ['slot-key-1'],
             'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_api_key' => null,
             'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
             'autoqa.browser_worker_token' => str_repeat('a', 32),
         ]);
