@@ -467,6 +467,7 @@ class ModelClientTest extends TestCase
         Sleep::fake(syncWithCarbon: true);
         config([
             'autoqa.model_timeout' => 90,
+            'autoqa.model_idle_timeout' => 1200,
             'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
             'autoqa.gemini_api_keys' => ['slot-key-1'],
             'autoqa.gemini_tool_pace_ms' => 0,

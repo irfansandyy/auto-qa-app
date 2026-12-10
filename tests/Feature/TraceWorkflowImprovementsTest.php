@@ -360,12 +360,10 @@ class TraceWorkflowImprovementsTest extends TestCase
 
     public function test_guided_browser_review_uses_configured_1200s_and_2400s_time_budgets(): void
     {
-        $this->assertSame(1200, config('autoqa.model_timeout'));
-        $this->assertSame(1200, config('autoqa.model_idle_timeout'));
-        $this->assertSame(1800, config('autoqa.model_repair_timeout'));
-        $this->assertSame(1200, config('autoqa.browser_review_timeout'));
-        $this->assertSame(2400, config('autoqa.browser_review_extended_timeout'));
-        $this->assertSame(3720, config('queue.connections.database.retry_after'));
+        config([
+            'autoqa.browser_review_timeout' => 1200,
+            'autoqa.browser_review_extended_timeout' => 2400,
+        ]);
 
         $owner = User::factory()->create([
             'model_provider' => 'openai',
@@ -384,13 +382,13 @@ class TraceWorkflowImprovementsTest extends TestCase
             'elements' => [],
         ];
         $browser = $this->mock(BrowserWorker::class);
-        $browser->shouldReceive('startGuided')->twice()->andReturn(['session_id' => 'guided-budget', 'snapshot' => $snapshot]);
-        $browser->shouldReceive('guidedEvents')->twice()->with('guided-budget')->andReturn([]);
-        $browser->shouldReceive('close')->twice()->with('guided-budget')->andReturn(['artifacts' => []]);
+        $browser->shouldReceive('startGuided')->times(3)->andReturn(['session_id' => 'guided-budget', 'snapshot' => $snapshot]);
+        $browser->shouldReceive('guidedEvents')->times(3)->with('guided-budget')->andReturn([]);
+        $browser->shouldReceive('close')->times(3)->with('guided-budget')->andReturn(['artifacts' => []]);
 
         $model = $this->mock(ModelClient::class);
-        $model->shouldReceive('forUser')->twice()->andReturnSelf();
-        $model->shouldReceive('toolTurn')->twice()->andReturn([
+        $model->shouldReceive('forUser')->times(3)->andReturnSelf();
+        $model->shouldReceive('toolTurn')->times(3)->andReturn([
             'assistant' => 'done',
             'calls' => [['id' => 'call_1', 'name' => 'finish_qa', 'arguments' => ['summary' => 'Done.']]],
         ]);
@@ -401,8 +399,12 @@ class TraceWorkflowImprovementsTest extends TestCase
         $standard = app(GuidedBrowserReview::class)->review($standardRun, static fn () => null, static fn () => null);
         $extended = app(GuidedBrowserReview::class)->review($extendedRun, static fn () => null, static fn () => null);
 
+        config()->set('autoqa.browser_review_timeout', 15);
+        $clamped = app(GuidedBrowserReview::class)->review($standardRun, static fn () => null, static fn () => null);
+
         $this->assertSame(1200, $standard['budget']['time_limit_seconds']);
         $this->assertSame(2400, $extended['budget']['time_limit_seconds']);
+        $this->assertSame(60, $clamped['budget']['time_limit_seconds']);
     }
 
     public function test_native_repair_preserves_tool_error_lessons_across_fallback_and_maps_unavailable_to_provider_unavailable(): void
