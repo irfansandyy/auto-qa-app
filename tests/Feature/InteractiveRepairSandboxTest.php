@@ -6,6 +6,7 @@ use App\Jobs\ExecuteQaRun;
 use App\Models\Project;
 use App\Models\QaRun;
 use App\Models\User;
+use App\Services\GitHub\GitHubAppClient;
 use App\Services\InteractiveRepairSandbox;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
@@ -194,7 +195,7 @@ class InteractiveRepairSandboxTest extends TestCase
             if (($cmd[0] ?? null) === 'docker' && ($cmd[1] ?? null) === 'image' && ($cmd[2] ?? null) === 'inspect') {
                 return Process::result(output: $imageSha."\n", exitCode: 0);
             }
-            if (($cmd[0] ?? null) === 'docker' && ($cmd[1] ?? null) === 'run' && in_array('/usr/local/bin/autoqa-http-check.php', $cmd, true)) {
+            if (($cmd[0] ?? null) === 'docker' && ($cmd[1] ?? null) === 'run' && in_array('/usr/local/bin/autoqa-http-check.mjs', $cmd, true)) {
                 return Process::result(
                     output: json_encode([
                         'ok' => true,
@@ -272,11 +273,69 @@ class InteractiveRepairSandboxTest extends TestCase
                     && ($cmd[1] ?? null) === 'run'
                     && in_array('--network', $cmd, true)
                     && in_array('none', $cmd, true)
-                    && in_array('/usr/local/bin/autoqa-http-check.php', $cmd, true);
+                    && in_array('/usr/local/bin/autoqa-http-check.mjs', $cmd, true);
             });
         } finally {
             $sandboxA->cleanup();
             $sandboxB->cleanup();
+            @rmdir($customRoot);
+        }
+    }
+
+    public function test_fresh_sandbox_without_vendor_returns_actionable_composer_install_hint(): void
+    {
+        config(['autoqa.sandbox_mode' => 'local']);
+        $sandbox = app(InteractiveRepairSandbox::class);
+
+        try {
+            $sandbox->prepareFromFiles([
+                'composer.json' => '{"name":"demo/app","require":{"php":"^8.3"}}',
+                'artisan' => "<?php\nrequire __DIR__.'/vendor/autoload.php';\n",
+                'public/index.php' => "<?php\nrequire __DIR__.'/../vendor/autoload.php';\n",
+            ], 303);
+
+            $exec = $sandbox->exec('php artisan test', 30, null, 'digest-1');
+            $this->assertFalse($exec['ok']);
+            $this->assertArrayHasKey('hint', $exec);
+            $this->assertStringContainsString('composer install', $exec['hint']);
+
+            $smoke = $sandbox->httpSmokeCheck(['/'], 'digest-1');
+            $this->assertFalse($smoke['ok']);
+            $this->assertArrayHasKey('hint', $smoke);
+            $this->assertStringContainsString('composer install', $smoke['hint']);
+        } finally {
+            $sandbox->cleanup();
+        }
+    }
+
+    public function test_github_archive_snapshot_allows_configured_sandbox_workspace_root(): void
+    {
+        $customRoot = sys_get_temp_dir().'/autoqa-archive-root-'.substr(md5((string) microtime(true)), 0, 8);
+        $runDir = $customRoot.'/sandbox-5-test';
+        mkdir($runDir, 0755, true);
+        config(['autoqa.sandbox_workspace_root' => $customRoot]);
+
+        try {
+            $github = app(GitHubAppClient::class);
+            $sha = str_repeat('b', 40);
+
+            // An unapproved directory outside storage/app/qa and sandbox_workspace_root must still fail immediately.
+            try {
+                $github->archiveSnapshot('https://github.com/acme/demo', $sha, sys_get_temp_dir().'/unapproved-'.uniqid().'.tar.gz');
+                $this->fail('Expected unapproved snapshot root to throw InvalidArgumentException.');
+            } catch (InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+
+            // A destination inside configured sandbox_workspace_root passes the path check (and proceeds to GitHub auth/download).
+            try {
+                $github->archiveSnapshot('https://github.com/acme/demo', $sha, $runDir.'/source.tar.gz');
+                $this->fail('Expected downstream GitHub auth/config error after passing root check.');
+            } catch (\RuntimeException $exception) {
+                $this->assertStringNotContainsString('Create a new snapshot destination', $exception->getMessage());
+            }
+        } finally {
+            @rmdir($runDir);
             @rmdir($customRoot);
         }
     }

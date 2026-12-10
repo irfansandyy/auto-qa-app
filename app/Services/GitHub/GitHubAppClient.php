@@ -980,10 +980,15 @@ class GitHubAppClient
     {
         $this->assertSha($sha);
         $parent = realpath(dirname($destination));
-        $root = realpath(storage_path('app/qa'));
-        if ($parent === false || $root === false
-            || ($parent !== $root && ! str_starts_with($parent, $root.DIRECTORY_SEPARATOR))
-            || is_link($destination) || file_exists($destination)) {
+        $allowedRoots = array_values(array_filter([
+            realpath(storage_path('app/qa')),
+            $this->configuredSandboxRoot(),
+        ], static fn (mixed $value): bool => is_string($value) && $value !== ''));
+        $inAllowedRoot = $parent !== false && array_any(
+            $allowedRoots,
+            static fn (string $root): bool => $parent === $root || str_starts_with($parent, $root.DIRECTORY_SEPARATOR),
+        );
+        if (! $inAllowedRoot || is_link($destination) || file_exists($destination)) {
             throw new InvalidArgumentException('Create a new snapshot destination inside storage/app/qa before downloading repository source.');
         }
 
@@ -1871,8 +1876,7 @@ class GitHubAppClient
         foreach ($files as $path => $content) {
             $isAllowed = is_string($path) && $this->safePath($path) && (
                 GuidedProjectSource::supports($path)
-                || preg_match('~^tests/(?:Feature|Unit)/[A-Za-z0-9_/]+Test\.php$~D', $path) === 1
-                || preg_match('~^(app|bootstrap|config|database/(?:migrations|seeders|factories)|resources|routes|lang|tests)/~', $path) === 1
+                || GuidedProjectSource::isTestPath($path)
                 || $this->directlyServedAsset($path)
             );
             if (! $isAllowed) {
@@ -1977,5 +1981,16 @@ class GitHubAppClient
         }
 
         return ['number' => (int) $number, 'html_url' => $url];
+    }
+
+    private function configuredSandboxRoot(): ?string
+    {
+        $configured = trim((string) config('autoqa.sandbox_workspace_root', ''));
+        if ($configured === '' || ! str_starts_with($configured, '/') || str_contains($configured, '..')) {
+            return null;
+        }
+        $resolved = realpath($configured);
+
+        return is_string($resolved) && $resolved !== '' ? $resolved : null;
     }
 }

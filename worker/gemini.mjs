@@ -137,6 +137,8 @@ function hasInvalidKeyReason(payload, body) {
 }
 
 export function briefError(error, retryAfter) {
+  const cause = error?.cause;
+  const causeText = cause ? `${cause?.name ?? ''} ${cause?.code ?? ''} ${cause?.message ?? ''}` : '';
   const body = error?.message ?? String(error);
   const status = Number(error?.status) || null;
   const payload = parseErrorPayload(error, body);
@@ -144,6 +146,13 @@ export function briefError(error, retryAfter) {
   const isQuotaError = status === 429
     || payload?.status === 'RESOURCE_EXHAUSTED'
     || /"status"\s*:\s*"RESOURCE_EXHAUSTED"/.test(body);
+  const isTimeoutError = error?.name === 'TimeoutError'
+    || error?.name === 'AbortError'
+    || cause?.name === 'HeadersTimeoutError'
+    || cause?.name === 'BodyTimeoutError'
+    || cause?.code === 'UND_ERR_HEADERS_TIMEOUT'
+    || cause?.code === 'UND_ERR_BODY_TIMEOUT'
+    || /timeout|timed out|abort/i.test(`${body} ${causeText}`);
   const issue = /user location is not supported|location is not supported/i.test(body) ? 'region_unavailable'
     : isQuotaError ? classifyQuotaIssue(payload, body, delay)
       : status === 503 ? 'unavailable'
@@ -153,7 +162,7 @@ export function briefError(error, retryAfter) {
               : /FAILED_PRECONDITION/i.test(body) ? 'failed_precondition'
                 : status === 400 && /schema|functionDeclaration|functionResponse|thought.?signature/i.test(body) ? 'upstream_tool_schema'
                   : status === 400 ? 'invalid_request'
-                    : (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timeout|timed out|abort/i.test(body)) ? 'timeout' : 'provider_error';
+                    : isTimeoutError ? 'timeout' : 'provider_error';
   return { status, issue, ...(delay ? { retry_after: delay } : {}) };
 }
 
@@ -176,6 +185,96 @@ function safeProxyUrl(raw) {
     if (['http:', 'https:'].includes(parsed.protocol) && parsed.hostname) return parsed;
   } catch { /* ignore malformed proxy URL */ }
   return undefined;
+}
+
+/**
+ * Direct Node http/https streaming fetch without undici's hardcoded 300s
+ * headersTimeout / bodyTimeout, allowing deep-thinking models to reason
+ * for the full configured hardTimer / idleTimer duration.
+ */
+function createDirectFetch() {
+  return (resource, init = {}) => new Promise((resolve, reject) => {
+    const target = new URL(typeof resource === 'string' ? resource : resource instanceof URL ? resource.toString() : resource.url);
+    const transport = target.protocol === 'https:' ? https : http;
+    const targetPort = target.port ? Number(target.port) : (target.protocol === 'https:' ? 443 : 80);
+    const signal = init.signal;
+    if (signal?.aborted) {
+      reject(signal.reason instanceof Error ? signal.reason : new DOMException('The operation was aborted.', 'AbortError'));
+      return;
+    }
+
+    let settled = false;
+    let activeRequest = null;
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      activeRequest?.destroy();
+      reject(error);
+    };
+    const onAbort = () => fail(signal?.reason instanceof Error ? signal.reason : new DOMException('The operation was aborted.', 'AbortError'));
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const headers = new Headers(init.headers);
+    headers.delete('accept-encoding');
+    headers.set('connection', 'close');
+
+    const request = transport.request({
+      host: target.hostname,
+      port: targetPort,
+      method: (init.method ?? 'GET').toUpperCase(),
+      path: `${target.pathname}${target.search}`,
+      headers: Object.fromEntries(headers.entries()),
+      agent: false,
+    }, (response) => {
+      signal?.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      if (signal?.aborted) {
+        response.destroy();
+        reject(signal.reason instanceof Error ? signal.reason : new DOMException('The operation was aborted.', 'AbortError'));
+        return;
+      }
+      const responseHeaders = new Headers();
+      for (const [key, value] of Object.entries(response.headers)) {
+        if (Array.isArray(value)) {
+          for (const item of value) responseHeaders.append(key, item);
+        } else if (typeof value === 'string') {
+          responseHeaders.set(key, value);
+        }
+      }
+      if ([204, 304].includes(response.statusCode ?? 200)) {
+        response.resume();
+        resolve(new Response(null, { status: response.statusCode ?? 200, statusText: response.statusMessage ?? '', headers: responseHeaders }));
+        return;
+      }
+      const onStreamAbort = () => {
+        const abortError = signal?.reason instanceof Error
+          ? signal.reason
+          : new DOMException('The operation was aborted.', 'AbortError');
+        response.destroy(abortError);
+        activeRequest?.destroy();
+      };
+      signal?.addEventListener('abort', onStreamAbort, { once: true });
+      const cleanup = () => signal?.removeEventListener('abort', onStreamAbort);
+      response.once('close', cleanup);
+      response.once('end', cleanup);
+      resolve(new Response(Readable.toWeb(response), { status: response.statusCode ?? 200, statusText: response.statusMessage ?? '', headers: responseHeaders }));
+    });
+    activeRequest = request;
+    // Disable Node's default socket timeout; hardTimer and idleTimer control the turn lifecycle.
+    request.setTimeout(0);
+    request.on('error', (error) => fail(error));
+    if (init.body != null) {
+      const body = init.body instanceof ArrayBuffer
+        ? Buffer.from(init.body)
+        : ArrayBuffer.isView(init.body)
+          ? Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength)
+          : String(init.body);
+      request.write(body);
+    }
+    request.end();
+  });
 }
 
 function createProxyFetch(proxy) {
@@ -386,7 +485,10 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
   }
   const baseUrl = safeBaseUrl(options.baseUrl ?? process.env.GEMINI_BASE_URL);
   const proxy = safeProxyUrl(options.proxyUrl ?? process.env.GEMINI_PROXY_URL);
-  const transportFetch = proxy ? createProxyFetch(proxy) : fetch;
+  const defaultFetch = typeof globalThis.fetch?.mock === 'object' ? globalThis.fetch : createDirectFetch();
+  const transportFetch = typeof options.fetch === 'function'
+    ? options.fetch
+    : (proxy ? createProxyFetch(proxy) : defaultFetch);
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
   let retryAfter;
   const streamController = new AbortController();

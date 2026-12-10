@@ -136,8 +136,13 @@ PROMPT;
             ], $secrets);
             $initial = json_encode($initialContext, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES);
             $model ??= $this->models->forUser($run->project->user);
+            $baseBrowserPrompt = self::INSTRUCTIONS;
+            if (is_array($source['stack_profile'] ?? null) && is_string($source['stack_profile']['primary_stack'] ?? null)) {
+                $baseBrowserPrompt .= "\n\nDetected target stack: ".$source['stack_profile']['primary_stack']
+                    .' (adapt your inspection flows, client-side routing/hydration checks, and root-cause analysis to this stack).';
+            }
             $masterPlan = $this->planner->planBrowserReview($run, $model, $initialContext, $secrets);
-            $systemPrompt = $this->planner->composeSystemPrompt(self::INSTRUCTIONS, $masterPlan, 'browser');
+            $systemPrompt = $this->planner->composeSystemPrompt($baseBrowserPrompt, $masterPlan, 'browser');
             $configuredMin = max(0, (int) config('autoqa.browser_min_actions', 10));
             $minTargetActions = $configuredMin > 0
                 ? min($limit, max($configuredMin, (int) ($masterPlan['min_recommended_actions'] ?? $configuredMin)))

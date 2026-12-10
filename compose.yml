@@ -25,6 +25,8 @@ x-php: &php
     AUTOQA_SANDBOX_CPUS: ${AUTOQA_SANDBOX_CPUS:-1.5}
     AUTOQA_SANDBOX_PIDS: ${AUTOQA_SANDBOX_PIDS:-256}
     AUTOQA_SANDBOX_TMPFS_SIZE: ${AUTOQA_SANDBOX_TMPFS_SIZE:-512m}
+    XDG_CONFIG_HOME: /tmp/.config
+    XDG_CACHE_HOME: /tmp/.cache
     SESSION_SECURE_COOKIE: "true"
   init: true
   cap_drop: [ALL]
@@ -211,6 +213,8 @@ services:
       DOCKER_TLS_VERIFY: "1"
       DOCKER_CERT_PATH: /certs/client
       DOCKER_CONFIG: /tmp/.docker
+      XDG_CONFIG_HOME: /tmp/.config
+      XDG_CACHE_HOME: /tmp/.cache
       SESSION_SECURE_COOKIE: "true"
     volumes:
       - app_data:/var/www/html/storage

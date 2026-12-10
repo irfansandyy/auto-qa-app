@@ -593,3 +593,47 @@ test('briefError distinguishes daily quota exhaustion from per-minute rate limit
   assert.deepEqual(turnResult, { error: { status: 429, issue: 'daily_quota', retry_after: 30 } });
   assert.equal(JSON.stringify(turnResult).includes(secretKey), false);
 });
+
+test('briefError classifies undici HeadersTimeoutError and BodyTimeoutError causes as timeout', () => {
+  const headersTimeout = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('Headers Timeout Error'), {
+      name: 'HeadersTimeoutError',
+      code: 'UND_ERR_HEADERS_TIMEOUT',
+    }),
+  });
+  assert.deepEqual(briefError(headersTimeout), { status: null, issue: 'timeout' });
+
+  const bodyTimeout = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('Body Timeout Error'), {
+      name: 'BodyTimeoutError',
+      code: 'UND_ERR_BODY_TIMEOUT',
+    }),
+  });
+  assert.deepEqual(briefError(bodyTimeout), { status: null, issue: 'timeout' });
+});
+
+test('direct Node http transport streams SSE responses cleanly without undici fetch wrapper', async (t) => {
+  const sseChunk = `data: ${JSON.stringify({
+    candidates: [{
+      content: { role: 'model', parts: [{ functionCall: { name: 'inspect_page', args: {} } }] },
+      finishReason: 'STOP',
+    }],
+  })}\n\n`;
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+    setTimeout(() => {
+      res.write(sseChunk);
+      res.end();
+    }, 50);
+  });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    upstream.closeAllConnections?.();
+    upstream.close();
+  });
+
+  const baseUrl = `http://127.0.0.1:${upstream.address().port}`;
+  const result = await geminiTurn({ ...input, timeout: 15, idle_timeout: 15 }, undefined, { baseUrl });
+  assert.equal(result.error, undefined);
+  assert.equal(result.calls[0].name, 'inspect_page');
+});

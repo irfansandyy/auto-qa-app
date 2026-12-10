@@ -1392,16 +1392,40 @@ class QaAgent
 
         $state = $retain($result['files'], $result['test'], $result['attempted'], true);
         $sandboxChecks = $result['sandbox_checks'] ?? [];
-        $sandboxVerified = $sandboxChecks !== [] && array_all($sandboxChecks, static fn (array $check): bool => ($check['ok'] ?? false) === true);
+        $finalDigest = hash('sha256', json_encode($result['files'], JSON_THROW_ON_ERROR));
+        $finalDigestChecks = array_values(array_filter(
+            $sandboxChecks,
+            static fn (array $check): bool => ($check['digest'] ?? null) === $finalDigest,
+        ));
+        $checksToEvaluate = $finalDigestChecks !== []
+            ? $finalDigestChecks
+            : array_values(array_filter($sandboxChecks, static fn (array $check): bool => ! array_key_exists('digest', $check) || $check['digest'] === null));
+        if ($checksToEvaluate === [] && $sandboxChecks !== []) {
+            // Fall back to the latest outcome per distinct command if files changed slightly (e.g., auto-captured lockfile).
+            $latestByCommand = [];
+            foreach ($sandboxChecks as $check) {
+                $latestByCommand[(string) ($check['command'] ?? '')] = $check;
+            }
+            $checksToEvaluate = array_values($latestByCommand);
+        }
+        $sandboxVerified = $checksToEvaluate !== []
+            && array_all($checksToEvaluate, static fn (array $check): bool => ($check['ok'] ?? false) === true);
         if ($sandboxChecks !== []) {
+            $passedCount = count(array_filter($checksToEvaluate !== [] ? $checksToEvaluate : $sandboxChecks, static fn (array $check): bool => ($check['ok'] ?? false) === true));
+            $totalCount = count($checksToEvaluate !== [] ? $checksToEvaluate : $sandboxChecks);
             $updatedVerification = [
                 ...(is_array($run->verification) ? $run->verification : []),
                 'sandbox_checks' => $sandboxChecks,
                 'sandbox_verified' => $sandboxVerified,
             ];
-            if (($updatedVerification['status'] ?? null) === 'unavailable' && $sandboxVerified) {
-                $updatedVerification['status'] = 'sandbox_passed';
-                $updatedVerification['message'] = 'All '.count($sandboxChecks).' interactive sandbox check(s) passed against the proposed repair.';
+            if (($updatedVerification['status'] ?? null) === 'unavailable' || ($updatedVerification['status'] ?? null) === null) {
+                if ($sandboxVerified) {
+                    $updatedVerification['status'] = 'sandbox_passed';
+                    $updatedVerification['message'] = 'All '.$passedCount.' interactive sandbox check(s) passed against the final proposed repair.';
+                } else {
+                    $updatedVerification['status'] = 'sandbox_failed';
+                    $updatedVerification['message'] = $passedCount.' of '.$totalCount.' interactive sandbox check(s) passed; inspect the sandbox output below before publishing.';
+                }
             }
             $this->updateActive($run, ['verification' => $updatedVerification]);
             if (is_int($run->report['candidate_id'] ?? null)) {

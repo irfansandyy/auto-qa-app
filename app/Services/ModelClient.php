@@ -24,7 +24,9 @@ class ModelClient
 
     private const MAX_TOOL_RETRY_WAIT_MS = 70_000;
 
-    private const MAX_PRIMARY_OVERLOAD_RETRIES = 2;
+    private const MAX_PRIMARY_OVERLOAD_RETRIES = 1;
+
+    private const GEMMA_MAX_INITIAL_BYTES = 28_000;
 
     private const TOOL_RATE_WINDOW_SECONDS = 61.5;
 
@@ -433,6 +435,7 @@ class ModelClient
                 continue;
             }
             $candidates = $state->orderedCandidatesForModel($model, $keys);
+            $primaryOverloadKeysTried = 0;
             foreach ($candidates as $candidate) {
                 $slot = $candidate['slot'];
                 $key = $candidate['key'];
@@ -495,8 +498,8 @@ class ModelClient
 
                     if ($status === 503 || $issue === 'unavailable') {
                         $explicitLongBackoff = $retryAfter !== null && $retryAfter > 15;
-                        if ($position === 0 && ! $explicitLongBackoff && $overloadAttempt < self::MAX_PRIMARY_OVERLOAD_RETRIES) {
-                            $backoffMs = max($overloadAttempt === 0 ? 3_000 : 7_000, ($retryAfter ?? 0) * 1000);
+                        if ($position === 0 && $primaryOverloadKeysTried === 0 && ! $explicitLongBackoff && $overloadAttempt < self::MAX_PRIMARY_OVERLOAD_RETRIES) {
+                            $backoffMs = max(3_000, ($retryAfter ?? 0) * 1000);
                             $effectiveWaitMs = $state->plannedWaitMs($model, $keyFp, $backoffMs);
                             if ($effectiveWaitMs <= self::MAX_TOOL_RETRY_WAIT_MS
                                 && (microtime(true) + ($effectiveWaitMs / 1000.0) + 5.0) < $deadline) {
@@ -516,8 +519,9 @@ class ModelClient
                                 continue;
                             }
                         }
-                        if ($position === 0 && ! $explicitLongBackoff && $state->hasAvailableKeyOnModel($model, $keys, $slot)) {
-                            $state->markSlotCooldown($model, $keyFp, 15);
+                        if ($position === 0 && $primaryOverloadKeysTried === 0 && ! $explicitLongBackoff && $state->hasAvailableKeyOnModel($model, $keys, $slot)) {
+                            $primaryOverloadKeysTried++;
+                            $state->markSlotCooldown($model, $keyFp, 60);
                             $this->finishFailedGoogleThinking(
                                 $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
                                 'unavailable', $status, false, true, true, 0,
@@ -525,7 +529,7 @@ class ModelClient
 
                             continue 2;
                         }
-                        $state->markModelCooldown($model, max(15, min(300, $retryAfter ?? 15)));
+                        $state->markModelCooldown($model, max(60, min(300, $retryAfter ?? 60)));
                         $willRotate = $this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady();
                         $this->finishFailedGoogleThinking(
                             $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
@@ -638,9 +642,13 @@ class ModelClient
             }
         } : null;
 
+        $effectiveInitial = str_starts_with($model, 'gemma-')
+            ? $this->compactInitialForGemma($initial)
+            : $initial;
+
         try {
             $result = app(BrowserWorker::class)->geminiTurn([
-                'model' => $model, 'api_key' => $key, 'system' => $system, 'initial' => $initial,
+                'model' => $model, 'api_key' => $key, 'system' => $system, 'initial' => $effectiveInitial,
                 'history' => $history, 'tools' => $tools, 'thinking' => $this->geminiPool()->toolThinking($model),
                 'max_output_tokens' => $this->geminiPool()->maxOutputTokensFor($model),
                 'timeout' => $timeout, 'idle_timeout' => $idleTimeout,
@@ -661,6 +669,55 @@ class ModelClient
         $result['_thinking_id'] = $thinkingId;
 
         return [$result, $started];
+    }
+
+    /**
+     * Keep initial tool payloads comfortably under Gemma 4's free-tier per-minute token
+     * ceiling (~15k TPM) by trimming bulky preloaded source excerpts while preserving
+     * findings, target URLs, and schema context intact. Gemini models always receive full context.
+     */
+    private function compactInitialForGemma(string $initial): string
+    {
+        if (strlen($initial) <= self::GEMMA_MAX_INITIAL_BYTES) {
+            return $initial;
+        }
+        $decoded = json_decode($initial, true);
+        if (! is_array($decoded)) {
+            return mb_substr($initial, 0, self::GEMMA_MAX_INITIAL_BYTES);
+        }
+
+        if (isset($decoded['project_source']['files']) && is_array($decoded['project_source']['files'])) {
+            $compactFiles = [];
+            foreach (array_slice($decoded['project_source']['files'], 0, 5) as $file) {
+                if (! is_array($file)) {
+                    continue;
+                }
+                if (isset($file['excerpt']) && is_string($file['excerpt']) && strlen($file['excerpt']) > 1_200) {
+                    $file['excerpt'] = substr($file['excerpt'], 0, 1_200)."\n... [trimmed for Gemma TPM budget]";
+                }
+                $compactFiles[] = $file;
+            }
+            $decoded['project_source']['files'] = $compactFiles;
+        }
+
+        if (isset($decoded['preloaded_files']) && is_array($decoded['preloaded_files'])) {
+            $compactPreloaded = [];
+            foreach (array_slice($decoded['preloaded_files'], 0, 4, true) as $path => $file) {
+                if (is_array($file) && isset($file['content']) && is_string($file['content']) && strlen($file['content']) > 2_000) {
+                    $file['content'] = substr($file['content'], 0, 2_000)."\n... [use read_source/read_files for full file]";
+                }
+                $compactPreloaded[$path] = $file;
+            }
+            $decoded['preloaded_files'] = $compactPreloaded;
+        }
+
+        if (isset($decoded['repository_paths']) && is_array($decoded['repository_paths']) && count($decoded['repository_paths']) > 60) {
+            $decoded['repository_paths'] = array_slice($decoded['repository_paths'], 0, 60);
+        }
+
+        $encoded = json_encode($decoded, JSON_UNESCAPED_SLASHES);
+
+        return is_string($encoded) && strlen($encoded) < strlen($initial) ? $encoded : $initial;
     }
 
     /**

@@ -976,6 +976,59 @@ class ModelClientTest extends TestCase
         $this->assertSame([['gemini-4-hydrogen', 'slot-key-2']], $recorded);
     }
 
+    public function test_primary_503_caps_retries_and_gemma_compacts_large_initial_context_while_gemini_stays_full(): void
+    {
+        $this->freezeTime();
+        Sleep::fake(syncWithCarbon: true);
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemma-4-31b-it'],
+            'autoqa.gemini_api_keys' => ['slot-key-1', 'slot-key-2', 'slot-key-3'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        $signed = '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}';
+        Http::fake([
+            $gateway => function (Request $request) use ($signed) {
+                if ($request['model'] === 'gemini-4-hydrogen') {
+                    return Http::response(['error' => ['status' => 503, 'issue' => 'unavailable']]);
+                }
+
+                return Http::response(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]]);
+            },
+        ]);
+
+        $hugeInitial = json_encode([
+            'goal' => 'Inspect dashboard',
+            'preloaded_files' => [
+                'app/A.php' => ['content' => str_repeat('a', 15_000)],
+                'app/B.php' => ['content' => str_repeat('b', 15_000)],
+                'app/C.php' => ['content' => str_repeat('c', 15_000)],
+            ],
+        ], JSON_UNESCAPED_SLASHES);
+
+        $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+        $result = $model->toolTurn('Inspect', $hugeInitial, [], GuidedBrowserReview::tools(), microtime(true) + 120, static fn () => null);
+        $this->assertSame('inspect_page', $result['calls'][0]['name']);
+
+        $recorded = Http::recorded()->map(fn (array $pair): array => [
+            'model' => $pair[0]['model'],
+            'initial_len' => strlen((string) $pair[0]['initial']),
+        ])->all();
+
+        $hydrogenCalls = array_values(array_filter($recorded, static fn (array $r): bool => $r['model'] === 'gemini-4-hydrogen'));
+        $gemmaCalls = array_values(array_filter($recorded, static fn (array $r): bool => $r['model'] === 'gemma-4-31b-it'));
+
+        // Primary 503 should make at most 3 attempts (1 + 1 retry on key 1 + 1 check on key 2), NOT 9!
+        $this->assertCount(3, $hydrogenCalls);
+        // Gemini receives full untruncated initial payload.
+        $this->assertSame(strlen($hugeInitial), $hydrogenCalls[0]['initial_len']);
+        // Gemma receives compacted initial payload under its free-tier TPM budget.
+        $this->assertCount(1, $gemmaCalls);
+        $this->assertLessThan(20_000, $gemmaCalls[0]['initial_len']);
+    }
+
     private function localClient(): ModelClient
     {
         return (new ModelClient)->forUser(new User(['model_provider' => 'local']));

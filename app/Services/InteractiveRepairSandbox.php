@@ -24,7 +24,23 @@ class InteractiveRepairSandbox
 
     private const MAX_OUTPUT_BYTES = 32_768;
 
-    private const LOCKFILE_NAMES = ['composer.lock', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml'];
+    private const LOCKFILE_NAMES = [
+        'composer.lock',
+        'package-lock.json',
+        'yarn.lock',
+        'pnpm-lock.yaml',
+        'bun.lock',
+        'poetry.lock',
+        'go.sum',
+        'Cargo.lock',
+        'Gemfile.lock',
+    ];
+
+    private const SAFE_JS_TOOLS = [
+        'tsc', 'eslint', 'vitest', 'jest', 'prettier', 'vite', 'tailwindcss',
+        'next', 'nuxt', 'astro', 'svelte-check', 'ng', 'biome', 'stylelint',
+        'htmlhint', 'playwright', 'tsx', 'mocha', 'ava',
+    ];
 
     private ?string $rootDir = null;
 
@@ -200,8 +216,8 @@ class InteractiveRepairSandbox
         }
     }
 
-    /** @return array{ok: bool, exit_code: int, duration_ms: int, command: string, mode: string, stdout: string, stderr: string} */
-    public function exec(string $command, int $timeout = 180, ?callable $assertActive = null): array
+    /** @return array{ok: bool, exit_code: int, duration_ms: int, command: string, mode: string, stdout: string, stderr: string, hint?: string} */
+    public function exec(string $command, int $timeout = 180, ?callable $assertActive = null, ?string $digest = null): array
     {
         if (! $this->isPrepared()) {
             throw new RuntimeException('Sandbox workspace is not prepared.');
@@ -244,6 +260,7 @@ class InteractiveRepairSandbox
         $stderr = $this->boundedOutput($result->errorOutput());
         $exitCode = (int) ($result->exitCode() ?? ($result->successful() ? 0 : 1));
         $ok = $exitCode === 0;
+        $hint = $ok ? null : $this->missingDependencyHint($argv);
 
         $record = [
             'ok' => $ok,
@@ -253,6 +270,7 @@ class InteractiveRepairSandbox
             'mode' => (string) $this->mode,
             'stdout' => $stdout,
             'stderr' => $stderr,
+            ...($hint !== null ? ['hint' => $hint] : []),
         ];
         $this->checks[] = [
             'command' => $record['command'],
@@ -260,6 +278,7 @@ class InteractiveRepairSandbox
             'exit_code' => $exitCode,
             'duration_ms' => $durationMs,
             'mode' => $record['mode'],
+            'digest' => $digest,
             'summary' => $this->summarizeCommandOutput($stdout, $stderr, $ok),
         ];
 
@@ -270,9 +289,9 @@ class InteractiveRepairSandbox
      * Boot the sandboxed PHP/Laravel app briefly on an ephemeral loopback port and inspect HTTP responses & security headers.
      *
      * @param  list<string>  $paths
-     * @return array{ok: bool, mode: string, responses: list<array<string, mixed>>, error: ?string}
+     * @return array{ok: bool, mode: string, responses: list<array<string, mixed>>, error: ?string, hint?: string}
      */
-    public function httpSmokeCheck(array $paths = ['/']): array
+    public function httpSmokeCheck(array $paths = ['/'], ?string $digest = null): array
     {
         if (! $this->isPrepared()) {
             throw new RuntimeException('Sandbox workspace is not prepared.');
@@ -293,8 +312,39 @@ class InteractiveRepairSandbox
             $normalized = ['/'];
         }
 
+        if (is_file($this->workspaceDir.'/artisan')
+            && is_file($this->workspaceDir.'/composer.json')
+            && ! is_file($this->workspaceDir.'/vendor/autoload.php')) {
+            $hint = 'Fresh GitHub snapshots do not include vendor/. Run "composer install" (or "composer update <packages> --with-all-dependencies" when upgrading dependencies) via sandbox_exec first, then re-run sandbox_http_check.';
+            $this->checks[] = [
+                'command' => 'sandbox_http_check '.implode(' ', $normalized),
+                'ok' => false,
+                'exit_code' => 1,
+                'duration_ms' => 0,
+                'mode' => (string) $this->mode,
+                'digest' => $digest,
+                'summary' => 'vendor/autoload.php missing — run composer install/update first.',
+            ];
+
+            return [
+                'ok' => false,
+                'mode' => (string) $this->mode,
+                'responses' => [],
+                'error' => 'vendor/autoload.php is not installed yet in the sandbox workspace.',
+                'hint' => $hint,
+            ];
+        }
+
         if ($this->mode === 'docker' && $this->dockerImageId !== null) {
-            return $this->dockerHttpSmokeCheck($normalized);
+            return $this->dockerHttpSmokeCheck($normalized, $digest);
+        }
+
+        $nodeHelper = base_path('sandbox/http-smoke-check.mjs');
+        if (is_file($nodeHelper)) {
+            $nodeCheck = $this->localNodeHttpSmokeCheck($nodeHelper, $normalized, $digest);
+            if ($nodeCheck !== null) {
+                return $nodeCheck;
+            }
         }
 
         $docRoot = is_dir($this->workspaceDir.'/public') ? $this->workspaceDir.'/public' : (string) $this->workspaceDir;
@@ -384,6 +434,7 @@ class InteractiveRepairSandbox
             'exit_code' => $ok ? 0 : 1,
             'duration_ms' => 0,
             'mode' => (string) $this->mode,
+            'digest' => $digest,
             'summary' => $bootError ?? implode(', ', array_map(
                 static fn (array $r): string => $r['path'].' -> HTTP '.($r['status'] ?? 'error'),
                 $responses,
@@ -489,7 +540,7 @@ class InteractiveRepairSandbox
         }
 
         foreach ($tokens as $index => $token) {
-            if ($index > 0 && (str_contains($token, '..') || str_starts_with($token, '/') || str_starts_with($token, '~'))) {
+            if ($index > 0 && (preg_match('#(?:^|/)\.\.(?:/|$)#', $token) === 1 || str_starts_with($token, '/') || str_starts_with($token, '~'))) {
                 throw new InvalidArgumentException("Sandbox command argument '{$token}' must stay inside the workspace.");
             }
         }
@@ -514,15 +565,21 @@ class InteractiveRepairSandbox
             return $tokens;
         }
 
-        if ($binary === 'npm') {
-            $allowed = ['install', 'ci', 'update', 'audit', 'run', 'test', 'ls', 'outdated'];
+        if (in_array($binary, ['npm', 'pnpm', 'yarn'], true)) {
+            $allowed = ['install', 'ci', 'update', 'upgrade', 'audit', 'run', 'test', 'ls', 'outdated', 'exec'];
             if (! is_string($sub) || ! in_array($sub, $allowed, true)) {
-                throw new InvalidArgumentException('Allowed npm subcommands: '.implode(', ', $allowed).'.');
+                throw new InvalidArgumentException("Allowed {$binary} subcommands: ".implode(', ', $allowed).'.');
             }
             if ($sub === 'run') {
                 $script = $tokens[2] ?? '';
                 if (! is_string($script) || ! preg_match('/\A[a-zA-Z0-9:_-]{1,64}\z/', $script)) {
-                    throw new InvalidArgumentException('Invalid npm script name.');
+                    throw new InvalidArgumentException("Invalid {$binary} script name.");
+                }
+            }
+            if ($sub === 'exec') {
+                $tool = $tokens[2] ?? '';
+                if (! is_string($tool) || ! in_array($tool, self::SAFE_JS_TOOLS, true)) {
+                    throw new InvalidArgumentException("Allowed {$binary} exec tools: ".implode(', ', self::SAFE_JS_TOOLS).'.');
                 }
             }
 
@@ -530,12 +587,35 @@ class InteractiveRepairSandbox
         }
 
         if ($binary === 'npx') {
-            $allowed = ['tsc', 'eslint', 'vitest', 'jest', 'prettier', 'vite', 'tailwindcss'];
-            if (! is_string($sub) || ! in_array($sub, $allowed, true)) {
-                throw new InvalidArgumentException('Allowed npx tools: '.implode(', ', $allowed).'.');
+            if (! is_string($sub) || ! in_array($sub, self::SAFE_JS_TOOLS, true)) {
+                throw new InvalidArgumentException('Allowed npx tools: '.implode(', ', self::SAFE_JS_TOOLS).'.');
             }
 
             return $tokens;
+        }
+
+        if (str_starts_with(ltrim($binary, './'), 'node_modules/.bin/')) {
+            $tool = substr(ltrim($binary, './'), strlen('node_modules/.bin/'));
+            if (! in_array($tool, self::SAFE_JS_TOOLS, true)) {
+                throw new InvalidArgumentException('Allowed node_modules/.bin tools: '.implode(', ', self::SAFE_JS_TOOLS).'.');
+            }
+            $tokens[0] = 'node_modules/.bin/'.$tool;
+
+            return $tokens;
+        }
+
+        if ($binary === 'node') {
+            if ($sub === '--check' && isset($tokens[2]) && self::safeRelativePath($tokens[2])) {
+                return $tokens;
+            }
+            if ($sub === '--test') {
+                return $tokens;
+            }
+            if (in_array($sub, ['-v', '--version'], true) && count($tokens) === 2) {
+                return $tokens;
+            }
+
+            throw new InvalidArgumentException('Allowed node invocations: node --check <file>, node --test [paths], or node -v.');
         }
 
         if ($binary === 'php') {
@@ -577,11 +657,51 @@ class InteractiveRepairSandbox
             return $tokens;
         }
 
-        if ($binary === 'pytest' || ($binary === 'go' && $sub === 'test') || ($binary === 'cargo' && $sub === 'test')) {
+        if (in_array($binary, ['python3', 'python'], true)) {
+            if ($sub === '-m' && is_string($tokens[2] ?? null)) {
+                $module = $tokens[2];
+                if ($module === 'py_compile' && isset($tokens[3]) && self::safeRelativePath($tokens[3])) {
+                    return $tokens;
+                }
+                if (in_array($module, ['pytest', 'unittest', 'ruff', 'flake8', 'mypy'], true)) {
+                    return $tokens;
+                }
+                if ($module === 'pip' && in_array($tokens[3] ?? null, ['install', 'list', 'check'], true)) {
+                    return $tokens;
+                }
+            }
+            if ($sub === 'manage.py' && in_array($tokens[2] ?? null, ['test', 'check'], true)) {
+                return $tokens;
+            }
+
+            throw new InvalidArgumentException('Allowed python invocations: python3 -m py_compile <file>, python3 -m pytest|unittest|ruff|mypy|pip, or python3 manage.py test|check.');
+        }
+
+        if (in_array($binary, ['pytest', 'ruff', 'mypy', 'flake8', 'rspec', 'rubocop'], true)) {
             return $tokens;
         }
 
-        throw new InvalidArgumentException("Command '{$binary}' is not in the sandbox allowlist (use composer, npm, npx, php, vendor/bin/phpunit, vendor/bin/pint, pytest, go test, or cargo test).");
+        if ($binary === 'pip' && in_array($sub, ['install', 'list', 'check'], true)) {
+            return $tokens;
+        }
+
+        if ($binary === 'go' && in_array($sub, ['test', 'vet', 'build'], true)) {
+            return $tokens;
+        }
+
+        if ($binary === 'cargo' && in_array($sub, ['test', 'check', 'clippy', 'build'], true)) {
+            return $tokens;
+        }
+
+        if ($binary === 'bundle' && in_array($sub, ['install', 'exec', 'audit'], true)) {
+            if ($sub === 'exec' && ! in_array($tokens[2] ?? null, ['rspec', 'rubocop', 'rails', 'rake'], true)) {
+                throw new InvalidArgumentException('Allowed bundle exec tools: rspec, rubocop, rails, rake.');
+            }
+
+            return $tokens;
+        }
+
+        throw new InvalidArgumentException("Command '{$binary}' is not in the sandbox allowlist (use composer, npm, pnpm, yarn, npx, node, php, python3, pytest, pip, ruff, go, cargo, or bundle).");
     }
 
     public static function safeRelativePath(string $path): bool
@@ -683,18 +803,79 @@ class InteractiveRepairSandbox
     }
 
     /**
-     * @param  list<string>  $paths
-     * @return array{ok: bool, mode: string, responses: list<array<string, mixed>>, error: ?string}
+     * @param  list<string>  $argv
      */
-    private function dockerHttpSmokeCheck(array $paths): array
+    private function missingDependencyHint(array $argv): ?string
+    {
+        $binary = $argv[0] ?? '';
+        $sub = $argv[1] ?? '';
+        if ((($binary === 'php' && ($sub === 'artisan' || str_starts_with((string) $sub, 'vendor/bin/')))
+                || str_starts_with($binary, 'vendor/bin/'))
+            && is_file($this->workspaceDir.'/composer.json')
+            && ! is_file($this->workspaceDir.'/vendor/autoload.php')) {
+            return 'vendor/autoload.php is not installed yet in this fresh sandbox snapshot. Run "composer install" (or "composer update <packages> --with-all-dependencies" when upgrading dependencies) via sandbox_exec first, then re-run this command.';
+        }
+        if ((in_array($binary, ['npm', 'pnpm', 'yarn', 'npx'], true) || str_starts_with($binary, 'node_modules/.bin/'))
+            && ! in_array($sub, ['install', 'ci', 'update', 'upgrade'], true)
+            && is_file($this->workspaceDir.'/package.json')
+            && ! is_dir($this->workspaceDir.'/node_modules')) {
+            $installCmd = is_file($this->workspaceDir.'/pnpm-lock.yaml')
+                ? 'pnpm install --frozen-lockfile'
+                : (is_file($this->workspaceDir.'/yarn.lock') ? 'yarn install --frozen-lockfile' : (is_file($this->workspaceDir.'/package-lock.json') ? 'npm ci' : 'npm install'));
+
+            return "node_modules/ is not installed yet in this fresh sandbox snapshot. Run \"{$installCmd}\" via sandbox_exec first, then re-run this command.";
+        }
+        if (in_array($binary, ['pytest', 'python3', 'python'], true)
+            && $sub !== 'pip'
+            && ($argv[2] ?? null) !== 'pip'
+            && is_file($this->workspaceDir.'/requirements.txt')) {
+            return 'If a Python module was not found, run "pip install -r requirements.txt" via sandbox_exec first, then re-run your test command.';
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  list<string>  $paths
+     * @return array{ok: bool, mode: string, runtime?: string, responses: list<array<string, mixed>>, error: ?string, hint?: string}|null
+     */
+    private function localNodeHttpSmokeCheck(string $scriptPath, array $paths, ?string $digest): ?array
+    {
+        try {
+            $env = [
+                ...$this->isolatedEnvironment(),
+                'AUTOQA_SANDBOX_WORKSPACE' => (string) $this->workspaceDir,
+                'AUTOQA_PHP_BINARY' => PHP_BINARY,
+            ];
+            $result = Process::path((string) $this->workspaceDir)
+                ->env($env)
+                ->timeout(45)
+                ->run(['node', $scriptPath, ...$paths]);
+        } catch (Throwable) {
+            return null;
+        }
+
+        $decoded = json_decode(trim($result->output()), true);
+        if (! is_array($decoded)) {
+            return null;
+        }
+
+        return $this->finalizeSmokeCheckResult($decoded, 'local', $paths, $digest);
+    }
+
+    /**
+     * @param  list<string>  $paths
+     * @return array{ok: bool, mode: string, runtime?: string, responses: list<array<string, mixed>>, error: ?string, hint?: string}
+     */
+    private function dockerHttpSmokeCheck(array $paths, ?string $digest = null): array
     {
         $containerName = $this->containerName();
         $runArgv = $this->dockerCommand(
-            ['php', '/usr/local/bin/autoqa-http-check.php', ...$paths],
+            ['node', '/usr/local/bin/autoqa-http-check.mjs', ...$paths],
             $containerName,
             networkNone: true,
         );
-        $process = Process::timeout(45)->start($runArgv);
+        $process = Process::timeout(60)->start($runArgv);
         try {
             $result = $process->wait();
         } catch (Throwable $exception) {
@@ -717,6 +898,7 @@ class InteractiveRepairSandbox
                 'exit_code' => (int) ($result->exitCode() ?? 1),
                 'duration_ms' => 0,
                 'mode' => 'docker',
+                'digest' => $digest,
                 'summary' => $error,
             ];
 
@@ -728,8 +910,20 @@ class InteractiveRepairSandbox
             ];
         }
 
+        return $this->finalizeSmokeCheckResult($decoded, 'docker', $paths, $digest);
+    }
+
+    /**
+     * @param  array<string, mixed>  $decoded
+     * @param  list<string>  $paths
+     * @return array{ok: bool, mode: string, runtime?: string, responses: list<array<string, mixed>>, error: ?string, hint?: string}
+     */
+    private function finalizeSmokeCheckResult(array $decoded, string $mode, array $paths, ?string $digest): array
+    {
         $responses = is_array($decoded['responses'] ?? null) ? array_values($decoded['responses']) : [];
         $bootError = is_string($decoded['error'] ?? null) && trim($decoded['error']) !== '' ? $decoded['error'] : null;
+        $hint = is_string($decoded['hint'] ?? null) && trim($decoded['hint']) !== '' ? $decoded['hint'] : null;
+        $runtime = is_string($decoded['runtime'] ?? null) ? $decoded['runtime'] : null;
         $ok = (bool) ($decoded['ok'] ?? false) && $bootError === null && $responses !== [];
 
         $this->checks[] = [
@@ -737,7 +931,8 @@ class InteractiveRepairSandbox
             'ok' => $ok,
             'exit_code' => $ok ? 0 : 1,
             'duration_ms' => 0,
-            'mode' => 'docker',
+            'mode' => $mode,
+            'digest' => $digest,
             'summary' => $bootError ?? implode(', ', array_map(
                 static fn (array $r): string => ($r['path'] ?? '/').' -> HTTP '.($r['status'] ?? 'error'),
                 $responses,
@@ -746,9 +941,11 @@ class InteractiveRepairSandbox
 
         return [
             'ok' => $ok,
-            'mode' => 'docker',
+            'mode' => $mode,
+            ...($runtime !== null ? ['runtime' => $runtime] : []),
             'responses' => $responses,
             'error' => $bootError,
+            ...($hint !== null ? ['hint' => $hint] : []),
         ];
     }
 

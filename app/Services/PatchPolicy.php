@@ -46,10 +46,14 @@ class PatchPolicy
                 throw new InvalidArgumentException('The proposed patch contains a file outside the permitted repair scope.');
             }
 
-            $isTestPath = str_starts_with($path, 'tests/');
+            $isTestPath = GuidedProjectSource::isTestPath($path) || str_starts_with($path, 'tests/');
             if ($isTestPath) {
-                if (preg_match('~^tests/(?:Feature|Unit)/[A-Za-z0-9_/]+Test\.php$~D', $path) !== 1) {
+                $isPhpunitTest = preg_match('~^tests/(?:Feature|Unit)/[A-Za-z0-9_/]+Test\.php$~D', $path) === 1;
+                if (! $candidate && ! $isPhpunitTest) {
                     throw new InvalidArgumentException('Automated test additions must match tests/Feature/*Test.php or tests/Unit/*Test.php.');
+                }
+                if ($candidate && ! GuidedProjectSource::isTestPath($path)) {
+                    throw new InvalidArgumentException('Automated test additions must match an approved test path pattern (PHPUnit, Vitest/Jest, pytest, Go, or RSpec).');
                 }
                 if (isset($originalFiles[$path])) {
                     throw new InvalidArgumentException('Existing tests cannot be replaced by an automated repair. Add a new regression test.');
