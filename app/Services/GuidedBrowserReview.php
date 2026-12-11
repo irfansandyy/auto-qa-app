@@ -15,10 +15,12 @@ Review primary user flows, controls, forms with valid synthetic data, keyboard b
 Always pass an EXACT element id (e.g. 'e2-7') copied verbatim from the latest controls array as interact.role_or_selector — never pass a CSS selector, XPath, label text, or ARIA role. For navigate, pass a visible same-origin controls[*].read_only_url or a URL already opened in this session.
 interact with action='fill' works for text, email, textarea, and <select> dropdowns (for <select>, pass an exact option text or value from controls[*].options; for ordinary inputs, pass synthetic text <= 300 chars). NEVER call fill on input[type="password"]: password inputs are protected by TRACE credential policy, and when authentication.pre_authenticated is true the test harness has already signed in.
 interact with action='press' only accepts exact keys: Enter, Tab, Escape, Space, ArrowDown, or ArrowUp.
-Inspect a page before relying on its visuals. Batch independent calls when they do not depend on an earlier result or modify shared page state. Use interactions sequentially when one changes another's target.
+Inspect a page before relying on its visuals. Note that TRACE intentionally masks input, select, textarea, and [contenteditable] text as transparent in guided screenshots for privacy — always read field values from the accessibility tree or controls instead of reporting invisible screenshot input text as a CSS defect.
+Keep reasoning brief and action-focused per turn — do NOT loop-think or re-enumerate project_memory items every turn. Batch independent calls when they do not depend on an earlier result or modify shared page state. Use interactions sequentially when one changes another's target.
 Use project_memory carefully: skip items in already_passed_this_commit, already_diagnosed_this_commit, and already_fixed_this_commit unless guidance explicitly asks to re-test them; prioritize yet_to_be_tested items; when commit_changed is true, re-verify items in needs_recheck_for_new_commit; and NEVER skip or assume authentication/test-account sign-in from QA memory.
+When session_handoff is present after a model or key fallback, strictly respect it: NEVER repeat actions already listed in session_handoff.completed_actions, NEVER re-report bugs in session_handoff.already_reported_in_this_run or prior_findings, continue from session_handoff.unvisited_links or untested controls, and call finish_qa immediately if all reachable untested flows are done.
 When a tool returns a structured error containing {code, error, field, actual, limit_or_allowed, corrective_hint}, read corrective_hint and fix that exact argument immediately instead of repeating the same call.
-For each independently observed ordinary defect use report_bug (only after at least one navigate, inspect_page, or interact call) with distinct reproduction steps, a concrete root-cause analysis and an actionable fix. Distinguish confirmed evidence from source hypotheses and do not invent file names or successful checks. Reference the current page’s evidence. Take the time needed for a thorough, deep audit across all reachable pages, interactive controls, forms, error states, and desktop/mobile viewports — do not rush or call finish_qa prematurely while meaningful routes or controls remain untested. End with finish_qa and summarize actual coverage, blockers, and remaining checks.
+For each independently observed ordinary defect use report_bug (only after at least one navigate, inspect_page, or interact call) with distinct reproduction steps, a concrete root-cause analysis and an actionable fix. Distinguish confirmed evidence from source hypotheses and do not invent file names or successful checks. Reference the current page’s evidence. Cover distinct reachable pages, interactive controls, forms, error states, and desktop/mobile viewports without rushing past untested areas or padding with repetitive actions on small sites. End with finish_qa as soon as all reachable untested flows are covered, summarizing actual coverage, blockers, and remaining checks.
 PROMPT;
 
     /** @var array{code: string, error: string, field: string, actual: mixed, limit_or_allowed: mixed, corrective_hint: string}|null */
@@ -71,24 +73,46 @@ PROMPT;
         ];
     }
 
-    public function review(QaRun $run, callable $assertActive, callable $progress, ?callable $sourceReference = null, ?callable $observeRules = null, ?ModelClient $model = null, ?callable $observeLink = null): array
-    {
+    public function review(
+        QaRun $run,
+        callable $assertActive,
+        callable $progress,
+        ?callable $sourceReference = null,
+        ?callable $observeRules = null,
+        ?ModelClient $model = null,
+        ?callable $observeLink = null,
+        ?float $deadline = null,
+    ): array {
         $credentials = $run->target_credentials ?? [];
         $secrets = GuidedRunInput::secrets($credentials);
         $extended = $run->review_depth === 'extended';
-        $limit = min(200, max(1, (int) config('autoqa.max_steps', 40)) * ($extended ? 4 : 1));
+        $baseLimit = max(1, (int) config('autoqa.max_steps', 40));
+        $limit = $extended ? min(100, $baseLimit * 2) : min(100, $baseLimit);
         $maxToolCalls = max($limit * 3, 120);
-        $timeLimit = $extended
-            ? max(60, (int) config('autoqa.browser_review_extended_timeout', 3600))
-            : max(60, (int) config('autoqa.browser_review_timeout', 1800));
-        $deadline = microtime(true) + $timeLimit;
-        $steps = $toolCalls = $observations = $prematureFinishNudges = 0;
+        $configuredTimeLimit = $extended
+            ? max(60, (int) config('autoqa.browser_review_extended_timeout', 1200))
+            : max(60, (int) config('autoqa.browser_review_timeout', 600));
+        $ownDeadline = microtime(true) + $configuredTimeLimit;
+        $runDeadline = Context::getHidden('qa_run_deadline');
+        $effectiveDeadline = $deadline !== null ? min($ownDeadline, $deadline) : $ownDeadline;
+        if (is_float($runDeadline)) {
+            $effectiveDeadline = min($effectiveDeadline, $runDeadline);
+        }
+        $timeLimit = ($deadline === null && ! is_float($runDeadline))
+            ? $configuredTimeLimit
+            : max(1, (int) round($effectiveDeadline - microtime(true)));
+        $steps = $toolCalls = $observations = $prematureFinishNudges = $loopWarnings = $zeroProgressActions = 0;
         $history = $scenarios = $diagnostics = $artifacts = $pages = $discoveredLinks = $observedUrls = $source = $rules = $toolErrorLessons = [];
+        $completedActions = $knownControls = $exercisedControls = $inspectedUrls = $semanticActionCounts = $controlActionCounts = [];
+        $consecutiveInspectUrl = null;
+        $consecutiveInspectCount = 0;
         $session = $sourceSha = $summary = $preview = null;
         $sourceConflict = false;
         $signingIn = false;
         $state = [];
+        $previousToolStage = Context::getHidden('qa_tool_stage');
         Context::addHidden('qa_redacted_secrets', $secrets);
+        Context::addHidden('qa_tool_stage', 'browser_tool_turn');
 
         try {
             $assertActive();
@@ -112,6 +136,7 @@ PROMPT;
                 $pages[$state['snapshot']['url']] = true;
             }
             $this->recordDiscoveredLinks($state['snapshot'] ?? [], $discoveredLinks);
+            $this->recordKnownControls($state['snapshot'] ?? [], $knownControls, $credentials !== []);
             if ($observeRules !== null) {
                 $state['snapshot'] = $observeRules($session, $state['snapshot'], true);
                 $sourceSha = $this->observeRevision($state, $sourceSha, $sourceConflict);
@@ -120,6 +145,7 @@ PROMPT;
                 }
             }
             $guidance = $this->clean(GuidedRunInput::guidance($run->guidance), $secrets);
+            $allowMemoryRetest = preg_match('/\b(?:re-?test|re-?verify|re-?check|again|duplicate|force|already diagnosed|already fixed)\b/i', $guidance) === 1;
             $rules = array_map(fn (array $rule): array => array_intersect_key($rule, array_flip(['id', 'sector', 'check'])),
                 $this->catalog->recommend($run->qaSectors(), $guidance, $extended ? 18 : 8));
             $currentSha = $sourceSha;
@@ -128,11 +154,12 @@ PROMPT;
                 $currentSha ??= is_string($resolvedReference['sha'] ?? null) ? $resolvedReference['sha'] : null;
                 $source = $this->source->load($run, $resolvedReference, $state['snapshot'], $guidance);
             }
+            $projectMemory = $this->memory->commitAwareContext($run, $currentSha);
             $initialContext = $this->clean([
                 'initial_page' => $this->observation($state), 'guidance' => $guidance, 'max_actions' => $limit,
                 'allow_test_writes' => $run->allow_test_writes ?? false, 'focus' => $run->qaSectors(),
                 'authentication' => $this->authenticationSummary($credentials),
-                'rule_references' => $rules, 'project_memory' => $this->memory->commitAwareContext($run, $currentSha), 'source' => $source,
+                'rule_references' => $rules, 'project_memory' => $projectMemory, 'source' => $source,
             ], $secrets);
             $initial = json_encode($initialContext, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES);
             $model ??= $this->models->forUser($run->project->user);
@@ -148,21 +175,36 @@ PROMPT;
                 ? min($limit, max($configuredMin, (int) ($masterPlan['min_recommended_actions'] ?? $configuredMin)))
                 : 0;
 
-            while ($summary === null && $steps < $limit && $toolCalls < $maxToolCalls && microtime(true) < $deadline) {
+            while ($summary === null && $steps < $limit && $toolCalls < $maxToolCalls && microtime(true) < $effectiveDeadline) {
                 try {
-                    $turn = $model->toolTurn($systemPrompt, $initial, $history, self::tools(), $deadline, $assertActive);
+                    $turn = $model->toolTurn($systemPrompt, $initial, $history, self::tools(), $effectiveDeadline, $assertActive);
                 } catch (RuntimeException $exception) {
                     $assertActive();
                     if ($history === [] || ! $model->switchToolFallback()) {
                         throw $exception;
                     }
                     $history = [];
-                    $initial = json_encode([...json_decode($initial, true, flags: JSON_THROW_ON_ERROR),
+                    $unvisited = $this->unvisitedLinks($discoveredLinks, $pages, $credentials !== []);
+                    $effectiveMinTarget = $this->effectiveMinTargetActions($minTargetActions, $pages, $unvisited, $knownControls);
+                    $alreadyReported = $this->alreadyReportedFindings($scenarios);
+                    $decodedInitial = json_decode($initial, true, flags: JSON_THROW_ON_ERROR);
+                    $decodedInitial = $this->mergeReportedIntoMemory($decodedInitial, $alreadyReported);
+                    $initial = json_encode([
+                        ...$decodedInitial,
                         'initial_page' => $this->clean($this->observation($state), $secrets),
                         'max_actions' => max(1, $limit - $steps),
                         'prior_findings' => array_column($scenarios, 'title'),
                         'recent_tool_error_lessons' => $toolErrorLessons,
-                    ], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+                        'session_handoff' => $this->clean([
+                            'resumed_after_fallback' => true,
+                            'visited_pages' => array_values(array_keys($pages)),
+                            'unvisited_links' => array_slice($unvisited, 0, 20),
+                            'completed_actions' => array_slice($completedActions, -40),
+                            'already_reported_in_this_run' => $alreadyReported,
+                            'browser_actions_completed' => $observations,
+                            'remaining_recommended_actions' => max(0, $effectiveMinTarget - $observations),
+                        ], $secrets),
+                    ], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES);
                     RunDiagnostics::event($run, 'browser_tool_turn', 'fallback_started');
 
                     continue;
@@ -175,7 +217,7 @@ PROMPT;
                     $arguments = $call['arguments'] ?? null;
                     $output = ['error' => 'The action budget was reached.'];
                     $isBrowserAction = in_array($name, ['navigate', 'inspect_page', 'interact'], true);
-                    if ($summary === null && $toolCalls < $maxToolCalls && (! $isBrowserAction || $steps < $limit) && microtime(true) < $deadline) {
+                    if ($summary === null && $toolCalls < $maxToolCalls && (! $isBrowserAction || $steps < $limit) && microtime(true) < $effectiveDeadline) {
                         $toolCalls++;
                         $this->toolErrorContext = null;
                         $feed = app(RunActivityFeed::class);
@@ -194,19 +236,20 @@ PROMPT;
                             }
                             if ($name === 'finish_qa') {
                                 $candidateSummary = $this->requiredText($arguments, 'summary', 1600);
-                                $unvisited = array_values(array_diff(array_keys($discoveredLinks), array_keys($pages)));
+                                $unvisited = $this->unvisitedLinks($discoveredLinks, $pages, $credentials !== []);
+                                $effectiveMinTarget = $this->effectiveMinTargetActions($minTargetActions, $pages, $unvisited, $knownControls);
                                 if ($prematureFinishNudges === 0
-                                    && $minTargetActions > 0
+                                    && $effectiveMinTarget > 0
                                     && $limit >= 10
-                                    && $observations < $minTargetActions
+                                    && $observations < $effectiveMinTarget
                                     && $unvisited !== []
-                                    && ($deadline - microtime(true)) > 60) {
+                                    && ($effectiveDeadline - microtime(true)) > 60) {
                                     $prematureFinishNudges++;
                                     $output = [
                                         'completed' => false,
                                         'needs_deeper_coverage' => true,
                                         'browser_actions_completed' => $observations,
-                                        'recommended_minimum_actions' => $minTargetActions,
+                                        'recommended_minimum_actions' => $effectiveMinTarget,
                                         'unvisited_links' => array_slice($unvisited, 0, 12),
                                         'guidance' => "Only {$observations} browser action(s) have run and ".count($unvisited).' same-origin route(s) remain unvisited. Navigate to the remaining routes, inspect desktop & mobile layouts, exercise interactive controls/forms, and report concrete defects before calling finish_qa again.',
                                     ];
@@ -228,43 +271,158 @@ PROMPT;
                                     );
                                 }
                                 $report = $this->finding($arguments, $state['snapshot']['url'] ?? null, $preview, $run->qaSectors());
-                                if ($preview === null) {
-                                    $evidence = $this->browser->act($session, ['tool' => 'report_evidence']);
-                                    $preview = $evidence['preview_artifact'] ?? null;
-                                    $events = $evidence['passive_errors'] ?? [];
-                                    $report['preview_artifact'] = $preview;
-                                    $report['artifact'] = $preview;
+                                $duplicateTitle = $this->findDuplicateFinding($report, $scenarios, $projectMemory, $allowMemoryRetest);
+                                if ($duplicateTitle !== null) {
+                                    $zeroProgressActions++;
+                                    $output = [
+                                        'recorded' => false,
+                                        'duplicate' => true,
+                                        'matched_title' => $duplicateTitle,
+                                        'corrective_hint' => "Duplicate finding rejected: '{$duplicateTitle}' is already recorded. Do not re-report it; test an untested control or route, or call finish_qa.",
+                                    ];
+                                    $feed->finishTool($toolEntryId, 'done', 'Duplicate skipped');
+                                    if ($zeroProgressActions >= 6) {
+                                        $summary = $this->loopGuardSummary($observations, $pages, $scenarios);
+                                        $diagnostics[] = [
+                                            'event' => 'loop_guard_finalized',
+                                            'detail' => $summary,
+                                            'loop_warnings' => $loopWarnings,
+                                            'zero_progress_actions' => $zeroProgressActions,
+                                        ];
+                                    }
                                 } else {
-                                    $events = $this->browser->guidedEvents($session);
+                                    if ($preview === null) {
+                                        $evidence = $this->browser->act($session, ['tool' => 'report_evidence']);
+                                        $preview = $evidence['preview_artifact'] ?? null;
+                                        $events = $evidence['passive_errors'] ?? [];
+                                        $report['preview_artifact'] = $preview;
+                                        $report['artifact'] = $preview;
+                                    } else {
+                                        $events = $this->browser->guidedEvents($session);
+                                    }
+                                    $scenarios[] = $this->clean($report, $secrets);
+                                    $zeroProgressActions = 0;
+                                    $output = ['recorded' => true, 'passive_errors' => $events];
+                                    $feed->finishTool($toolEntryId, 'done', 'Defect saved');
+                                    $progress('Recorded a browser finding.', $preview ? ['preview_artifact' => $preview] : []);
                                 }
-                                $scenarios[] = $this->clean($report, $secrets);
-                                $output = ['recorded' => true, 'passive_errors' => $events];
-                                $feed->finishTool($toolEntryId, 'done', 'Defect saved');
-                                $progress('Recorded a browser finding.', $preview ? ['preview_artifact' => $preview] : []);
                             } else {
                                 $action = $this->browserAction($name, $arguments, $turnStart['snapshot'], $state['snapshot']);
-                                $steps++;
-                                $state = $this->browser->act($session, $action);
-                                $sourceSha = $this->observeRevision($state, $sourceSha, $sourceConflict);
-                                $preview = $state['preview_artifact'] ?? $preview;
-                                $observations++;
-                                $this->recordDiscoveredLinks($state['snapshot'] ?? [], $discoveredLinks);
-                                $currentUrl = $state['snapshot']['url'] ?? null;
-                                if (is_string($currentUrl)) {
-                                    $pages[$currentUrl] = true;
-                                    if ($observeRules !== null && ! isset($observedUrls[$currentUrl])) {
-                                        $state['snapshot'] = $observeRules($session, $state['snapshot'], false);
-                                        $sourceSha = $this->observeRevision($state, $sourceSha, $sourceConflict);
-                                        $observedUrls[$currentUrl] = true;
+                                $beforeUrl = is_string($state['snapshot']['url'] ?? null) ? $state['snapshot']['url'] : null;
+                                $beforeUrlPath = $this->urlPath($beforeUrl);
+                                $targetElement = $this->findElementById($action['id'] ?? null, $state['snapshot'], $turnStart['snapshot']);
+                                $controlKey = $targetElement !== null ? $this->semanticControlKey($targetElement) : '';
+                                $semanticSig = $this->semanticActionSignature($name, $action, $beforeUrlPath, $controlKey);
+                                $controlActionSig = $name === 'interact' && $controlKey !== ''
+                                    ? implode('|', ['interact', $action['tool'], $beforeUrlPath, $controlKey])
+                                    : null;
+
+                                $isRepeatedInspect = $name === 'inspect_page'
+                                    && $consecutiveInspectUrl === $beforeUrlPath
+                                    && $consecutiveInspectCount >= 2;
+                                $isRepeatedExact = ($semanticActionCounts[$semanticSig] ?? 0) >= 2;
+                                $isRepeatedControl = $controlActionSig !== null
+                                    && in_array($action['tool'], ['fill', 'select', 'press', 'click'], true)
+                                    && ($controlActionCounts[$controlActionSig] ?? 0) >= 4;
+
+                                if ($isRepeatedInspect || $isRepeatedExact || $isRepeatedControl) {
+                                    $loopWarnings++;
+                                    $zeroProgressActions++;
+                                    if ($loopWarnings >= 3 || $zeroProgressActions >= 6) {
+                                        $summary = $this->loopGuardSummary($observations, $pages, $scenarios);
+                                        $diagnostics[] = [
+                                            'event' => 'loop_guard_finalized',
+                                            'detail' => $summary,
+                                            'loop_warnings' => $loopWarnings,
+                                            'zero_progress_actions' => $zeroProgressActions,
+                                        ];
+                                        $output = [
+                                            'loop_detected' => true,
+                                            'auto_finished' => true,
+                                            'completed' => true,
+                                            'corrective_hint' => 'Loop guard finalized the browser review after repeated non-progressive actions.',
+                                        ];
+                                        $feed->finishTool($toolEntryId, 'done', 'Loop guard finalized');
+                                    } else {
+                                        $output = [
+                                            'loop_detected' => true,
+                                            'corrective_hint' => 'You already executed this action on this page/control. Move to an untested control or unvisited route, or call finish_qa if coverage is complete.',
+                                        ];
+                                        $feed->finishTool($toolEntryId, 'done', 'Loop warning');
                                     }
+                                } else {
+                                    $steps++;
+                                    $state = $this->browser->act($session, $action);
+                                    $sourceSha = $this->observeRevision($state, $sourceSha, $sourceConflict);
+                                    $preview = $state['preview_artifact'] ?? $preview;
+                                    $observations++;
+                                    $this->recordDiscoveredLinks($state['snapshot'] ?? [], $discoveredLinks);
+                                    $newControlsCount = $this->recordKnownControls($state['snapshot'] ?? [], $knownControls, $credentials !== []);
+                                    $currentUrl = $state['snapshot']['url'] ?? null;
+                                    $urlWasNew = false;
+                                    if (is_string($currentUrl)) {
+                                        $urlWasNew = ! isset($pages[$currentUrl]);
+                                        $pages[$currentUrl] = true;
+                                        if ($observeRules !== null && ! isset($observedUrls[$currentUrl])) {
+                                            $state['snapshot'] = $observeRules($session, $state['snapshot'], false);
+                                            $sourceSha = $this->observeRevision($state, $sourceSha, $sourceConflict);
+                                            $observedUrls[$currentUrl] = true;
+                                        }
+                                    }
+                                    $afterUrlPath = $this->urlPath(is_string($currentUrl) ? $currentUrl : $beforeUrl);
+                                    $semanticActionCounts[$semanticSig] = ($semanticActionCounts[$semanticSig] ?? 0) + 1;
+                                    if ($controlActionSig !== null) {
+                                        $controlActionCounts[$controlActionSig] = ($controlActionCounts[$controlActionSig] ?? 0) + 1;
+                                    }
+                                    $controlProgressKey = $controlKey !== '' ? $beforeUrlPath.'|'.$controlKey : '';
+                                    $controlWasNew = $controlProgressKey !== '' && ! isset($exercisedControls[$controlProgressKey]);
+                                    if ($controlProgressKey !== '') {
+                                        $exercisedControls[$controlProgressKey] = true;
+                                    }
+                                    $inspectWasNew = $name === 'inspect_page' && ! isset($inspectedUrls[$afterUrlPath]);
+                                    if ($name === 'inspect_page') {
+                                        $inspectedUrls[$afterUrlPath] = true;
+                                        $consecutiveInspectCount = ($consecutiveInspectUrl === $afterUrlPath) ? $consecutiveInspectCount + 1 : 1;
+                                        $consecutiveInspectUrl = $afterUrlPath;
+                                    } else {
+                                        $consecutiveInspectCount = 0;
+                                        $consecutiveInspectUrl = null;
+                                    }
+
+                                    $madeProgress = $urlWasNew || $controlWasNew || $inspectWasNew || $newControlsCount > 0;
+                                    if ($madeProgress) {
+                                        $zeroProgressActions = 0;
+                                    } else {
+                                        $zeroProgressActions++;
+                                    }
+
+                                    $completedActions[] = $this->clean(
+                                        $this->ledgerAction($name, $action, $beforeUrlPath, $afterUrlPath, $targetElement, $state['snapshot'] ?? []),
+                                        $secrets,
+                                    );
+                                    if (count($completedActions) > 40) {
+                                        $completedActions = array_slice($completedActions, -40);
+                                    }
+
+                                    $output = $this->observation($state);
+                                    if ($zeroProgressActions >= 6) {
+                                        $summary = $this->loopGuardSummary($observations, $pages, $scenarios);
+                                        $diagnostics[] = [
+                                            'event' => 'loop_guard_finalized',
+                                            'detail' => $summary,
+                                            'loop_warnings' => $loopWarnings,
+                                            'zero_progress_actions' => $zeroProgressActions,
+                                        ];
+                                        $output['loop_detected'] = true;
+                                        $output['auto_finished'] = true;
+                                    }
+                                    $feed->finishTool($toolEntryId, 'done', $name === 'navigate' && is_string($currentUrl) ? 'Loaded' : null);
+                                    $progress(match ($name) {
+                                        'navigate' => 'Opened a page.',
+                                        'inspect_page' => 'Inspected the page at desktop and mobile widths.',
+                                        default => 'Interacted with a page control.',
+                                    }, $state);
                                 }
-                                $output = $this->observation($state);
-                                $feed->finishTool($toolEntryId, 'done', $name === 'navigate' && is_string($currentUrl) ? 'Loaded' : null);
-                                $progress(match ($name) {
-                                    'navigate' => 'Opened a page.',
-                                    'inspect_page' => 'Inspected the page at desktop and mobile widths.',
-                                    default => 'Interacted with a page control.',
-                                }, $state);
                             }
                         } catch (RuntimeException $exception) {
                             if ($sourceConflict) {
@@ -322,6 +480,11 @@ PROMPT;
             $diagnostics[] = ['event' => 'tool_review_interrupted', 'detail' => $this->clean($detail, $secrets)];
         } finally {
             Context::forgetHidden(['qa_redacted_secrets']);
+            if ($previousToolStage === null) {
+                Context::forgetHidden(['qa_tool_stage']);
+            } else {
+                Context::addHidden('qa_tool_stage', $previousToolStage);
+            }
             if (is_string($session)) {
                 try {
                     $closed = $this->browser->close($session);
@@ -335,6 +498,10 @@ PROMPT;
             }
         }
 
+        if ($summary === null && microtime(true) >= $effectiveDeadline && $diagnostics === []) {
+            $diagnostics[] = ['event' => 'browser_time_budget_reached', 'detail' => 'Browser review reached its phase time budget and preserved recorded findings.'];
+        }
+
         if ($summary === null) {
             $scenarios[] = ['title' => $signingIn ? 'Sign in with the test account' : 'Browser review coverage', 'sector' => 'ux', 'status' => 'not_tested',
                 'expected' => 'Complete the selected browser flows.', 'observed' => $diagnostics[0]['detail'] ?? 'The run reached its budget before the model finished.'];
@@ -344,7 +511,7 @@ PROMPT;
             'page_url' => $state['snapshot']['url'] ?? null, 'source_sha' => $sourceSha, 'source_conflict' => $sourceConflict,
             'summary' => $this->clean($summary, $secrets), 'observed' => $observations > 0, 'checked_pages' => array_keys($pages),
             'budget' => ['steps' => $toolCalls, 'browser_actions' => $observations, 'limit' => $limit, 'model_decisions' => count($history), 'time_limit_seconds' => $timeLimit,
-                'exhausted' => $summary === null && ($steps >= $limit || $toolCalls >= $maxToolCalls || microtime(true) >= $deadline), 'rules_considered' => count($rules), 'surface_pages' => array_keys($pages), 'source_files_read' => array_keys($source['excerpts'] ?? [])]];
+                'exhausted' => $summary === null && ($steps >= $limit || $toolCalls >= $maxToolCalls || microtime(true) >= $effectiveDeadline), 'rules_considered' => count($rules), 'surface_pages' => array_keys($pages), 'source_files_read' => array_keys($source['excerpts'] ?? [])]];
     }
 
     /**
@@ -770,6 +937,372 @@ PROMPT;
                 $discoveredLinks[$link] = true;
             }
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $snapshot
+     * @param  array<string, bool>  $knownControls
+     */
+    private function recordKnownControls(array $snapshot, array &$knownControls, bool $preAuthenticated): int
+    {
+        $url = is_string($snapshot['url'] ?? null) ? $snapshot['url'] : null;
+        if ($preAuthenticated && $url !== null && $this->isAuthRoute($url)) {
+            return 0;
+        }
+        $urlPath = $this->urlPath($url);
+        $added = 0;
+        foreach ($snapshot['elements'] ?? [] as $element) {
+            if (! is_array($element) || ($element['disabled'] ?? false)) {
+                continue;
+            }
+            if (($element['tag'] ?? '') === 'input' && strtolower((string) ($element['type'] ?? '')) === 'password') {
+                continue;
+            }
+            if ($preAuthenticated && is_string($element['read_only_url'] ?? null) && $this->isAuthRoute($element['read_only_url'])) {
+                continue;
+            }
+            $key = $urlPath.'|'.$this->semanticControlKey($element);
+            if (! isset($knownControls[$key]) && count($knownControls) < 200) {
+                $knownControls[$key] = true;
+                $added++;
+            }
+        }
+
+        return $added;
+    }
+
+    /**
+     * @param  array<string, bool>  $discoveredLinks
+     * @param  array<string, bool>  $pages
+     * @return list<string>
+     */
+    private function unvisitedLinks(array $discoveredLinks, array $pages, bool $preAuthenticated): array
+    {
+        $unvisited = array_values(array_diff(array_keys($discoveredLinks), array_keys($pages)));
+        if (! $preAuthenticated) {
+            return $unvisited;
+        }
+
+        return array_values(array_filter(
+            $unvisited,
+            fn (string $url): bool => ! $this->isAuthRoute($url),
+        ));
+    }
+
+    private function isAuthRoute(string $url): bool
+    {
+        $path = parse_url($url, PHP_URL_PATH);
+        if (! is_string($path) || $path === '') {
+            return false;
+        }
+
+        return preg_match('/\A\/(?:login|sign-?in|logout|sign-?out|register|sign-?up|password(?:\/.*)?|forgot-password|reset-password|auth\/(?:login|register|logout))\z/i', $path) === 1;
+    }
+
+    /**
+     * @param  array<string, bool>  $pages
+     * @param  list<string>  $unvisited
+     * @param  array<string, bool>  $knownControls
+     */
+    private function effectiveMinTargetActions(int $minTargetActions, array $pages, array $unvisited, array $knownControls): int
+    {
+        if ($minTargetActions <= 0) {
+            return 0;
+        }
+        $nonAuthRoutes = max(1, count($pages) + count($unvisited));
+        $surfaceComplexity = max($nonAuthRoutes * 2, count($knownControls) + $nonAuthRoutes);
+
+        return min($minTargetActions, max(2, $surfaceComplexity));
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $scenarios
+     * @return list<array{title: string, category: string, severity: string, url_path: string}>
+     */
+    private function alreadyReportedFindings(array $scenarios): array
+    {
+        return array_values(array_map(
+            fn (array $scenario): array => [
+                'title' => (string) ($scenario['title'] ?? ''),
+                'category' => (string) ($scenario['category'] ?? 'functional'),
+                'severity' => (string) ($scenario['severity'] ?? 'medium'),
+                'url_path' => $this->urlPath(is_string($scenario['url'] ?? null) ? $scenario['url'] : null),
+            ],
+            array_filter($scenarios, static fn (array $scenario): bool => ($scenario['status'] ?? null) === 'failed'),
+        ));
+    }
+
+    /**
+     * @param  array<string, mixed>  $decodedInitial
+     * @param  list<array{title: string, category: string, severity: string, url_path: string}>  $alreadyReported
+     * @return array<string, mixed>
+     */
+    private function mergeReportedIntoMemory(array $decodedInitial, array $alreadyReported): array
+    {
+        if ($alreadyReported === [] || ! is_array($decodedInitial['project_memory'] ?? null)) {
+            return $decodedInitial;
+        }
+        $existingDiagnosed = is_array($decodedInitial['project_memory']['already_diagnosed_this_commit'] ?? null)
+            ? $decodedInitial['project_memory']['already_diagnosed_this_commit']
+            : [];
+        $seen = [];
+        foreach ($existingDiagnosed as $entry) {
+            if (is_array($entry) && is_string($entry['title'] ?? null)) {
+                $seen[mb_strtolower(Str::squish($entry['title']))] = true;
+            }
+        }
+        foreach ($alreadyReported as $reported) {
+            $normalized = mb_strtolower(Str::squish($reported['title']));
+            if ($normalized === '' || isset($seen[$normalized])) {
+                continue;
+            }
+            $seen[$normalized] = true;
+            $existingDiagnosed[] = [
+                'kind' => 'defect',
+                'title' => $reported['title'],
+                'url' => $reported['url_path'],
+                'sector' => $reported['category'],
+                'finding_signature' => null,
+                'diagnosis_summary' => 'Already reported in this run — do not re-report.',
+                'repair_status' => 'reported_in_current_run',
+            ];
+        }
+        $decodedInitial['project_memory']['already_diagnosed_this_commit'] = $existingDiagnosed;
+
+        return $decodedInitial;
+    }
+
+    /**
+     * @param  array<string, mixed>  $candidate
+     * @param  list<array<string, mixed>>  $scenarios
+     * @param  array<string, mixed>  $projectMemory
+     */
+    private function findDuplicateFinding(array $candidate, array $scenarios, array $projectMemory, bool $allowMemoryRetest): ?string
+    {
+        $candidateTitle = (string) ($candidate['title'] ?? '');
+        $candidateNorm = $this->normalizeTitle($candidateTitle);
+        $candidateTokens = $this->normalizeTokens($candidateTitle);
+        $candidatePath = $this->urlPath(is_string($candidate['url'] ?? null) ? $candidate['url'] : null);
+        $candidateCategory = is_string($candidate['category'] ?? null) ? $candidate['category'] : null;
+        $candidateSector = is_string($candidate['sector'] ?? null) ? $candidate['sector'] : null;
+
+        $matchesExisting = function (string $existingTitle, ?string $existingUrl, ?string $existingCategory, ?string $existingSector) use (
+            $candidateNorm,
+            $candidateTokens,
+            $candidatePath,
+            $candidateCategory,
+            $candidateSector,
+        ): bool {
+            $existingNorm = $this->normalizeTitle($existingTitle);
+            if ($existingNorm === '' || $candidateNorm === '') {
+                return false;
+            }
+            if ($existingNorm === $candidateNorm) {
+                return true;
+            }
+
+            $existingPath = $this->urlPath($existingUrl);
+            if ($candidatePath !== $existingPath && $candidatePath !== '/' && $existingPath !== '/') {
+                return false;
+            }
+
+            $sameType = ($candidateCategory !== null && $existingCategory !== null && $candidateCategory === $existingCategory)
+                || ($candidateSector !== null && $existingSector !== null && $candidateSector === $existingSector)
+                || ($existingCategory === null && $existingSector === null);
+            if (! $sameType) {
+                return false;
+            }
+
+            $existingTokens = $this->normalizeTokens($existingTitle);
+            $minCount = min(count($candidateTokens), count($existingTokens));
+            if ($minCount < 2) {
+                return false;
+            }
+            $common = count(array_intersect($candidateTokens, $existingTokens));
+            $union = count(array_unique([...$candidateTokens, ...$existingTokens]));
+
+            return ($common / $minCount) >= 0.70 || ($union > 0 && ($common / $union) >= 0.55);
+        };
+
+        foreach ($scenarios as $scenario) {
+            if (($scenario['status'] ?? null) !== 'failed') {
+                continue;
+            }
+            $title = (string) ($scenario['title'] ?? '');
+            if ($matchesExisting(
+                $title,
+                is_string($scenario['url'] ?? null) ? $scenario['url'] : null,
+                is_string($scenario['category'] ?? null) ? $scenario['category'] : null,
+                is_string($scenario['sector'] ?? null) ? $scenario['sector'] : null,
+            )) {
+                return $title;
+            }
+        }
+
+        if (! ($projectMemory['commit_changed'] ?? false) && ! $allowMemoryRetest) {
+            foreach (['already_diagnosed_this_commit', 'already_fixed_this_commit'] as $bucket) {
+                foreach ((array) ($projectMemory[$bucket] ?? []) as $entry) {
+                    if (! is_array($entry) || ! is_string($entry['title'] ?? null)) {
+                        continue;
+                    }
+                    if ($matchesExisting(
+                        $entry['title'],
+                        is_string($entry['url'] ?? null) ? $entry['url'] : null,
+                        null,
+                        is_string($entry['sector'] ?? null) ? $entry['sector'] : null,
+                    )) {
+                        return $entry['title'];
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function normalizeTitle(string $title): string
+    {
+        $squished = mb_strtolower(Str::squish($title));
+
+        return trim(preg_replace('/[^a-z0-9\s]+/u', ' ', $squished) ?? $squished);
+    }
+
+    /** @return list<string> */
+    private function normalizeTokens(string $title): array
+    {
+        $stopWords = ['the', 'a', 'an', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'is', 'are', 'and', 'or', 'from', 'by'];
+        $tokens = preg_split('/\s+/u', $this->normalizeTitle($title)) ?: [];
+        $filtered = array_values(array_filter(
+            array_unique($tokens),
+            static fn (string $token): bool => mb_strlen($token) >= 2 && ! in_array($token, $stopWords, true),
+        ));
+
+        return $filtered;
+    }
+
+    private function urlPath(?string $url): string
+    {
+        if (! is_string($url) || trim($url) === '') {
+            return '/';
+        }
+        $path = parse_url($url, PHP_URL_PATH);
+
+        return is_string($path) && $path !== '' ? '/'.ltrim($path, '/') : '/';
+    }
+
+    /**
+     * @param  array<string, mixed>  $currentSnapshot
+     * @param  array<string, mixed>  $previousSnapshot
+     * @return array<string, mixed>|null
+     */
+    private function findElementById(mixed $id, array $currentSnapshot, array $previousSnapshot): ?array
+    {
+        if (! is_string($id) || $id === '') {
+            return null;
+        }
+        $current = array_column($currentSnapshot['elements'] ?? [], null, 'id');
+        if (isset($current[$id]) && is_array($current[$id])) {
+            return $current[$id];
+        }
+        $previous = array_column($previousSnapshot['elements'] ?? [], null, 'id');
+
+        return isset($previous[$id]) && is_array($previous[$id]) ? $previous[$id] : null;
+    }
+
+    /** @param array<string, mixed> $element */
+    private function semanticControlKey(array $element): string
+    {
+        $tag = strtolower(trim((string) ($element['tag'] ?? '')));
+        $role = strtolower(trim((string) ($element['role'] ?? '')));
+        $type = strtolower(trim((string) ($element['type'] ?? '')));
+        $label = Str::squish((string) ($element['label'] ?? ''));
+        $text = Str::squish((string) ($element['text'] ?? ''));
+        $urlPath = is_string($element['read_only_url'] ?? null) ? $this->urlPath($element['read_only_url']) : '';
+        $descriptor = $label !== '' ? $label : ($text !== '' ? $text : $urlPath);
+
+        return implode('|', [$tag, $role, $type, mb_strtolower(mb_substr($descriptor, 0, 80))]);
+    }
+
+    /** @param array<string, mixed> $action */
+    private function semanticActionSignature(string $tool, array $action, string $urlPath, string $controlKey): string
+    {
+        if ($tool === 'navigate') {
+            return 'navigate|'.$this->urlPath(is_string($action['url'] ?? null) ? $action['url'] : null);
+        }
+        if ($tool === 'inspect_page') {
+            return 'inspect_page|'.$urlPath;
+        }
+        $subAction = (string) ($action['tool'] ?? 'interact');
+        $rawValue = $action['value'] ?? ($action['key'] ?? '');
+        $normalizedValue = is_string($rawValue) ? mb_strtolower(Str::squish($rawValue)) : '';
+
+        return implode('|', ['interact', $subAction, $urlPath, $controlKey, $normalizedValue]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $action
+     * @param  array<string, mixed>|null  $targetElement
+     * @param  array<string, mixed>  $afterSnapshot
+     * @return array{url_path: string, tool: string, control: ?string, value_preview: ?string, result_summary: string}
+     */
+    private function ledgerAction(
+        string $name,
+        array $action,
+        string $beforeUrlPath,
+        string $afterUrlPath,
+        ?array $targetElement,
+        array $afterSnapshot,
+    ): array {
+        $control = null;
+        if ($targetElement !== null) {
+            $tag = (string) ($targetElement['tag'] ?? 'control');
+            $role = is_string($targetElement['role'] ?? null) ? $targetElement['role'] : null;
+            $label = $this->label($targetElement);
+            $parts = array_values(array_filter([
+                $tag,
+                $role !== null && $role !== $tag ? $role : null,
+                $label !== '' ? mb_substr($label, 0, 80) : null,
+            ]));
+            $control = $parts !== [] ? implode(' ', $parts) : null;
+        }
+
+        $valuePreview = match (true) {
+            isset($action['value']) && is_string($action['value']) => mb_substr($action['value'], 0, 60),
+            isset($action['key']) && is_string($action['key']) => $action['key'],
+            isset($action['url']) && is_string($action['url']) => $this->urlPath($action['url']),
+            default => null,
+        };
+
+        $status = $afterSnapshot['document_status'] ?? 'ok';
+        $resultSummary = match ($name) {
+            'navigate' => "Opened {$afterUrlPath} (HTTP {$status})",
+            'inspect_page' => "Inspected {$afterUrlPath} at desktop and mobile viewports",
+            default => ucfirst((string) ($action['tool'] ?? 'interact')).($control !== null ? " {$control}" : '')." on {$afterUrlPath}",
+        };
+
+        return [
+            'url_path' => $name === 'navigate' ? $afterUrlPath : $beforeUrlPath,
+            'tool' => $name === 'interact' ? 'interact:'.((string) ($action['tool'] ?? 'interact')) : $name,
+            'control' => $control,
+            'value_preview' => $valuePreview,
+            'result_summary' => $resultSummary,
+        ];
+    }
+
+    /**
+     * @param  array<string, bool>  $pages
+     * @param  list<array<string, mixed>>  $scenarios
+     */
+    private function loopGuardSummary(int $observations, array $pages, array $scenarios): string
+    {
+        $failedCount = count(array_filter($scenarios, static fn (array $scenario): bool => ($scenario['status'] ?? null) === 'failed'));
+
+        return sprintf(
+            'Browser review finalized by loop guard after %d browser action(s) across %d page(s) (%d defect(s) recorded).',
+            $observations,
+            count($pages),
+            $failedCount,
+        );
     }
 
     private function requiredText(array $input, string $key, int $limit): string

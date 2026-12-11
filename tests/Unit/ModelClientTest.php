@@ -503,13 +503,13 @@ class ModelClientTest extends TestCase
 
         $this->assertSame('search_source', $result['calls'][0]['name']);
         $this->assertSame([
-            ['model' => 'gemini-4-hydrogen', 'payload_timeout' => 1200, 'idle_timeout' => 1200, 'http_timeout' => 1215],
-            ['model' => 'gemini-3.8-flash', 'payload_timeout' => 1200, 'idle_timeout' => 1200, 'http_timeout' => 1215],
+            ['model' => 'gemini-4-hydrogen', 'payload_timeout' => 90, 'idle_timeout' => 90, 'http_timeout' => 105],
+            ['model' => 'gemini-3.8-flash', 'payload_timeout' => 90, 'idle_timeout' => 90, 'http_timeout' => 105],
         ], $observed);
         $this->assertSame(['timeout', 'completed'], array_column($trace, 'outcome'));
     }
 
-    public function test_tool_turn_accepts_1200s_turn_and_idle_timeout_and_bounds_overlong_idle_timeout(): void
+    public function test_tool_turn_honors_stage_defaults_and_bounds_overlong_idle_timeout(): void
     {
         config([
             'autoqa.model_timeout' => 1200,
@@ -539,14 +539,21 @@ class ModelClientTest extends TestCase
         $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
         $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), microtime(true) + 1800, static fn () => null);
 
+        Context::scope(function () use ($model): void {
+            $model->toolTurn('Repair', '{}', [], [], microtime(true) + 1800, static fn () => null);
+        }, hidden: ['qa_tool_stage' => 'repair_tool_turn']);
+
         config([
             'autoqa.model_timeout' => 1500,
             'autoqa.model_idle_timeout' => 1500,
+            'autoqa.browser_turn_timeout' => 1500,
+            'autoqa.browser_turn_idle_timeout' => 1500,
         ]);
         $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), microtime(true) + 1800, static fn () => null);
 
         $this->assertSame([
-            ['payload_timeout' => 1200, 'idle_timeout' => 1200, 'http_timeout' => 1215],
+            ['payload_timeout' => 150, 'idle_timeout' => 90, 'http_timeout' => 165],
+            ['payload_timeout' => 420, 'idle_timeout' => 180, 'http_timeout' => 435],
             ['payload_timeout' => 1500, 'idle_timeout' => 1200, 'http_timeout' => 1515],
         ], $observed);
     }
@@ -752,10 +759,12 @@ class ModelClientTest extends TestCase
             'key' => $pair[0]['api_key'],
             'thinking' => $pair[0]['thinking'],
             'max_output_tokens' => $pair[0]['max_output_tokens'],
+            'max_thinking_seconds' => $pair[0]['max_thinking_seconds'],
+            'max_thought_chars' => $pair[0]['max_thought_chars'],
         ])->all();
         $this->assertSame([
-            ['model' => 'gemini-4-hydrogen', 'key' => 'slot-key-1', 'thinking' => ['thinkingLevel' => 'XHIGH'], 'max_output_tokens' => 65_536],
-            ['model' => 'gemini-4-hydrogen', 'key' => 'slot-key-1', 'thinking' => ['thinkingLevel' => 'XHIGH'], 'max_output_tokens' => 65_536],
+            ['model' => 'gemini-4-hydrogen', 'key' => 'slot-key-1', 'thinking' => ['thinkingLevel' => 'MEDIUM'], 'max_output_tokens' => 16_384, 'max_thinking_seconds' => 75, 'max_thought_chars' => 16_000],
+            ['model' => 'gemini-4-hydrogen', 'key' => 'slot-key-1', 'thinking' => ['thinkingLevel' => 'MEDIUM'], 'max_output_tokens' => 16_384, 'max_thinking_seconds' => 75, 'max_thought_chars' => 16_000],
         ], $recorded);
     }
 
@@ -1027,6 +1036,187 @@ class ModelClientTest extends TestCase
         // Gemma receives compacted initial payload under its free-tier TPM budget.
         $this->assertCount(1, $gemmaCalls);
         $this->assertLessThan(20_000, $gemmaCalls[0]['initial_len']);
+    }
+
+    public function test_thinking_loop_retries_once_concisely_then_rotates_without_global_model_cooldown(): void
+    {
+        Sleep::fake(syncWithCarbon: true);
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+            'autoqa.gemini_api_keys' => ['slot-key-1', 'slot-key-2'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_api_key' => null,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        $signed = '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}';
+        Http::fake([
+            $gateway => Http::sequence()
+                ->push(['error' => ['status' => null, 'issue' => 'thinking_loop'], 'thoughts' => 'Looping first attempt'])
+                ->push(['error' => ['status' => null, 'issue' => 'thinking_loop'], 'thoughts' => 'Looping concise retry'])
+                ->push(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]]),
+        ]);
+
+        [$result, $entries] = Context::scope(function (): array {
+            app(RunActivityFeed::class)->reset();
+            $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+            $res = $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), microtime(true) + 120, static fn () => null);
+
+            return [$res, app(RunActivityFeed::class)->entries()];
+        }, hidden: ['qa_run_id' => 901, 'qa_tool_stage' => 'browser_tool_turn', 'qa_model_attempts' => []]);
+
+        $this->assertSame('inspect_page', $result['calls'][0]['name']);
+        $this->assertFalse(app(GeminiPoolState::class)->isModelCooledDown('gemini-4-hydrogen'));
+        $recorded = Http::recorded()->map(fn (array $pair): array => [
+            'model' => $pair[0]['model'],
+            'thinking' => $pair[0]['thinking'],
+            'concise_hint' => str_contains((string) $pair[0]['system'], 'Keep reasoning under 4 sentences'),
+            'max_thinking_seconds' => $pair[0]['max_thinking_seconds'],
+            'max_thought_chars' => $pair[0]['max_thought_chars'],
+        ])->all();
+        $this->assertSame([
+            ['model' => 'gemini-4-hydrogen', 'thinking' => ['thinkingLevel' => 'MEDIUM'], 'concise_hint' => false, 'max_thinking_seconds' => 75, 'max_thought_chars' => 16_000],
+            ['model' => 'gemini-4-hydrogen', 'thinking' => ['thinkingLevel' => 'LOW'], 'concise_hint' => true, 'max_thinking_seconds' => 45, 'max_thought_chars' => 6_000],
+            ['model' => 'gemini-3.8-flash', 'thinking' => ['thinkingLevel' => 'MEDIUM'], 'concise_hint' => false, 'max_thinking_seconds' => 75, 'max_thought_chars' => 16_000],
+        ], $recorded);
+        $this->assertSame('Thinking loop stopped — retrying concisely', $entries[0]['detail']);
+        $this->assertSame('Thinking loop stopped — switching model', $entries[1]['detail']);
+        $this->assertSame('done', $entries[2]['status']);
+    }
+
+    public function test_pinned_thinking_timeout_retries_concisely_then_rotates_on_fallback_without_global_cooldown(): void
+    {
+        Sleep::fake(syncWithCarbon: true);
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+            'autoqa.gemini_api_keys' => ['slot-key-1'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_api_key' => null,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        $signed = '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}';
+        Http::fake([
+            $gateway => Http::sequence()
+                ->push(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]])
+                ->push(['error' => ['status' => null, 'issue' => 'thinking_timeout'], 'thoughts' => 'Too long'])
+                ->push(['error' => ['status' => null, 'issue' => 'thinking_timeout'], 'thoughts' => 'Still too long'])
+                ->push(['assistant' => $signed, 'calls' => [['name' => 'finish_qa', 'id' => null, 'arguments' => ['summary' => 'Done']]]]),
+        ]);
+
+        [$rotated, $entries] = Context::scope(function (): array {
+            app(RunActivityFeed::class)->reset();
+            $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+            $deadline = microtime(true) + 120;
+            $first = $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), $deadline, static fn () => null);
+
+            try {
+                $model->toolTurn('Inspect', '{}', [['assistant' => $first['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['ok' => true]]]]], GuidedBrowserReview::tools(), $deadline, static fn () => null);
+                $this->fail('Expected thinking_timeout exception after concise retry.');
+            } catch (RuntimeException) {
+                $this->assertSame('thinking_timeout', $model->toolFailure());
+                $this->assertTrue($model->switchToolFallback());
+            }
+
+            $next = $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), $deadline, static fn () => null);
+
+            return [$next, app(RunActivityFeed::class)->entries()];
+        }, hidden: ['qa_run_id' => 902, 'qa_tool_stage' => 'browser_tool_turn', 'qa_model_attempts' => []]);
+
+        $this->assertSame('finish_qa', $rotated['calls'][0]['name']);
+        $this->assertFalse(app(GeminiPoolState::class)->isModelCooledDown('gemini-4-hydrogen'));
+        $this->assertSame('Thinking limit reached — retrying concisely', $entries[1]['detail']);
+        $this->assertSame('Thinking limit reached — switching model', $entries[2]['detail']);
+        $recordedModels = Http::recorded()->map(fn (array $pair): array => [$pair[0]['model'], $pair[0]['thinking']])->all();
+        $this->assertSame([
+            ['gemini-4-hydrogen', ['thinkingLevel' => 'MEDIUM']],
+            ['gemini-4-hydrogen', ['thinkingLevel' => 'MEDIUM']],
+            ['gemini-4-hydrogen', ['thinkingLevel' => 'LOW']],
+            ['gemini-3.8-flash', ['thinkingLevel' => 'MEDIUM']],
+        ], $recordedModels);
+    }
+
+    public function test_fresh_slow_503_stall_over_thirty_seconds_rotates_immediately_without_retrying_same_slot(): void
+    {
+        $this->freezeTime();
+        Sleep::fake(syncWithCarbon: true);
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+            'autoqa.gemini_api_keys' => ['slot-key-1', 'slot-key-2'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_api_key' => null,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        $signed = '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}';
+        Http::fake([
+            $gateway => function (Request $request) use ($signed) {
+                if ($request['model'] === 'gemini-4-hydrogen') {
+                    $this->travel(35)->seconds();
+
+                    return Http::response(['error' => ['status' => 503, 'issue' => 'unavailable']]);
+                }
+
+                return Http::response(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]]);
+            },
+        ]);
+
+        $model = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+        $result = $model->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), microtime(true) + 300, static fn () => null);
+        $this->assertSame('inspect_page', $result['calls'][0]['name']);
+        $recorded = Http::recorded()->map(fn (array $pair): string => $pair[0]['model'])->all();
+        $this->assertSame(['gemini-4-hydrogen', 'gemini-3.8-flash'], $recorded);
+    }
+
+    public function test_pinned_slow_503_stall_over_thirty_seconds_rotates_immediately_without_retrying_same_slot(): void
+    {
+        $this->freezeTime();
+        Sleep::fake(syncWithCarbon: true);
+        config([
+            'autoqa.gemini_models' => ['gemini-4-hydrogen', 'gemini-3.8-flash'],
+            'autoqa.gemini_api_keys' => ['slot-key-1', 'slot-key-2'],
+            'autoqa.gemini_tool_pace_ms' => 0,
+            'autoqa.senopati_api_key' => null,
+            'autoqa.browser_worker_url' => 'http://127.0.0.1:8811',
+            'autoqa.browser_worker_token' => str_repeat('a', 32),
+        ]);
+        $gateway = 'http://127.0.0.1:8811/internal/gemini-turn';
+        $signed = '{"role":"model","parts":[{"functionCall":{"name":"inspect_page","args":{}}}]}';
+        $pinnedCalls = 0;
+        Http::fake([
+            $gateway => function (Request $request) use (&$pinnedCalls, $signed) {
+                $pinnedCalls++;
+                if ($pinnedCalls === 1) {
+                    return Http::response(['assistant' => $signed, 'calls' => [['name' => 'inspect_page', 'id' => null, 'arguments' => []]]]);
+                }
+                if ($request['model'] === 'gemini-4-hydrogen') {
+                    $this->travel(35)->seconds();
+
+                    return Http::response(['error' => ['status' => 503, 'issue' => 'unavailable']]);
+                }
+
+                return Http::response(['assistant' => $signed, 'calls' => [['name' => 'finish_qa', 'id' => null, 'arguments' => ['summary' => 'Done']]]]);
+            },
+        ]);
+
+        $pinnedClient = (new ModelClient)->forUser(new User(['model_provider' => 'server_gemini']));
+        $deadline = microtime(true) + 300;
+        $firstTurn = $pinnedClient->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), $deadline, static fn () => null);
+        try {
+            $pinnedClient->toolTurn('Inspect', '{}', [['assistant' => $firstTurn['assistant'], 'results' => [['name' => 'inspect_page', 'output' => ['ok' => true]]]]], GuidedBrowserReview::tools(), $deadline, static fn () => null);
+            $this->fail('Expected slow 503 on pinned slot to rotate immediately.');
+        } catch (RuntimeException) {
+            $this->assertSame('unavailable', $pinnedClient->toolFailure());
+            $this->assertTrue($pinnedClient->switchToolFallback());
+        }
+
+        $afterRotate = $pinnedClient->toolTurn('Inspect', '{}', [], GuidedBrowserReview::tools(), $deadline, static fn () => null);
+        $this->assertSame('finish_qa', $afterRotate['calls'][0]['name']);
+        $pinnedRecorded = Http::recorded()->map(fn (array $pair): string => $pair[0]['model'])->all();
+        $this->assertSame(['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.8-flash'], $pinnedRecorded);
     }
 
     private function localClient(): ModelClient

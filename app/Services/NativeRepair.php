@@ -96,7 +96,7 @@ PROMPT;
     ) {}
 
     /** @return array{files: array<string, string>, test: ?string, diagnosis: ?string, attempted: list<int>, addressed: list<int>, unfixable: list<array<string, mixed>>, sandbox_checks: list<array<string, mixed>>, reason: string} */
-    public function propose(QaRun $run, ModelClient $model, array $tree, array $reserved, callable $assertActive, callable $retain): array
+    public function propose(QaRun $run, ModelClient $model, array $tree, array $reserved, callable $assertActive, callable $retain, ?float $deadline = null): array
     {
         $this->resetState();
         $this->tree = array_column(array_filter($tree, $this->canRead(...)), null, 'path');
@@ -191,12 +191,19 @@ PROMPT;
         $systemPrompt = $this->planner->composeSystemPrompt($basePromptWithStack, $masterPlan, 'repair');
 
         $initial = json_encode($initialPayload, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES);
-        $deadline = Context::getHidden('qa_repair_deadline', microtime(true) + max(10, min(3600, (int) config('autoqa.model_repair_timeout', 2400))));
+        $configuredDeadline = microtime(true) + max(10, min(3600, (int) config('autoqa.model_repair_timeout', 2400)));
+        $deadline = $deadline ?? Context::getHidden('qa_repair_deadline', $configuredDeadline);
+        $runDeadline = Context::getHidden('qa_run_deadline');
+        if (is_float($runDeadline)) {
+            $deadline = min($deadline, max(microtime(true) + 30.0, $runDeadline - 60.0));
+        }
         $calls = 0;
         $history = [];
         $responses = [];
         $verified = [];
         $toolErrorLessons = [];
+        $completedToolActions = [];
+        $previousToolStage = Context::getHidden('qa_tool_stage');
         Context::addHidden('qa_tool_stage', 'repair_tool_turn');
 
         try {
@@ -216,6 +223,7 @@ PROMPT;
                             ],
                             'already_read_paths' => array_keys($this->read),
                             'sandbox_checks' => $this->interactiveSandbox->checks(),
+                            'completed_tool_actions' => array_slice($completedToolActions, -40),
                             'recent_tool_error_lessons' => $toolErrorLessons,
                         ], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES);
                         RunDiagnostics::event($run, 'repair_model', 'fallback_started', ['calls' => $calls]);
@@ -230,7 +238,7 @@ PROMPT;
                         'model_unavailable' => 'model_unavailable',
                         'unavailable' => 'provider_unavailable',
                         'daily_quota', 'rate_limit' => 'provider_rate_limited',
-                        'timeout' => 'provider_timeout',
+                        'timeout', 'thinking_loop', 'thinking_timeout' => 'provider_timeout',
                         default => match ($exception->getCode()) {
                             400, 422 => 'provider_rejected_tools',
                             429 => 'provider_rate_limited',
@@ -299,10 +307,21 @@ PROMPT;
                             if (! isset($output['error'])) {
                                 $this->lastReason = 'no_edit_staged';
                             }
+                            $detail = $this->activityToolDetail($name, $output);
+                            if (! isset($output['error']) && $name !== 'finish_repair') {
+                                $completedToolActions[] = [
+                                    'tool' => $name,
+                                    'target' => $toolTarget,
+                                    'summary' => $detail ?? 'ok',
+                                ];
+                                if (count($completedToolActions) > 40) {
+                                    $completedToolActions = array_slice($completedToolActions, -40);
+                                }
+                            }
                             $feed->finishTool(
                                 $toolEntryId,
                                 isset($output['error']) ? 'error' : 'done',
-                                $this->activityToolDetail($name, $output),
+                                $detail,
                             );
                             RunDiagnostics::event($run, 'repair_tool', isset($output['error']) ? 'rejected' : 'completed', [
                                 'tool' => $name, 'tool_call' => $calls,
@@ -347,6 +366,11 @@ PROMPT;
             }
             $sandboxChecks = $this->interactiveSandbox->checks();
         } finally {
+            if ($previousToolStage === null) {
+                Context::forgetHidden(['qa_tool_stage']);
+            } else {
+                Context::addHidden('qa_tool_stage', $previousToolStage);
+            }
             $this->interactiveSandbox->cleanup();
         }
 

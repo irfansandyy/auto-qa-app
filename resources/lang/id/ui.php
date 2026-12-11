@@ -150,6 +150,8 @@ return [
             'reasoning_time' => ':duration penalaran',
             'model_streaming' => 'Mengalirkan respons',
             'response_label' => 'Respons',
+            'expand_all' => 'Buka semua',
+            'collapse_all' => 'Tutup semua',
         ],
     ],
     'start_qa_run' => 'Mulai pengujian QA',

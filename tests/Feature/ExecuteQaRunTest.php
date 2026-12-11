@@ -165,6 +165,9 @@ class ExecuteQaRunTest extends TestCase
                     'stage' => 'repairing',
                     'activity' => 'Thinking through next repair step',
                     'feed' => $feed,
+                    'model_attempts' => [
+                        ['event' => 'model_attempt', 'stage' => 'browser_tool_turn', 'model' => 'gemini-4-hydrogen', 'outcome' => 'http_error', 'http_status' => 429],
+                    ],
                 ],
             ],
         ]);
@@ -179,5 +182,7 @@ class ExecuteQaRunTest extends TestCase
         $this->assertSame('error', $run->report['agent_feed'][43]['status']);
         $this->assertSame('error', $run->report['agent_feed'][44]['status']);
         $this->assertSame(now()->toIso8601String(), $run->report['agent_feed'][44]['finished_at']);
+        $this->assertSame('model_attempt', $run->report['guided_trace'][0]['event']);
+        $this->assertSame('worker_failed', $run->report['guided_trace'][1]['event']);
     }
 }

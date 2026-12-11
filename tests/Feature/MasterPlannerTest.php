@@ -37,13 +37,18 @@ class MasterPlannerTest extends TestCase
         ], JSON_THROW_ON_ERROR);
 
         $url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent';
+        $observedTimeout = null;
         Http::fake([
-            $url => Http::response([
-                'candidates' => [[
-                    'finishReason' => 'STOP',
-                    'content' => ['parts' => [['text' => $planJson]]],
-                ]],
-            ]),
+            $url => function (Request $request, array $options) use (&$observedTimeout, $planJson) {
+                $observedTimeout = $options['timeout'] ?? null;
+
+                return Http::response([
+                    'candidates' => [[
+                        'finishReason' => 'STOP',
+                        'content' => ['parts' => [['text' => $planJson]]],
+                    ]],
+                ]);
+            },
         ]);
 
         $user = User::factory()->create(['model_provider' => 'server_gemini']);
@@ -60,8 +65,10 @@ class MasterPlannerTest extends TestCase
 
         Http::assertSentCount(1);
         Http::assertSent(fn (Request $request): bool => $request->url() === $url
-            && ($request['generationConfig']['thinkingConfig']['thinkingLevel'] ?? null) === 'xhigh'
+            && ($request['generationConfig']['thinkingConfig']['thinkingLevel'] ?? null) === 'high'
             && ($request['generationConfig']['maxOutputTokens'] ?? null) === 65_536);
+        $this->assertIsInt($observedTimeout);
+        $this->assertLessThanOrEqual(180, $observedTimeout);
 
         $this->assertNotNull($plan);
         $this->assertSame(14, $plan['min_recommended_actions']);

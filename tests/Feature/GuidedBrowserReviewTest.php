@@ -364,4 +364,248 @@ class GuidedBrowserReviewTest extends TestCase
         $result = app(GuidedBrowserReview::class)->review($run, fn () => null, fn () => null);
         $this->assertSame('Recovered and completed review.', $result['summary']);
     }
+
+    public function test_fallback_preserves_rich_session_handoff_without_ephemeral_ids_and_merges_reported_findings(): void
+    {
+        $project = Project::factory()->create(['website_url' => 'https://demo.example.test/dashboard']);
+        $run = QaRun::factory()->for($project)->create(['qa_sectors' => ['ui', 'ux']]);
+        $dashboard = [
+            'url' => 'https://demo.example.test/dashboard',
+            'document_status' => 200,
+            'text' => 'Dashboard',
+            'elements' => [
+                ['id' => 'e1-1', 'tag' => 'input', 'type' => 'search', 'label' => 'Search tasks'],
+                ['id' => 'e1-2', 'tag' => 'a', 'role' => 'link', 'label' => 'Reports', 'text' => 'Reports', 'read_only_url' => 'https://demo.example.test/reports'],
+            ],
+        ];
+        $browser = $this->mock(BrowserWorker::class);
+        $browser->shouldReceive('startGuided')->once()->andReturn(['session_id' => 'guided-handoff', 'snapshot' => $dashboard, 'preview_artifact' => 'browser-handoff-1.png']);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-handoff', ['tool' => 'fill', 'id' => 'e1-1', 'value' => 'Alpha'])
+            ->andReturn(['snapshot' => $dashboard, 'preview_artifact' => 'browser-handoff-1.png']);
+        $browser->shouldReceive('guidedEvents')->twice()->with('guided-handoff')->andReturn([]);
+        $browser->shouldReceive('close')->once()->with('guided-handoff')->andReturn(['artifacts' => []]);
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('forUser')->once()->andReturnSelf();
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturn([
+            'assistant' => 'turn-1',
+            'calls' => [
+                ['id' => 'c1', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => 'e1-1', 'value' => 'Alpha']],
+                ['id' => 'c2', 'name' => 'report_bug', 'arguments' => [
+                    'title' => 'Search input ignores uppercase queries',
+                    'severity' => 'medium',
+                    'category' => 'functional',
+                    'reproduction_steps' => ['Fill Search tasks with Alpha.'],
+                    'root_cause_analysis' => 'Query filter compares lowercase strings only.',
+                    'suggested_code_fix' => 'Normalize query case before filtering.',
+                ]],
+            ],
+        ]);
+        $model->shouldReceive('toolTurn')->once()->ordered()->andThrow(new \RuntimeException('Daily quota exceeded', 429));
+        $model->shouldReceive('switchToolFallback')->once()->andReturnTrue();
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturnUsing(function (string $system, string $initial): array {
+            $this->assertStringContainsString('session_handoff', $system);
+            $this->assertStringContainsString('transparent in guided screenshots for privacy', $system);
+
+            $decoded = json_decode($initial, true, flags: JSON_THROW_ON_ERROR);
+            $handoff = $decoded['session_handoff'] ?? null;
+            $this->assertIsArray($handoff);
+            $this->assertTrue($handoff['resumed_after_fallback']);
+            $this->assertSame(['https://demo.example.test/dashboard'], $handoff['visited_pages']);
+            $this->assertSame(['https://demo.example.test/reports'], $handoff['unvisited_links']);
+            $this->assertSame(1, $handoff['browser_actions_completed']);
+            $this->assertCount(1, $handoff['completed_actions']);
+            $this->assertSame('/dashboard', $handoff['completed_actions'][0]['url_path']);
+            $this->assertSame('interact:fill', $handoff['completed_actions'][0]['tool']);
+            $this->assertDoesNotMatchRegularExpression('/\be\d+-\d+\b/', json_encode($handoff['completed_actions'], JSON_THROW_ON_ERROR));
+            $this->assertSame('Search input ignores uppercase queries', $handoff['already_reported_in_this_run'][0]['title']);
+
+            $memoryTitles = array_column($decoded['project_memory']['already_diagnosed_this_commit'] ?? [], 'title');
+            $this->assertContains('Search input ignores uppercase queries', $memoryTitles);
+
+            return ['assistant' => 'turn-3', 'calls' => [['id' => 'c3', 'name' => 'finish_qa', 'arguments' => ['summary' => 'Resumed cleanly from handoff.']]]];
+        });
+
+        $result = app(GuidedBrowserReview::class)->review($run, fn () => null, fn () => null);
+        $this->assertSame('Resumed cleanly from handoff.', $result['summary']);
+    }
+
+    public function test_duplicate_report_bug_is_rejected_for_current_run_and_project_memory(): void
+    {
+        $sha = str_repeat('b', 40);
+        $project = Project::factory()->create(['website_url' => 'https://demo.example.test/dashboard', 'deployed_sha' => $sha]);
+        $project->qaMemories()->create([
+            'commit_sha' => $sha,
+            'kind' => 'defect',
+            'scope_key' => 'defect:overflow',
+            'title' => 'Mobile horizontal overflow on task table',
+            'url' => 'https://demo.example.test/dashboard',
+            'sector' => 'ui',
+            'outcome' => 'diagnosed',
+        ]);
+        $run = QaRun::factory()->for($project)->create(['base_sha' => $sha, 'qa_sectors' => ['ui', 'ux']]);
+        $dashboard = ['url' => 'https://demo.example.test/dashboard', 'source_sha' => $sha, 'document_status' => 200, 'elements' => []];
+
+        $browser = $this->mock(BrowserWorker::class);
+        $browser->shouldReceive('startGuided')->once()->andReturn(['session_id' => 'guided-dup', 'snapshot' => $dashboard, 'preview_artifact' => 'browser-dup-1.png']);
+        $browser->shouldReceive('act')->once()->with('guided-dup', ['tool' => 'inspect_page'])->andReturn(['snapshot' => $dashboard, 'preview_artifact' => 'browser-dup-1.png']);
+        $browser->shouldReceive('guidedEvents')->twice()->with('guided-dup')->andReturn([]);
+        $browser->shouldReceive('close')->once()->with('guided-dup')->andReturn(['artifacts' => []]);
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('forUser')->once()->andReturnSelf();
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturn([
+            'assistant' => 't1',
+            'calls' => [
+                ['id' => 'a1', 'name' => 'inspect_page', 'arguments' => []],
+                ['id' => 'a2', 'name' => 'report_bug', 'arguments' => [
+                    'title' => 'Task search is case sensitive',
+                    'severity' => 'medium',
+                    'category' => 'functional',
+                    'reproduction_steps' => ['Type uppercase query into search box.'],
+                    'root_cause_analysis' => 'Filter does case-sensitive match.',
+                    'suggested_code_fix' => 'Use case-insensitive comparison.',
+                ]],
+                ['id' => 'a3', 'name' => 'report_bug', 'arguments' => [
+                    'title' => 'Case-sensitive task search fails on uppercase query',
+                    'severity' => 'medium',
+                    'category' => 'functional',
+                    'reproduction_steps' => ['Type uppercase query into search box again.'],
+                    'root_cause_analysis' => 'Filter does case-sensitive match.',
+                    'suggested_code_fix' => 'Use case-insensitive comparison.',
+                ]],
+                ['id' => 'a4', 'name' => 'report_bug', 'arguments' => [
+                    'title' => 'Horizontal overflow on mobile task table',
+                    'severity' => 'medium',
+                    'category' => 'ui',
+                    'reproduction_steps' => ['Open dashboard at 375px.'],
+                    'root_cause_analysis' => 'Table overflows horizontally.',
+                    'suggested_code_fix' => 'Wrap table in scroll container.',
+                ]],
+            ],
+        ]);
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturnUsing(function (string $system, string $initial, array $history): array {
+            $results = array_column($history[0]['results'], 'output', 'id');
+            $this->assertTrue($results['a2']['recorded']);
+            $this->assertFalse($results['a3']['recorded']);
+            $this->assertTrue($results['a3']['duplicate']);
+            $this->assertFalse($results['a4']['recorded']);
+            $this->assertTrue($results['a4']['duplicate']);
+
+            return ['assistant' => 't2', 'calls' => [['id' => 'a5', 'name' => 'finish_qa', 'arguments' => ['summary' => 'Finished without duplicate findings.']]]];
+        });
+
+        $result = app(GuidedBrowserReview::class)->review($run, fn () => null, fn () => null);
+        $failed = array_values(array_filter($result['scenarios'], static fn (array $s): bool => $s['status'] === 'failed'));
+        $this->assertCount(1, $failed);
+        $this->assertSame('Task search is case sensitive', $failed[0]['title']);
+    }
+
+    public function test_semantic_action_loop_guard_detects_cross_epoch_repeats_and_auto_finishes_cleanly(): void
+    {
+        $project = Project::factory()->create(['website_url' => 'https://demo.example.test/dashboard']);
+        $run = QaRun::factory()->for($project)->create(['qa_sectors' => ['ux']]);
+        $snapEpoch1 = [
+            'url' => 'https://demo.example.test/dashboard',
+            'document_status' => 200,
+            'elements' => [['id' => 'e7-2', 'tag' => 'input', 'type' => 'text', 'label' => 'Search']],
+        ];
+        $snapEpoch2 = [
+            'url' => 'https://demo.example.test/dashboard',
+            'document_status' => 200,
+            'elements' => [['id' => 'e36-2', 'tag' => 'input', 'type' => 'text', 'label' => 'Search']],
+        ];
+        $snapEpoch3 = [
+            'url' => 'https://demo.example.test/dashboard',
+            'document_status' => 200,
+            'elements' => [['id' => 'e48-2', 'tag' => 'input', 'type' => 'text', 'label' => 'Search']],
+        ];
+
+        $browser = $this->mock(BrowserWorker::class);
+        $browser->shouldReceive('startGuided')->once()->andReturn(['session_id' => 'guided-loop', 'snapshot' => $snapEpoch1]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-loop', ['tool' => 'fill', 'id' => 'e7-2', 'value' => 'milk'])->andReturn(['snapshot' => $snapEpoch2]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-loop', ['tool' => 'fill', 'id' => 'e36-2', 'value' => 'milk'])->andReturn(['snapshot' => $snapEpoch3]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-loop', ['tool' => 'inspect_page'])->andReturn(['snapshot' => $snapEpoch3]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-loop', ['tool' => 'inspect_page'])->andReturn(['snapshot' => $snapEpoch3]);
+        $browser->shouldReceive('close')->once()->with('guided-loop')->andReturn(['artifacts' => []]);
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('forUser')->once()->andReturnSelf();
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturn([
+            'assistant' => 't1',
+            'calls' => [
+                ['id' => 'l1', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => 'e7-2', 'value' => 'milk']],
+                ['id' => 'l2', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => 'e36-2', 'value' => 'milk']],
+                // 3rd identical semantic fill across a new epoch e48-2 triggers warning #1 (without hitting browser->act!)
+                ['id' => 'l3', 'name' => 'interact', 'arguments' => ['action' => 'fill', 'role_or_selector' => 'e48-2', 'value' => 'milk']],
+            ],
+        ]);
+        $model->shouldReceive('toolTurn')->once()->ordered()->andReturnUsing(function (string $system, string $initial, array $history): array {
+            $results = array_column($history[0]['results'], 'output', 'id');
+            $this->assertTrue($results['l3']['loop_detected']);
+
+            return [
+                'assistant' => 't2',
+                'calls' => [
+                    ['id' => 'l4', 'name' => 'inspect_page', 'arguments' => []],
+                    ['id' => 'l5', 'name' => 'inspect_page', 'arguments' => []],
+                    // 3rd consecutive inspect_page on unchanged URL triggers warning #2
+                    ['id' => 'l6', 'name' => 'inspect_page', 'arguments' => []],
+                    // 4th attempt triggers warning #3 -> auto-finish cleanly
+                    ['id' => 'l7', 'name' => 'inspect_page', 'arguments' => []],
+                ],
+            ];
+        });
+
+        $result = app(GuidedBrowserReview::class)->review($run, fn () => null, fn () => null);
+        $this->assertNotNull($result['summary']);
+        $this->assertStringContainsString('loop guard', strtolower($result['summary']));
+        $this->assertSame('loop_guard_finalized', $result['diagnostics'][0]['event']);
+        $this->assertSame(4, $result['budget']['browser_actions']);
+    }
+
+    public function test_pre_authenticated_session_excludes_auth_routes_from_premature_finish_nudge(): void
+    {
+        config(['autoqa.browser_min_actions' => 10, 'autoqa.max_steps' => 40]);
+        $project = Project::factory()->create(['website_url' => 'https://demo.example.test/login']);
+        $run = QaRun::factory()->for($project)->create([
+            'qa_sectors' => ['ux'],
+            'target_credentials' => ['email' => 'qa@example.test', 'password' => 'secret-pass-1!'],
+        ]);
+        $loginForm = ['url' => 'https://demo.example.test/login', 'elements' => [
+            ['id' => 'e1-1', 'tag' => 'input', 'type' => 'email', 'label' => 'Email'],
+            ['id' => 'e1-2', 'tag' => 'input', 'type' => 'password', 'label' => 'Password'],
+            ['id' => 'e1-3', 'tag' => 'button', 'type' => 'submit', 'label' => 'Sign in'],
+        ]];
+        $dashboard = [
+            'url' => 'https://demo.example.test/dashboard',
+            'document_status' => 200,
+            'text' => 'Welcome dashboard',
+            'elements' => [
+                ['id' => 'e2-1', 'tag' => 'a', 'label' => 'Login', 'text' => 'Login', 'read_only_url' => 'https://demo.example.test/login'],
+                ['id' => 'e2-2', 'tag' => 'a', 'label' => 'Register', 'text' => 'Register', 'read_only_url' => 'https://demo.example.test/register'],
+            ],
+        ];
+        $browser = $this->mock(BrowserWorker::class);
+        $browser->shouldReceive('startGuided')->once()->andReturn(['session_id' => 'guided-auth', 'snapshot' => $loginForm]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-auth', ['tool' => 'fill', 'id' => 'e1-1', 'value' => 'qa@example.test', 'sensitive' => true])->andReturn(['snapshot' => $loginForm]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-auth', ['tool' => 'fill', 'id' => 'e1-2', 'value' => 'secret-pass-1!', 'sensitive' => true])->andReturn(['snapshot' => $loginForm]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-auth', ['tool' => 'click', 'id' => 'e1-3'])->andReturn(['snapshot' => $dashboard]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-auth', ['tool' => 'inspect_page'])->andReturn(['snapshot' => $dashboard]);
+        $browser->shouldReceive('guidedEvents')->once()->with('guided-auth')->andReturn([]);
+        $browser->shouldReceive('close')->once()->with('guided-auth')->andReturn(['artifacts' => []]);
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('forUser')->once()->andReturnSelf();
+        $model->shouldReceive('toolTurn')->once()->andReturn([
+            'assistant' => 'a1',
+            'calls' => [
+                ['id' => 'c1', 'name' => 'inspect_page', 'arguments' => []],
+                ['id' => 'c2', 'name' => 'finish_qa', 'arguments' => ['summary' => 'Covered all non-auth routes.']],
+            ],
+        ]);
+
+        $result = app(GuidedBrowserReview::class)->review($run, fn () => null, fn () => null);
+        $this->assertSame('Covered all non-auth routes.', $result['summary']);
+    }
 }

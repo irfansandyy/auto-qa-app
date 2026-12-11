@@ -402,6 +402,56 @@ function createProxyFetch(proxy) {
 const MAX_TURN_TEXT_CHARS = 200_000;
 const STREAM_FLUSH_MS = 150;
 
+export function detectThinkingLoop(thoughtText) {
+  if (typeof thoughtText !== 'string' || thoughtText.length < 120) {
+    return false;
+  }
+
+  const normalize = (value) => value.toLowerCase().replace(/\s+/g, ' ').trim();
+
+  const headingCounts = new Map();
+  for (const match of thoughtText.matchAll(/\*\*([^*\n]{4,100})\*\*/g)) {
+    const heading = normalize(match[1]);
+    if (heading.length < 4) continue;
+    const count = (headingCounts.get(heading) ?? 0) + 1;
+    if (count >= 4) return true;
+    headingCounts.set(heading, count);
+  }
+
+  const blockCounts = new Map();
+  for (const rawBlock of thoughtText.split(/\n+/)) {
+    const block = normalize(rawBlock);
+    if (block.length < 40 || block.split(' ').length < 5) continue;
+    const count = (blockCounts.get(block) ?? 0) + 1;
+    if (count >= 3) return true;
+    blockCounts.set(block, count);
+  }
+
+  const sentenceCounts = new Map();
+  for (const rawSentence of thoughtText.split(/(?<=[.!?])\s+|\n+/)) {
+    const sentence = normalize(rawSentence);
+    if (sentence.length < 40 || sentence.split(' ').length < 6) continue;
+    const count = (sentenceCounts.get(sentence) ?? 0) + 1;
+    if (count >= 3) return true;
+    sentenceCounts.set(sentence, count);
+  }
+
+  const words = thoughtText.slice(-3000).toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  if (words.length >= 120) {
+    const shingleSize = 6;
+    const totalShingles = words.length - shingleSize + 1;
+    const uniqueShingles = new Set();
+    for (let i = 0; i < totalShingles; i++) {
+      uniqueShingles.add(words.slice(i, i + shingleSize).join(' '));
+    }
+    if ((uniqueShingles.size / totalShingles) < 0.45) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function isPlainThoughtPart(part) {
   if (!object(part) || part.thought !== true || typeof part.text !== 'string' || part.thoughtSignature !== undefined) {
     return false;
@@ -462,16 +512,22 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
     timeout,
     idle_timeout: rawIdleTimeout,
     max_output_tokens: rawMaxOutputTokens,
+    max_thinking_seconds: rawMaxThinkingSeconds,
+    max_thought_chars: rawMaxThoughtChars,
   } = input;
   const idleTimeout = rawIdleTimeout === undefined ? Math.min(timeout, 1200) : rawIdleTimeout;
   const maxOutputTokens = rawMaxOutputTokens === undefined ? defaultMaxOutputTokens(model) : rawMaxOutputTokens;
+  const maxThinkingSeconds = rawMaxThinkingSeconds === undefined ? undefined : rawMaxThinkingSeconds;
+  const maxThoughtChars = rawMaxThoughtChars === undefined ? undefined : rawMaxThoughtChars;
   if (typeof apiKey !== 'string' || !/^[^\s\x00-\x1f]{8,512}$/.test(apiKey)
     || typeof model !== 'string' || !/^(?:gemini|gemma)-[a-z0-9][a-z0-9.-]{0,100}$/.test(model)
     || typeof system !== 'string' || typeof initial !== 'string' || !Array.isArray(history)
     || !validTools(tools) || history.length > 360
     || !Number.isInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 131_072
     || !Number.isInteger(timeout) || timeout < 1 || timeout > 1800
-    || !Number.isInteger(idleTimeout) || idleTimeout < 1 || idleTimeout > 1200) {
+    || !Number.isInteger(idleTimeout) || idleTimeout < 1 || idleTimeout > 1200
+    || (maxThinkingSeconds !== undefined && (!Number.isInteger(maxThinkingSeconds) || maxThinkingSeconds < 1 || maxThinkingSeconds > 1200))
+    || (maxThoughtChars !== undefined && (!Number.isInteger(maxThoughtChars) || maxThoughtChars < 500 || maxThoughtChars > 200_000))) {
     return { error: { status: 400, issue: 'invalid_gateway_request' } };
   }
   const visionTools = /^gemini-(?:3[.-]|4-)/.test(model);
@@ -494,7 +550,11 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
   const streamController = new AbortController();
   let hardTimer = null;
   let idleTimer = null;
+  let thinkingTimer = null;
   let heartbeatTimer = null;
+  let receivedFunctionCall = false;
+  let abortIssue = null;
+  const streamStartedAt = Date.now();
   const abortWith = (reason) => {
     if (!streamController.signal.aborted) {
       streamController.abort(reason);
@@ -518,6 +578,14 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
     () => abortWith(new DOMException('The Gemini gateway request timed out.', 'TimeoutError')),
     timeout * 1000 + Math.min(2000, timeout * 500),
   );
+  if (maxThinkingSeconds !== undefined) {
+    thinkingTimer = setTimeout(() => {
+      if (!receivedFunctionCall && abortIssue === null) {
+        abortIssue = 'thinking_timeout';
+        abortWith(new DOMException('The Gemini model exceeded the thinking time limit.', 'TimeoutError'));
+      }
+    }, maxThinkingSeconds * 1000);
+  }
   touchIdle();
   if (onProgress) {
     heartbeatTimer = setInterval(() => onProgress({ type: 'heartbeat' }), 5000);
@@ -635,6 +703,19 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
             thoughtText += part.text.slice(0, MAX_TURN_TEXT_CHARS - thoughtText.length);
           }
           flushThought(false);
+          if (!receivedFunctionCall) {
+            if (detectThinkingLoop(thoughtText)) {
+              abortIssue = 'thinking_loop';
+              abortWith(new DOMException('The Gemini model entered a thinking loop.', 'AbortError'));
+              break;
+            }
+            if ((maxThoughtChars !== undefined && thoughtText.length >= maxThoughtChars)
+              || (maxThinkingSeconds !== undefined && (Date.now() - streamStartedAt) >= maxThinkingSeconds * 1000)) {
+              abortIssue = 'thinking_timeout';
+              abortWith(new DOMException('The Gemini model exceeded the thinking limit.', 'TimeoutError'));
+              break;
+            }
+          }
         } else if (part?.thought !== true && typeof part?.text === 'string' && !part?.functionCall && part.text.length > 0) {
           if (assistantText.length < MAX_TURN_TEXT_CHARS) {
             assistantText += part.text.slice(0, MAX_TURN_TEXT_CHARS - assistantText.length);
@@ -642,6 +723,11 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
           flushAssistantText(false);
         }
         if (part?.functionCall) {
+          receivedFunctionCall = true;
+          if (thinkingTimer !== null) {
+            clearTimeout(thinkingTimer);
+            thinkingTimer = null;
+          }
           flushThought(true);
           flushAssistantText(true);
           const call = part.functionCall;
@@ -649,9 +735,19 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
           onProgress?.({ type: 'tool_call', name: call.name, target: safeToolTarget(call) });
         }
       }
+      if (abortIssue !== null) {
+        break;
+      }
     }
     flushThought(true);
     flushAssistantText(true);
+    if (abortIssue !== null) {
+      return {
+        error: { status: null, issue: abortIssue },
+        ...(thoughtText ? { thoughts: thoughtText } : {}),
+        ...(assistantText ? { text: assistantText } : {}),
+      };
+    }
 
     return {
       assistant: parts.length ? JSON.stringify({ role: 'model', parts }) : null, calls,
@@ -663,7 +759,7 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
   } catch (error) {
     flushThought(true);
     flushAssistantText(true);
-    const failure = briefError(error, retryAfter);
+    const failure = abortIssue !== null ? { status: null, issue: abortIssue } : briefError(error, retryAfter);
     return {
       error: failure,
       ...(thoughtText ? { thoughts: thoughtText } : {}),
@@ -672,6 +768,7 @@ export async function geminiTurn(input, createClient = (options) => new GoogleGe
   } finally {
     clearTimeout(hardTimer);
     if (idleTimer !== null) clearTimeout(idleTimer);
+    if (thinkingTimer !== null) clearTimeout(thinkingTimer);
     if (heartbeatTimer !== null) clearInterval(heartbeatTimer);
     options.signal?.removeEventListener('abort', onExternalAbort);
   }

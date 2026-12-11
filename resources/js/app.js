@@ -370,6 +370,19 @@ document.addEventListener('alpine:init', () => {
             };
         },
 
+        detailClass(item) {
+            if (!item?.detail) {
+                return 'agent-item-detail';
+            }
+            if (item.status === 'error') {
+                return 'agent-item-detail agent-item-detail-error';
+            }
+            if (/\b(?:503|busy|rate limit|daily limit|quota|switching|retrying|trying next|loop|limit reached|fallback)\b/i.test(String(item.detail))) {
+                return 'agent-item-detail agent-item-detail-warning';
+            }
+            return 'agent-item-detail';
+        },
+
         thoughtHeading(item) {
             if (!item) {
                 return '';
@@ -434,6 +447,31 @@ document.addEventListener('alpine:init', () => {
                 return;
             }
             el.scrollTop = el.scrollHeight;
+        },
+    }));
+
+    Alpine.data('traceStaticActivity', () => ({
+        allExpanded: false,
+
+        init() {
+            this.sync();
+        },
+
+        detailsList() {
+            return Array.from(this.$root.querySelectorAll('details.agent-thought-static'));
+        },
+
+        sync() {
+            const items = this.detailsList();
+            this.allExpanded = items.length > 0 && items.every((el) => el.open);
+        },
+
+        toggleAll() {
+            const nextOpen = !this.allExpanded;
+            for (const el of this.detailsList()) {
+                el.open = nextOpen;
+            }
+            this.allExpanded = nextOpen;
         },
     }));
 

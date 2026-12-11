@@ -30,6 +30,10 @@ class ModelClient
 
     private const TOOL_RATE_WINDOW_SECONDS = 61.5;
 
+    private const CONCISE_RETRY_ADDENDUM = "\n\nYour previous attempt looped while thinking. Keep reasoning under 4 sentences and immediately invoke the next tool call.";
+
+    private const SLOW_OVERLOAD_THRESHOLD_SECONDS = 30.0;
+
     private string $provider = self::DEFAULT_PROVIDER;
 
     private ?string $name = null;
@@ -50,6 +54,9 @@ class ModelClient
     /** @var array<string, list<array{start: float, end: float}>> */
     private array $personalToolSlotHistory = [];
 
+    /** @var array<string, true> */
+    private array $sessionSkippedModels = [];
+
     public function forUser(User $user): self
     {
         $client = clone $this;
@@ -62,6 +69,7 @@ class ModelClient
         $client->useSenopatiTools = false;
         $client->toolFailure = null;
         $client->personalToolSlotHistory = [];
+        $client->sessionSkippedModels = [];
         if (! in_array($client->provider, self::SERVER_PROVIDERS, true)) {
             $client->name = $user->model_name;
             $client->baseUrl = $user->model_base_url;
@@ -111,16 +119,17 @@ class ModelClient
      */
     public function decide(string $instruction, array $context, ?int $timeout = null, ?array $schema = null): array
     {
+        $stage = match ($schema) {
+            QaDecisionSchemas::browserAction() => 'browser_action',
+            QaDecisionSchemas::browserPlan() => 'master_browser_plan',
+            QaDecisionSchemas::repairPlan() => 'master_repair_plan',
+            QaDecisionSchemas::sourceSelection() => 'source_selection',
+            QaDecisionSchemas::repairEdits(), QaDecisionSchemas::repair() => 'repair',
+            QaDecisionSchemas::controlPlan() => 'verification_plan',
+            default => 'decision',
+        };
         if (Context::hasHidden('qa_run_id')) {
-            Context::addHidden('qa_model_stage', match ($schema) {
-                QaDecisionSchemas::browserAction() => 'browser_action',
-                QaDecisionSchemas::browserPlan() => 'master_browser_plan',
-                QaDecisionSchemas::repairPlan() => 'master_repair_plan',
-                QaDecisionSchemas::sourceSelection() => 'source_selection',
-                QaDecisionSchemas::repairEdits(), QaDecisionSchemas::repair() => 'repair',
-                QaDecisionSchemas::controlPlan() => 'verification_plan',
-                default => 'decision',
-            });
+            Context::addHidden('qa_model_stage', $stage);
         }
         if (! $this->ready()) {
             $this->recordDecision('not_configured', $this->provider, $this->name, null, hrtime(true), null, null, null);
@@ -141,6 +150,7 @@ class ModelClient
             $reserve = $hasFallback ? min(35, max(5, intdiv($requestTimeout, 3))) : 0;
             $result = $reserve < $requestTimeout ? $this->geminiPool()->generate($this->geminiPayload($system, $input, $schema), $requestTimeout - $reserve,
                 fn (string $model, int $keySlot, int $attemptStart, ?Response $response, ?ConnectionException $error): ?array => $this->inspectDecision('server_gemini', $model, $attemptStart, $response, $error, $keySlot, allowFallback: true),
+                stage: $stage,
             ) : null;
             if ($result !== null) {
                 return $result;
@@ -164,7 +174,7 @@ class ModelClient
         }
 
         try {
-            $response = $this->requestDecision($system, $input, $requestTimeout, $schema);
+            $response = $this->requestDecision($system, $input, $requestTimeout, $schema, $stage);
         } catch (ConnectionException $exception) {
             return $this->inspectDecision($this->provider, $this->name, $started, null, $exception);
         }
@@ -218,6 +228,8 @@ class ModelClient
         [$phase, $thinkingTitle] = $this->thinkingFeedMeta($history !== []);
         $lastFailure = new RuntimeException('No Google model is configured for native tool calls.');
         $delay = 0;
+        $conciseRetry = false;
+        $conciseRetried = false;
 
         for ($attempt = 0; $attempt <= 2; $attempt++) {
             $this->waitForPersonalToolRequest($deadline, $assertActive, $delay, $slotKey);
@@ -226,6 +238,7 @@ class ModelClient
                 function (float $requestStartedAt, float $requestEndedAt) use ($slotKey): void {
                     $this->recordPersonalToolSlotTiming($slotKey, $requestStartedAt, $requestEndedAt);
                 },
+                $conciseRetry,
             );
             $evaluation = $this->evaluateGeminiToolResult($result, $model, 0, $started);
             if ($evaluation['usable']) {
@@ -239,6 +252,32 @@ class ModelClient
             $retryAfter = $evaluation['retry_after'];
             $this->toolFailure = $issue ?? 'model_returned_no_calls';
             $lastFailure = $this->googleToolFailureException($issue, $status, $evaluation['had_error']);
+
+            if ($this->isThinkingLimitIssue($issue)) {
+                $willRetryConcisely = ! $conciseRetried && $attempt < 2 && ($deadline - microtime(true)) > 15;
+                $this->finishFailedGoogleThinking(
+                    $feed,
+                    $evaluation['thinking_id'],
+                    $evaluation['thoughts'],
+                    $evaluation['text'],
+                    $issue,
+                    $status,
+                    false,
+                    false,
+                    false,
+                    0,
+                    $willRetryConcisely,
+                );
+                if (! $willRetryConcisely) {
+                    break;
+                }
+                $conciseRetried = true;
+                $conciseRetry = true;
+                $delay = 0;
+
+                continue;
+            }
+            $conciseRetry = false;
 
             $delay = max((2 ** ($attempt + 1)) * 1000, ($retryAfter ?? 0) * 1000);
             $retryableHttp = $issue !== 'daily_quota' && (in_array($status, [429, 500, 502, 503, 504], true) || in_array($issue, ['rate_limit', 'unavailable'], true));
@@ -307,6 +346,8 @@ class ModelClient
         [$phase, $thinkingTitle] = $this->thinkingFeedMeta(true);
         $lastFailure = new RuntimeException('Google did not return a usable native tool call.');
         $delay = 0;
+        $conciseRetry = false;
+        $conciseRetried = false;
 
         for ($attempt = 0; $attempt <= 2; $attempt++) {
             $waitMs = $state->plannedWaitMs($model, $pinnedFp, $delay);
@@ -322,6 +363,7 @@ class ModelClient
                 function (float $requestStartedAt, float $requestEndedAt) use ($state, $model, $pinnedFp): void {
                     $state->recordSlotTiming($model, $pinnedFp, $requestStartedAt, $requestEndedAt);
                 },
+                $conciseRetry,
             );
             $evaluation = $this->evaluateGeminiToolResult($result, $model, $slot, $started);
             if ($evaluation['usable']) {
@@ -335,6 +377,30 @@ class ModelClient
             $retryAfter = $evaluation['retry_after'];
             $this->toolFailure = $issue ?? 'model_returned_no_calls';
             $lastFailure = $this->googleToolFailureException($issue, $status, $evaluation['had_error']);
+
+            if ($this->isThinkingLimitIssue($issue)) {
+                $willRetryConcisely = ! $conciseRetried && $attempt < 2 && ($deadline - microtime(true)) > 15;
+                if ($willRetryConcisely) {
+                    $this->finishFailedGoogleThinking(
+                        $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
+                        $issue, $status, false, false, false, 0, true,
+                    );
+                    $conciseRetried = true;
+                    $conciseRetry = true;
+                    $delay = 0;
+
+                    continue;
+                }
+                $this->skipSessionModel($model);
+                $willRotate = $this->hasAlternativeModelOrFallback($model);
+                $this->finishFailedGoogleThinking(
+                    $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
+                    $issue, $status, false, $willRotate, false, 0, false,
+                );
+
+                throw $lastFailure;
+            }
+            $conciseRetry = false;
 
             if ($issue === 'region_unavailable') {
                 $state->markRegionUnavailable();
@@ -379,13 +445,15 @@ class ModelClient
 
             $delay = max((2 ** ($attempt + 1)) * 1000, ($retryAfter ?? 0) * 1000);
             $isOverload = $status === 503 || $issue === 'unavailable';
+            $elapsedSeconds = (float) ($result['_elapsed_seconds'] ?? 0.0);
+            $slowOverload = $isOverload && $elapsedSeconds > self::SLOW_OVERLOAD_THRESHOLD_SECONDS;
             $retryableHttp = in_array($status, [500, 502, 503, 504], true) || $issue === 'unavailable';
             $retryableTransport = $issue === 'timeout' || ($status === null && $issue === 'provider_error');
-            $hasAlternative = $this->hasAvailableToolGemini($model, $slot);
+            $hasAlternative = $this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady();
             $canRetrySameSlot = $attempt < 2
                 && ($retryableHttp || $retryableTransport)
                 && ! ($issue === 'timeout' && ($hasAlternative || $attempt >= 1 || ($deadline - microtime(true)) < 30))
-                && ! ($isOverload && $delay > 15_000 && $hasAlternative);
+                && ! ($isOverload && ($delay > 15_000 || $slowOverload) && $hasAlternative);
             $effectiveWaitMs = $canRetrySameSlot ? $state->plannedWaitMs($model, $pinnedFp, $delay) : 0;
             $willRetrySameSlot = $canRetrySameSlot
                 && $delay <= self::MAX_TOOL_RETRY_WAIT_MS
@@ -431,7 +499,7 @@ class ModelClient
             if ($state->isRegionUnavailable()) {
                 break;
             }
-            if ($state->isModelCooledDown($model)) {
+            if ($this->isSessionModelSkipped($model) || $state->isModelCooledDown($model)) {
                 continue;
             }
             $candidates = $state->orderedCandidatesForModel($model, $keys);
@@ -443,7 +511,7 @@ class ModelClient
                 if ($state->isRegionUnavailable()) {
                     break 2;
                 }
-                if ($state->isModelCooledDown($model)) {
+                if ($this->isSessionModelSkipped($model) || $state->isModelCooledDown($model)) {
                     break;
                 }
                 if ($state->isKeyInvalid($keyFp) || $state->isSlotDailyExhausted($model, $keyFp) || $state->isSlotCooledDown($model, $keyFp)) {
@@ -461,7 +529,7 @@ class ModelClient
                     if ($state->isRegionUnavailable()) {
                         break 2;
                     }
-                    if ($state->isModelCooledDown($model)) {
+                    if ($this->isSessionModelSkipped($model) || $state->isModelCooledDown($model)) {
                         break;
                     }
                     if ($state->isKeyInvalid($keyFp) || $state->isSlotDailyExhausted($model, $keyFp) || $state->isSlotCooledDown($model, $keyFp)) {
@@ -472,6 +540,8 @@ class ModelClient
                 }
 
                 $overloadAttempt = 0;
+                $conciseRetry = false;
+                $conciseRetried = false;
                 while (true) {
                     $state->advanceCursor($keys, $slot);
                     $state->recordDailyRequest($model, $keyFp);
@@ -481,6 +551,7 @@ class ModelClient
                         function (float $requestStartedAt, float $requestEndedAt) use ($state, $model, $keyFp): void {
                             $state->recordSlotTiming($model, $keyFp, $requestStartedAt, $requestEndedAt);
                         },
+                        $conciseRetry,
                     );
                     $evaluation = $this->evaluateGeminiToolResult($result, $model, $slot, $started);
                     if ($evaluation['usable']) {
@@ -496,9 +567,42 @@ class ModelClient
                     $this->toolFailure = $issue ?? 'model_returned_no_calls';
                     $lastFailure = $this->googleToolFailureException($issue, $status, $evaluation['had_error']);
 
+                    if ($this->isThinkingLimitIssue($issue)) {
+                        $paceMs = $state->plannedWaitMs($model, $keyFp, 0);
+                        $canConciseRetry = ! $conciseRetried
+                            && ($deadline - microtime(true)) > 15
+                            && ($paceMs === 0 || (microtime(true) + ($paceMs / 1000.0) + 5.0) < $deadline);
+                        if ($canConciseRetry) {
+                            $this->finishFailedGoogleThinking(
+                                $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
+                                $issue, $status, false, false, false, 0, true,
+                            );
+                            $conciseRetried = true;
+                            $conciseRetry = true;
+                            if ($paceMs > 0) {
+                                $this->sleepToolWait($paceMs, $deadline, $assertActive);
+                            }
+
+                            continue;
+                        }
+                        $this->skipSessionModel($model);
+                        $willRotate = $this->hasAlternativeModelOrFallback($model);
+                        $this->finishFailedGoogleThinking(
+                            $feed, $evaluation['thinking_id'], $evaluation['thoughts'], $evaluation['text'],
+                            $issue, $status, false, $willRotate, false, 0, false,
+                        );
+
+                        break 2;
+                    }
+                    $conciseRetry = false;
+
                     if ($status === 503 || $issue === 'unavailable') {
+                        $elapsedSeconds = (float) ($result['_elapsed_seconds'] ?? 0.0);
+                        $slowOverload = $elapsedSeconds > self::SLOW_OVERLOAD_THRESHOLD_SECONDS;
+                        $hasAlternative = $this->hasAvailableToolGemini($model, $slot) || $this->senopatiReady();
+                        $hasAlternativeModel = $this->hasAlternativeModelOrFallback($model);
                         $explicitLongBackoff = $retryAfter !== null && $retryAfter > 15;
-                        if ($position === 0 && $primaryOverloadKeysTried === 0 && ! $explicitLongBackoff && $overloadAttempt < self::MAX_PRIMARY_OVERLOAD_RETRIES) {
+                        if ($position === 0 && $primaryOverloadKeysTried === 0 && ! $explicitLongBackoff && ! ($slowOverload && $hasAlternative) && $overloadAttempt < self::MAX_PRIMARY_OVERLOAD_RETRIES) {
                             $backoffMs = max(3_000, ($retryAfter ?? 0) * 1000);
                             $effectiveWaitMs = $state->plannedWaitMs($model, $keyFp, $backoffMs);
                             if ($effectiveWaitMs <= self::MAX_TOOL_RETRY_WAIT_MS
@@ -519,7 +623,7 @@ class ModelClient
                                 continue;
                             }
                         }
-                        if ($position === 0 && $primaryOverloadKeysTried === 0 && ! $explicitLongBackoff && $state->hasAvailableKeyOnModel($model, $keys, $slot)) {
+                        if ($position === 0 && $primaryOverloadKeysTried === 0 && ! $explicitLongBackoff && ! ($slowOverload && $hasAlternativeModel) && $state->hasAvailableKeyOnModel($model, $keys, $slot)) {
                             $primaryOverloadKeysTried++;
                             $state->markSlotCooldown($model, $keyFp, 60);
                             $this->finishFailedGoogleThinking(
@@ -623,11 +727,17 @@ class ModelClient
         string $phase,
         string $thinkingTitle,
         callable $recordTiming,
+        bool $conciseRetry = false,
     ): array {
         $started = hrtime(true);
         $requestStartedAt = $this->cooldownClock();
+        $stage = $this->currentToolStage();
         $timeout = $this->toolTimeout($deadline);
         $idleTimeout = $this->toolIdleTimeout($timeout);
+        $effectiveSystem = $conciseRetry ? $system.self::CONCISE_RETRY_ADDENDUM : $system;
+        $thinking = $conciseRetry
+            ? $this->geminiPool()->steppedDownToolThinking($model)
+            : $this->geminiPool()->toolThinking($model, $stage);
         $thinkingId = $feed?->startThinking($phase, $thinkingTitle, $model);
         $onEvent = $feed !== null ? function (array $event) use ($feed, $thinkingId): void {
             $type = $event['type'] ?? null;
@@ -648,9 +758,11 @@ class ModelClient
 
         try {
             $result = app(BrowserWorker::class)->geminiTurn([
-                'model' => $model, 'api_key' => $key, 'system' => $system, 'initial' => $effectiveInitial,
-                'history' => $history, 'tools' => $tools, 'thinking' => $this->geminiPool()->toolThinking($model),
-                'max_output_tokens' => $this->geminiPool()->maxOutputTokensFor($model),
+                'model' => $model, 'api_key' => $key, 'system' => $effectiveSystem, 'initial' => $effectiveInitial,
+                'history' => $history, 'tools' => $tools, 'thinking' => $thinking,
+                'max_output_tokens' => $this->geminiPool()->maxOutputTokensFor($model, $stage),
+                'max_thinking_seconds' => $this->toolMaxThinkingSeconds($timeout, $conciseRetry),
+                'max_thought_chars' => $this->toolMaxThoughtChars($conciseRetry),
                 'timeout' => $timeout, 'idle_timeout' => $idleTimeout,
             ], $timeout, $onEvent, $assertActive);
         } catch (RuntimeException $exception) {
@@ -663,10 +775,12 @@ class ModelClient
                 throw $exception;
             }
         } finally {
-            $recordTiming($requestStartedAt, $this->cooldownClock());
+            $requestEndedAt = $this->cooldownClock();
+            $recordTiming($requestStartedAt, $requestEndedAt);
         }
 
         $result['_thinking_id'] = $thinkingId;
+        $result['_elapsed_seconds'] = max((hrtime(true) - $started) / 1_000_000_000.0, max(0.0, $requestEndedAt - $requestStartedAt));
 
         return [$result, $started];
     }
@@ -759,7 +873,8 @@ class ModelClient
         $outcome = match (true) {
             $usable => 'completed',
             $error === null => 'incomplete_response',
-            $issue === 'timeout' => 'timeout',
+            $issue === 'thinking_loop' => 'thinking_loop',
+            in_array($issue, ['timeout', 'thinking_timeout'], true) => 'timeout',
             default => 'http_error',
         };
         $this->recordDecision(
@@ -807,6 +922,8 @@ class ModelClient
             'daily_quota' => 'Google daily quota exhausted for this model request.',
             'rate_limit' => 'Google rate limited this model request.',
             'unavailable' => 'The Google model is temporarily unavailable.',
+            'thinking_loop' => 'The Google model entered a repetitive thinking loop.',
+            'thinking_timeout' => 'The Google model exceeded the thinking limit.',
             'timeout' => 'The Google model timed out.',
             default => 'Google did not return a usable native tool call.',
         }, $status ?? (! $hadError ? 460 : 0));
@@ -823,7 +940,20 @@ class ModelClient
         bool $willRotate,
         bool $hasSameModelKey,
         int $effectiveWaitMs,
+        bool $willRetryConcisely = false,
     ): void {
+        if ($this->isThinkingLimitIssue($issue)) {
+            $prefix = $issue === 'thinking_loop' ? 'Thinking loop stopped' : 'Thinking limit reached';
+            if ($willRetryConcisely) {
+                $feed?->finishThinking($thinkingId, $thoughts, 'done', $prefix.' — retrying concisely', $text);
+            } elseif ($willRotate) {
+                $feed?->finishThinking($thinkingId, $thoughts, 'done', $prefix.' — switching model', $text);
+            } else {
+                $feed?->finishThinking($thinkingId, $thoughts, 'error', $prefix, $text);
+            }
+
+            return;
+        }
         if ($issue === 'daily_quota') {
             $detail = $willRotate
                 ? ($hasSameModelKey ? 'Daily limit reached — switching key' : 'Daily limit reached — switching model')
@@ -863,7 +993,8 @@ class ModelClient
         if ($this->provider !== 'server_gemini'
             || ! in_array($this->toolFailure, [
                 'region_unavailable', 'billing_required', 'model_unavailable', 'daily_quota',
-                'rate_limit', 'unavailable', 'timeout', 'provider_error', 'failed_precondition', 'invalid_api_key',
+                'rate_limit', 'unavailable', 'timeout', 'thinking_loop', 'thinking_timeout',
+                'provider_error', 'failed_precondition', 'invalid_api_key',
             ], true)) {
             return false;
         }
@@ -871,7 +1002,9 @@ class ModelClient
         if (! $this->useSenopatiTools) {
             if ($this->toolGemini !== null) {
                 [$pinnedModel, , $pinnedFp] = $this->toolGemini;
-                if (! $state->isSlotDailyExhausted($pinnedModel, $pinnedFp)
+                if ($this->isThinkingLimitIssue($this->toolFailure)) {
+                    $this->skipSessionModel($pinnedModel);
+                } elseif (! $state->isSlotDailyExhausted($pinnedModel, $pinnedFp)
                     && ! $state->isSlotCooledDown($pinnedModel, $pinnedFp)
                     && ! $state->isModelCooledDown($pinnedModel)
                     && ! $state->isKeyInvalid($pinnedFp)) {
@@ -911,8 +1044,33 @@ class ModelClient
             return false;
         }
         $pool = $this->geminiPool();
+        $models = array_values(array_filter(
+            $pool->models(),
+            fn (string $model): bool => ! $this->isSessionModelSkipped($model)
+                && ! ($excludeModel !== null && $excludeSlot === null && $excludeModel === $model),
+        ));
 
-        return $pool->state()->hasAvailableSlot($pool->models(), $pool->keys(), $excludeModel, $excludeSlot);
+        return $pool->state()->hasAvailableSlot($models, $pool->keys(), $excludeModel, $excludeSlot);
+    }
+
+    private function hasAlternativeModelOrFallback(string $excludeModel): bool
+    {
+        return $this->hasAvailableToolGemini($excludeModel, null) || $this->senopatiReady();
+    }
+
+    private function isThinkingLimitIssue(?string $issue): bool
+    {
+        return in_array($issue, ['thinking_loop', 'thinking_timeout'], true);
+    }
+
+    private function isSessionModelSkipped(string $model): bool
+    {
+        return isset($this->sessionSkippedModels[$this->currentToolStage().'|'.$model]);
+    }
+
+    private function skipSessionModel(string $model): void
+    {
+        $this->sessionSkippedModels[$this->currentToolStage().'|'.$model] = true;
     }
 
     /** @return array{assistant: array, calls: array} */
@@ -1220,19 +1378,57 @@ class ModelClient
         $this->personalToolSlotHistory[$slotKey] = $history;
     }
 
+    private function currentToolStage(): string
+    {
+        $stage = Context::getHidden('qa_tool_stage', 'browser_tool_turn');
+
+        return is_string($stage) && $stage !== '' ? $stage : 'browser_tool_turn';
+    }
+
     private function toolTimeout(float $deadline): int
     {
-        $configured = max(1, min(1800, (int) config('autoqa.model_timeout', 1200)));
-        $limit = min(1800, max($configured, 1200));
+        $stage = $this->currentToolStage();
+        $stageLimit = $stage === 'repair_tool_turn'
+            ? (int) config('autoqa.repair_turn_timeout', 420)
+            : (int) config('autoqa.browser_turn_timeout', 150);
+        $modelLimit = (int) config('autoqa.model_timeout', 1200);
+        $limit = max(1, min(1800, $stageLimit, $modelLimit));
 
         return min($limit, max(1, (int) floor($deadline - microtime(true))));
     }
 
     private function toolIdleTimeout(int $timeout): int
     {
-        $idle = max(1, min(1200, (int) config('autoqa.model_idle_timeout', 1200)));
+        $stage = $this->currentToolStage();
+        $stageIdle = $stage === 'repair_tool_turn'
+            ? (int) config('autoqa.repair_turn_idle_timeout', 180)
+            : (int) config('autoqa.browser_turn_idle_timeout', 90);
+        $modelIdle = (int) config('autoqa.model_idle_timeout', 1200);
+        $idle = max(1, min(1200, $stageIdle, $modelIdle));
 
         return min($timeout, $idle);
+    }
+
+    private function toolMaxThinkingSeconds(int $timeout, bool $conciseRetry = false): int
+    {
+        $stage = $this->currentToolStage();
+        $configured = $stage === 'repair_tool_turn'
+            ? (int) config('autoqa.repair_max_thinking_seconds', 240)
+            : (int) config('autoqa.browser_max_thinking_seconds', 75);
+        $seconds = max(1, min($timeout, 1200, $configured));
+
+        return $conciseRetry ? min($seconds, 45) : $seconds;
+    }
+
+    private function toolMaxThoughtChars(bool $conciseRetry = false): int
+    {
+        $stage = $this->currentToolStage();
+        $configured = $stage === 'repair_tool_turn'
+            ? (int) config('autoqa.repair_max_thought_chars', 48_000)
+            : (int) config('autoqa.browser_max_thought_chars', 16_000);
+        $chars = max(500, min(200_000, $configured));
+
+        return $conciseRetry ? min($chars, 6_000) : $chars;
     }
 
     private function activityFeed(): ?RunActivityFeed
@@ -1335,7 +1531,9 @@ class ModelClient
             $attempts = Context::getHidden('qa_model_attempts', []);
             if (count($attempts) < 400) {
                 Context::pushHidden('qa_model_attempts', $event);
+                $attempts[] = $event;
             }
+            RunDiagnostics::persistModelAttempts((int) Context::getHidden('qa_run_id'), $attempts);
         }
         if ($reason !== 'completed') {
             if (Context::hasHidden('qa_run_id')) {
@@ -1357,7 +1555,7 @@ class ModelClient
     }
 
     /** @param  array<string, mixed>|null  $schema */
-    private function requestDecision(string $system, string $input, int $timeout, ?array $schema): Response
+    private function requestDecision(string $system, string $input, int $timeout, ?array $schema, ?string $stage = null): Response
     {
         try {
             $request = $this->request($timeout);
@@ -1369,7 +1567,8 @@ class ModelClient
                 ]),
                 'gemini' => $this->geminiPool()->generateModel($request, preg_replace('/\Amodels\//', '', $this->name),
                     $this->geminiPayload($system, $input, $schema), hrtime(true) + $timeout * 1_000_000_000,
-                    onRetry: fn (Response $response, int $started) => $this->inspectDecision('gemini', $this->name, $started, $response, allowFallback: true)),
+                    onRetry: fn (Response $response, int $started) => $this->inspectDecision('gemini', $this->name, $started, $response, allowFallback: true),
+                    stage: $stage),
                 default => $request->post($this->url().'/chat/completions', $this->chatPayload($system, $input)),
             };
         } catch (ConnectionException $exception) {

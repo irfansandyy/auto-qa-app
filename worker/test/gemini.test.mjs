@@ -6,7 +6,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { briefError, geminiTurn } from '../gemini.mjs';
+import { briefError, detectThinkingLoop, geminiTurn } from '../gemini.mjs';
 import { createServer } from '../server.mjs';
 
 const input = {
@@ -636,4 +636,117 @@ test('direct Node http transport streams SSE responses cleanly without undici fe
   const result = await geminiTurn({ ...input, timeout: 15, idle_timeout: 15 }, undefined, { baseUrl });
   assert.equal(result.error, undefined);
   assert.equal(result.calls[0].name, 'inspect_page');
+});
+
+test('geminiTurn validates optional max_thinking_seconds and max_thought_chars limits', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => sseResponse([
+    { candidates: [{ content: { role: 'model', parts: [
+      { thought: true, text: 'Inspecting the navigation bar layout quickly before acting.' },
+      { functionCall: { name: 'inspect_page', args: {} } },
+    ] }, finishReason: 'STOP' }] },
+  ]));
+
+  for (const invalid of [
+    { max_thinking_seconds: 0 },
+    { max_thinking_seconds: 1201 },
+    { max_thinking_seconds: 1.5 },
+    { max_thought_chars: 499 },
+    { max_thought_chars: 200_001 },
+  ]) {
+    assert.deepEqual(await geminiTurn({ ...input, ...invalid }), { error: { status: 400, issue: 'invalid_gateway_request' } });
+  }
+
+  const ok = await geminiTurn({ ...input, max_thinking_seconds: 45, max_thought_chars: 16_000 });
+  assert.equal(ok.error, undefined);
+  assert.equal(ok.calls[0].name, 'inspect_page');
+});
+
+test('geminiTurn aborts repetitive thought loops and returns partial thoughts with thinking_loop issue', async () => {
+  const repeatedSentence = 'Let me double check the search filter input on the dashboard page again before interacting. ';
+  assert.equal(detectThinkingLoop(repeatedSentence.repeat(3)), true);
+  assert.equal(detectThinkingLoop('**Checking input state**\nAnalyzing element.\n'.repeat(4)), true);
+  assert.equal(detectThinkingLoop('T'.repeat(5500)), false);
+
+  let streamCancelled = false;
+  const result = await geminiTurn(input, () => ({
+    models: {
+      generateContentStream: async () => (async function* () {
+        yield { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: repeatedSentence }] } }] };
+        yield { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: repeatedSentence }] } }] };
+        yield { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: repeatedSentence }] } }] };
+        streamCancelled = true;
+        yield { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'inspect_page', args: {} } }] }, finishReason: 'STOP' }] };
+      })(),
+    },
+  }));
+
+  assert.deepEqual(result.error, { status: null, issue: 'thinking_loop' });
+  assert.equal(streamCancelled, false);
+  assert.match(result.thoughts, /search filter input/);
+});
+
+test('geminiTurn aborts heading-cycle thought loops before reaching functionCall', async () => {
+  const headingCycle = '**Checking dashboard search box**\nStill thinking through options.\n\n';
+  const result = await geminiTurn(input, () => ({
+    models: {
+      generateContentStream: async () => (async function* () {
+        for (let i = 0; i < 4; i++) {
+          yield { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: headingCycle }] } }] };
+        }
+      })(),
+    },
+  }));
+
+  assert.deepEqual(result.error, { status: null, issue: 'thinking_loop' });
+  assert.match(result.thoughts, /Checking dashboard search box/);
+});
+
+test('geminiTurn aborts runaway thoughts exceeding max_thought_chars or max_thinking_seconds with thinking_timeout', async (t) => {
+  const chunkA = 'Checking unique dashboard route details first: alpha bravo charlie delta echo foxtrot golf hotel india juliet. ';
+  const chunkB = 'Evaluating responsive table columns second: kilo lima mike november oscar papa quebec romeo sierra tango. ';
+  const chunkC = 'Inspecting sidebar navigation links third: uniform victor whiskey xray yankee zulu one two three four. ';
+  const overLimit = (chunkA + chunkB + chunkC).repeat(2);
+
+  const charLimited = await geminiTurn({ ...input, max_thought_chars: 550 }, () => ({
+    models: {
+      generateContentStream: async () => (async function* () {
+        yield { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: overLimit.slice(0, 300) }] } }] };
+        yield { candidates: [{ content: { role: 'model', parts: [{ thought: true, text: overLimit.slice(300) }] } }] };
+      })(),
+    },
+  }));
+
+  assert.deepEqual(charLimited.error, { status: null, issue: 'thinking_timeout' });
+  assert.ok(charLimited.thoughts.length >= 550);
+
+  t.mock.method(globalThis, 'fetch', (_url, init) => new Promise((resolve) => {
+    const encoder = new TextEncoder();
+    let timer = null;
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+          candidates: [{ content: { role: 'model', parts: [{ thought: true, text: 'Starting long continuous thought stream without calling any tool yet.' }] } }],
+        })}\n\n`));
+        timer = setInterval(() => {
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({
+              candidates: [{ content: { role: 'model', parts: [{ thought: true, text: ` Step ${Date.now()}.` }] } }],
+            })}\n\n`));
+          } catch { /* stream closed */ }
+        }, 250);
+        init.signal?.addEventListener('abort', () => {
+          clearInterval(timer);
+          controller.error(init.signal.reason ?? new DOMException('Thinking timeout', 'TimeoutError'));
+        }, { once: true });
+      },
+      cancel() {
+        clearInterval(timer);
+      },
+    });
+    resolve(new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+  }));
+
+  const timeLimited = await geminiTurn({ ...input, timeout: 6, idle_timeout: 5, max_thinking_seconds: 1 });
+  assert.deepEqual(timeLimited.error, { status: null, issue: 'thinking_timeout' });
+  assert.match(timeLimited.thoughts, /Starting long continuous thought stream/);
 });

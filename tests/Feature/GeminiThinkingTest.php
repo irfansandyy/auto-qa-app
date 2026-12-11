@@ -116,6 +116,37 @@ class GeminiThinkingTest extends TestCase
         $this->assertSame($expected, app(GeminiModelPool::class)->toolThinking($model));
     }
 
+    public function test_stage_aware_tool_thinking_and_output_token_limits_cap_browser_turns_while_preserving_repair_depth(): void
+    {
+        $pool = app(GeminiModelPool::class);
+
+        $this->assertSame(['thinkingLevel' => 'MEDIUM'], $pool->toolThinking('gemini-4-hydrogen', 'browser_tool_turn'));
+        $this->assertSame(['thinkingLevel' => 'MEDIUM'], $pool->toolThinking('gemini-3.8-flash', 'browser_tool_turn'));
+        $this->assertSame(['thinkingLevel' => 'MEDIUM'], $pool->toolThinking('gemma-4-31b-it', 'browser_tool_turn'));
+        $this->assertSame(['thinkingBudget' => 4_096], $pool->toolThinking('gemini-2.5-flash', 'browser_tool_turn'));
+        $this->assertSame(['thinkingBudget' => 4_096], $pool->toolThinking('gemini-2.5-pro', 'browser_tool_turn'));
+
+        config(['autoqa.browser_thinking_level' => 'low']);
+        $this->assertSame(['thinkingLevel' => 'LOW'], $pool->toolThinking('gemini-4-hydrogen', 'browser_tool_turn'));
+        config(['autoqa.browser_thinking_level' => 'medium']);
+
+        $this->assertSame(16_384, $pool->maxOutputTokensFor('gemini-4-hydrogen', 'browser_tool_turn'));
+        $this->assertSame(16_384, $pool->maxOutputTokensFor('gemini-3.8-flash', 'browser_tool_turn'));
+        $this->assertSame(8_192, $pool->maxOutputTokensFor('gemini-3.5-flash-lite', 'browser_tool_turn'));
+        $this->assertSame(8_192, $pool->maxOutputTokensFor('gemma-4-31b-it', 'browser_tool_turn'));
+
+        $this->assertSame(['thinkingLevel' => 'XHIGH'], $pool->toolThinking('gemini-4-hydrogen', 'repair_tool_turn'));
+        $this->assertSame(['thinkingLevel' => 'HIGH'], $pool->toolThinking('gemini-3.8-flash', 'repair_tool_turn'));
+        $this->assertSame(65_536, $pool->maxOutputTokensFor('gemini-4-hydrogen', 'repair_tool_turn'));
+        $this->assertSame(32_768, $pool->maxOutputTokensFor('gemma-4-31b-it', 'repair_tool_turn'));
+
+        $this->assertSame(['thinkingLevel' => 'HIGH'], $pool->toolThinking('gemini-4-hydrogen', 'master_browser_plan'));
+        $this->assertSame(['thinkingLevel' => 'XHIGH'], $pool->toolThinking('gemini-4-hydrogen', 'master_repair_plan'));
+
+        $this->assertSame(['thinkingLevel' => 'LOW'], $pool->steppedDownToolThinking('gemini-4-hydrogen'));
+        $this->assertSame(['thinkingBudget' => 1_024], $pool->steppedDownToolThinking('gemini-2.5-flash'));
+    }
+
     public function test_output_token_limit_error_steps_down_without_stripping_thinking_config(): void
     {
         $url = self::GOOGLE_MODELS.'gemini-4-hydrogen:generateContent';

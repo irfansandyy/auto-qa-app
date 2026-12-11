@@ -16,9 +16,11 @@ class ExecuteQaRun implements ShouldQueue
 {
     use Queueable;
 
+    public const TIMEOUT = 3600;
+
     public int $tries = 0;
 
-    public int $timeout = 3600;
+    public int $timeout = self::TIMEOUT;
 
     public bool $failOnTimeout = true;
 
@@ -65,10 +67,20 @@ class ExecuteQaRun implements ShouldQueue
                 $finishedAt = now();
                 $report = is_array($run->report) ? $run->report : [];
                 $latestFeed = $report['progress']['feed'] ?? null;
+                $persistedAttempts = is_array($report['progress']['model_attempts'] ?? null) ? $report['progress']['model_attempts'] : [];
+                $contextAttempts = Context::getHidden('qa_model_attempts', []);
+                $attempts = $persistedAttempts !== [] ? $persistedAttempts : (is_array($contextAttempts) ? $contextAttempts : []);
+                $existingTrace = is_array($report['guided_trace'] ?? null) ? $report['guided_trace'] : [];
+                $report['guided_trace'] = [
+                    ...$existingTrace,
+                    ...$attempts,
+                    ['event' => 'worker_failed', 'time' => $finishedAt->toIso8601String(), 'detail' => 'The background worker stopped or exceeded its time limit.'],
+                ];
                 $attributes = [
                     'status' => 'failed',
                     'error' => 'The background worker stopped or exceeded its time limit. Start a new run after checking the worker.',
                     'finished_at' => $finishedAt,
+                    'report' => $report,
                 ];
                 if (is_array($latestFeed) && $latestFeed !== []) {
                     $report['agent_feed'] = RunActivityFeed::finalizeEntries($latestFeed, 'error');

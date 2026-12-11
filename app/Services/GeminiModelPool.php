@@ -72,7 +72,7 @@ class GeminiModelPool
     }
 
     /** @param array<string, mixed> $payload */
-    public function generate(array $payload, int $timeout, callable $inspect, ?callable $assertActive = null): ?array
+    public function generate(array $payload, int $timeout, callable $inspect, ?callable $assertActive = null, ?string $stage = null): ?array
     {
         $state = $this->state();
         if ($state->isRegionUnavailable()) {
@@ -142,7 +142,8 @@ class GeminiModelPool
                         onRetry: function (Response $retried, int $attemptStarted) use ($inspect, $model, $slot, &$retriedConfiguration): void {
                             $retriedConfiguration = $retriedConfiguration || self::configurationIssue($retried) !== null;
                             $inspect($model, $slot + 1, $attemptStarted, $retried, null);
-                        });
+                        },
+                        stage: $stage);
                 } catch (ConnectionException $exception) {
                     $inspect($model, $slot + 1, $started, null, $exception);
                     $state->markModelCooldown($model, 15);
@@ -221,10 +222,10 @@ class GeminiModelPool
     }
 
     /** @param array<string, mixed> $payload */
-    public function generateModel(#[\SensitiveParameter] PendingRequest $request, string $model, array $payload, int $deadline, bool $retryOverload = false, ?\Closure $onRetry = null): Response
+    public function generateModel(#[\SensitiveParameter] PendingRequest $request, string $model, array $payload, int $deadline, bool $retryOverload = false, ?\Closure $onRetry = null, ?string $stage = null): Response
     {
         $url = self::baseUrl().'/models/'.rawurlencode($model).':generateContent';
-        $payload = $this->withModelThinking($model, $payload);
+        $payload = $this->withModelThinking($model, $payload, $stage);
         $changed = [];
         while (true) {
             $started = hrtime(true);
@@ -252,8 +253,12 @@ class GeminiModelPool
         }
     }
 
-    public function maxOutputTokensFor(string $model): int
+    public function maxOutputTokensFor(string $model, ?string $stage = null): int
     {
+        if ($stage === 'browser_tool_turn') {
+            return (str_contains($model, 'flash-lite') || str_starts_with($model, 'gemma-')) ? 8_192 : 16_384;
+        }
+
         return match (true) {
             preg_match('/\Agemini-(?:4-|3[.-]|2\.5-)/', $model) === 1 => 65_536,
             str_starts_with($model, 'gemma-4-') => 32_768,
@@ -262,9 +267,9 @@ class GeminiModelPool
     }
 
     /** @return array{thinkingLevel: string}|array{thinkingBudget: int}|null */
-    public function toolThinking(string $model): ?array
+    public function toolThinking(string $model, ?string $stage = null): ?array
     {
-        $thinking = $this->withModelThinking($model, [])['generationConfig']['thinkingConfig'] ?? null;
+        $thinking = $this->withModelThinking($model, [], $stage)['generationConfig']['thinkingConfig'] ?? null;
         if (isset($thinking['thinkingLevel'])) {
             $thinking['thinkingLevel'] = strtoupper((string) $thinking['thinkingLevel']);
         }
@@ -272,21 +277,49 @@ class GeminiModelPool
         return $thinking;
     }
 
-    /** @param array<string, mixed> $payload */
-    private function withModelThinking(string $model, array $payload): array
+    /** @return array{thinkingLevel: string}|array{thinkingBudget: int}|null */
+    public function steppedDownToolThinking(string $model): ?array
     {
-        $thinking = match (true) {
-            preg_match('/\Agemini-4-(?:hydrogen|neon)(?:[.-]|\z)/', $model) === 1 => ['thinkingLevel' => 'xhigh'],
-            preg_match('/\Agemini-(?:3[.-]|4-(?:argon|carbon)(?:[.-]|\z))/', $model) === 1 => ['thinkingLevel' => 'high'],
-            str_starts_with($model, 'gemma-4-') => ['thinkingLevel' => 'high'],
-            preg_match('/\Agemini-2\.5-flash(?:[.-]|\z)/', $model) === 1 => ['thinkingBudget' => 24_576],
-            preg_match('/\Agemini-2\.5-pro(?:[.-]|\z)/', $model) === 1 => ['thinkingBudget' => 32_768],
+        return match (true) {
+            preg_match('/\Agemini-(?:4-|3[.-])/', $model) === 1 || str_starts_with($model, 'gemma-4-') => ['thinkingLevel' => 'LOW'],
+            preg_match('/\Agemini-2\.5-/', $model) === 1 => ['thinkingBudget' => 1_024],
             default => null,
         };
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function withModelThinking(string $model, array $payload, ?string $stage = null): array
+    {
+        if ($stage === 'browser_tool_turn') {
+            $configured = strtolower(trim((string) config('autoqa.browser_thinking_level', 'medium')));
+            $level = in_array($configured, ['minimal', 'low', 'medium', 'high'], true) ? $configured : 'medium';
+
+            $thinking = match (true) {
+                preg_match('/\Agemini-(?:4-|3[.-])/', $model) === 1 || str_starts_with($model, 'gemma-4-') => ['thinkingLevel' => $level],
+                preg_match('/\Agemini-2\.5-/', $model) === 1 => ['thinkingBudget' => 4_096],
+                default => null,
+            };
+        } elseif ($stage === 'master_browser_plan') {
+            $thinking = match (true) {
+                preg_match('/\Agemini-(?:4-|3[.-])/', $model) === 1 || str_starts_with($model, 'gemma-4-') => ['thinkingLevel' => 'high'],
+                preg_match('/\Agemini-2\.5-flash(?:[.-]|\z)/', $model) === 1 => ['thinkingBudget' => 24_576],
+                preg_match('/\Agemini-2\.5-pro(?:[.-]|\z)/', $model) === 1 => ['thinkingBudget' => 32_768],
+                default => null,
+            };
+        } else {
+            $thinking = match (true) {
+                preg_match('/\Agemini-4-(?:hydrogen|neon)(?:[.-]|\z)/', $model) === 1 => ['thinkingLevel' => 'xhigh'],
+                preg_match('/\Agemini-(?:3[.-]|4-(?:argon|carbon)(?:[.-]|\z))/', $model) === 1 => ['thinkingLevel' => 'high'],
+                str_starts_with($model, 'gemma-4-') => ['thinkingLevel' => 'high'],
+                preg_match('/\Agemini-2\.5-flash(?:[.-]|\z)/', $model) === 1 => ['thinkingBudget' => 24_576],
+                preg_match('/\Agemini-2\.5-pro(?:[.-]|\z)/', $model) === 1 => ['thinkingBudget' => 32_768],
+                default => null,
+            };
+        }
         if ($thinking !== null) {
             $payload['generationConfig']['thinkingConfig'] = $thinking;
         }
-        $payload['generationConfig']['maxOutputTokens'] = $this->maxOutputTokensFor($model);
+        $payload['generationConfig']['maxOutputTokens'] = $this->maxOutputTokensFor($model, $stage);
 
         return $payload;
     }

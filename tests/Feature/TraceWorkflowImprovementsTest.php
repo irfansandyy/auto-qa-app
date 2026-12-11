@@ -348,6 +348,7 @@ class TraceWorkflowImprovementsTest extends TestCase
         $model->shouldReceive('toolTurn')->once()->ordered()->andReturnUsing(function (string $system, string $initial): array {
             $decoded = json_decode($initial, true, flags: JSON_THROW_ON_ERROR);
             $this->assertSame(['app/Http/Controllers/HomeController.php'], $decoded['already_read_paths']);
+            $this->assertSame('read_source', $decoded['completed_tool_actions'][0]['tool']);
 
             throw new \RuntimeException('Senopati timed out');
         });
@@ -458,5 +459,56 @@ class TraceWorkflowImprovementsTest extends TestCase
         $this->assertSame('provider_unavailable', $result['reason']);
         $this->assertNotSame('qa-workflow.repair_reasons.provider_unavailable', __('qa-workflow.repair_reasons.provider_unavailable', [], 'en'));
         $this->assertNotSame('qa-workflow.repair_reasons.provider_unavailable', __('qa-workflow.repair_reasons.provider_unavailable', [], 'id'));
+    }
+
+    public function test_check_and_fix_clamps_extended_browser_review_deadline_within_run_budget(): void
+    {
+        config([
+            'autoqa.local_targets' => ['http://127.0.0.1:9000'],
+            'autoqa.browser_review_extended_timeout' => 3600,
+        ]);
+        $owner = User::factory()->create(['model_provider' => 'openai', 'model_name' => 'gpt-fixture', 'model_api_key' => 'fixture-key']);
+        $project = Project::factory()->for($owner)->local()->publishing()->create([
+            'website_url' => 'http://127.0.0.1:9000',
+            'repository_url' => self::REPOSITORY,
+            'deployed_sha' => self::SHA,
+        ]);
+        $run = QaRun::factory()->for($project)->create([
+            'automatic' => true,
+            'advanced' => true,
+            'run_mode' => QaRun::CHECK_AND_FIX,
+            'review_depth' => 'extended',
+            'guidance' => 'Inspect dashboard.',
+            'qa_sectors' => ['ux'],
+        ]);
+
+        $this->mock(TargetPolicy::class)->shouldReceive('assertAllowed')->once();
+        $this->mock(GitHubAppClient::class, function ($mock): void {
+            $mock->shouldReceive('listPullRequests')->andReturn(['items' => [], 'has_more' => false]);
+            $mock->shouldReceive('inspectRepository')->andReturn(['default_branch' => 'main']);
+            $mock->shouldReceive('repositoryTree')->andReturn([]);
+        });
+
+        $capturedDeadline = null;
+        $this->mock(GuidedBrowserReview::class)->shouldReceive('review')->once()
+            ->andReturnUsing(function ($r, $active, $progress, $srcRef, $obsRules, $model, $obsLink, ?float $deadline) use (&$capturedDeadline): array {
+                $capturedDeadline = $deadline;
+
+                return [
+                    'scenarios' => [],
+                    'source_sha' => self::SHA,
+                    'observed' => true,
+                    'checked_pages' => ['http://127.0.0.1:9000'],
+                    'budget' => ['steps' => 1, 'limit' => 80, 'exhausted' => false, 'rules_considered' => 1],
+                ];
+            });
+
+        app(QaAgent::class)->run($run->id);
+
+        $this->assertIsFloat($capturedDeadline);
+        $remainingBudget = $capturedDeadline - microtime(true);
+        // Check & fix clamps browser deadline to <= 40% of (3600 - 180) = 1368s (never 3600s).
+        $this->assertLessThanOrEqual(1400.0, $remainingBudget);
+        $this->assertGreaterThan(60.0, $remainingBudget);
     }
 }

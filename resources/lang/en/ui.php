@@ -150,6 +150,8 @@ return [
             'reasoning_time' => ':duration reasoning',
             'model_streaming' => 'Streaming response',
             'response_label' => 'Response',
+            'expand_all' => 'Expand all',
+            'collapse_all' => 'Collapse all',
         ],
     ],
     'start_qa_run' => 'Start QA run',

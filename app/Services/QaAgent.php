@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Jobs\ExecuteQaRun;
 use App\Models\Project;
 use App\Models\QaRun;
 use App\Services\GitHub\GitHubAppClient;
@@ -66,6 +67,7 @@ class QaAgent
             return;
         }
         app(RunActivityFeed::class)->reset();
+        Context::addHidden('qa_run_deadline', microtime(true) + max(120, ExecuteQaRun::TIMEOUT - 180));
         $session = null;
         try {
             $identity = $run->automatic ? [] : $this->makeQaIdentity($run);
@@ -349,6 +351,19 @@ class QaAgent
                 }
             };
 
+            $extended = $run->review_depth === 'extended';
+            $configuredBrowser = $extended
+                ? max(60, (int) config('autoqa.browser_review_extended_timeout', 1200))
+                : max(60, (int) config('autoqa.browser_review_timeout', 600));
+            $runDeadline = Context::getHidden('qa_run_deadline');
+            $browserDeadline = microtime(true) + $configuredBrowser;
+            if (is_float($runDeadline)) {
+                $remainingRun = max(60.0, $runDeadline - microtime(true));
+                $hasRepoRepair = $run->run_mode === QaRun::CHECK_AND_FIX && filled($run->project->repository_url);
+                $phaseCap = $hasRepoRepair ? max(60.0, $remainingRun * 0.40) : max(60.0, $remainingRun - 120.0);
+                $browserDeadline = microtime(true) + min((float) $configuredBrowser, $phaseCap);
+            }
+
             $guided = app(GuidedBrowserReview::class)->review(
                 $run,
                 fn () => $this->assertActive($run),
@@ -366,6 +381,7 @@ class QaAgent
                 $observeRules,
                 $this->userModel($run->project),
                 $observeLink,
+                $browserDeadline,
             );
             $this->updateActive($run, ['target_credentials' => null]);
             if ($guidedFrontendAttempts > 0 && $guidedAudit['frontend']['pages_reviewed'] !== $guidedFrontendAttempts) {
@@ -1317,6 +1333,10 @@ class QaAgent
             && array_intersect(['phpunit.xml', 'phpunit.xml.dist'], array_column($tree, 'path')) !== [];
         $remainingChecks = 12;
         $deadline = microtime(true) + max(10, min(3600, (int) config('autoqa.model_repair_timeout', 2400)));
+        $runDeadline = Context::getHidden('qa_run_deadline');
+        if (is_float($runDeadline)) {
+            $deadline = min($deadline, max(microtime(true) + 30.0, $runDeadline - 60.0));
+        }
         Context::addHidden('qa_repair_deadline', $deadline);
 
         $retain = function (array $files, ?string $test, array $findings, bool $verify) use ($run, $sha, $origin, $hasPhpunit, $actions, $fullReplay, $deadline, &$remainingChecks): array {
@@ -1381,7 +1401,7 @@ class QaAgent
                     'checks' => array_map(fn (array $check): array => array_intersect_key($check, array_flip(['tests', 'failures', 'errors', 'skipped', 'assertions'])), $verification['checks']),
                 ]);
         };
-        $result = app(NativeRepair::class)->propose($run, $this->userModel($project), $tree, $reserved, fn () => $this->assertActive($run), $retain);
+        $result = app(NativeRepair::class)->propose($run, $this->userModel($project), $tree, $reserved, fn () => $this->assertActive($run), $retain, $deadline);
         if ($result['files'] === []) {
             $reason = $result['reason'];
             $this->finish($run, 'report_ready', [...$run->report, 'diagnosis' => $result['diagnosis'],
@@ -1958,7 +1978,10 @@ class QaAgent
     private function includeModelAttempts(array $report): array
     {
         $attempts = Context::getHidden('qa_model_attempts', []);
-        if ($attempts !== []) {
+        if ((! is_array($attempts) || $attempts === []) && is_array($report['progress']['model_attempts'] ?? null)) {
+            $attempts = $report['progress']['model_attempts'];
+        }
+        if (is_array($attempts) && $attempts !== []) {
             $report['guided_trace'] = [...($report['guided_trace'] ?? []), ...$attempts];
         }
 

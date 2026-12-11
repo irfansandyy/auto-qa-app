@@ -21,9 +21,33 @@
     margin-bottom: 0;
 }
 
+.agent-trace-controls {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.agent-trace-toggle-all {
+    font-weight: 500;
+}
+
 .agent-thought-toggle {
     min-height: 44px;
     padding: 6px 0;
+}
+
+.agent-thought-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    width: 100%;
+    min-height: 28px;
+    padding: 3px 0;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--text);
 }
 
 .agent-response-body {

@@ -1193,6 +1193,7 @@ summary::-webkit-details-marker { display: none; }
     font-variant-numeric: tabular-nums;
 }
 .agent-item-detail { color: var(--muted); }
+.agent-item-detail-warning { color: var(--warning); font-weight: 500; }
 .agent-item-detail-error { color: var(--danger); font-weight: 500; }
 .agent-duration { color: var(--muted); font-variant-numeric: tabular-nums; }
 

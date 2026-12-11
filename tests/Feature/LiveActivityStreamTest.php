@@ -455,4 +455,92 @@ class LiveActivityStreamTest extends TestCase
             ->assertDontSee('href="javascript:', false)
             ->assertSee('&lt;script&gt;alert(1)&lt;/script&gt;', false);
     }
+
+    public function test_activity_ledger_shows_non_error_fallback_details_skips_empty_details_and_collapses_long_feeds(): void
+    {
+        $user = User::factory()->create();
+        $project = Project::factory()->for($user)->create();
+
+        $feed = [
+            [
+                'id' => 'act-1',
+                'kind' => 'thinking',
+                'phase' => 'browser',
+                'status' => 'done',
+                'title' => 'Planning live website inspection',
+                'model' => 'gemini-4-hydrogen',
+                'detail' => 'Model busy (503) — switching model',
+                'duration_ms' => 4_000,
+            ],
+            [
+                'id' => 'act-2',
+                'kind' => 'thinking',
+                'phase' => 'browser',
+                'status' => 'done',
+                'title' => 'Thinking through next browser action',
+                'model' => 'gemini-3.8-flash',
+                'detail' => 'Daily limit reached — switching key',
+                'thought' => 'Older reasoning that should start collapsed in a long feed.',
+                'duration_ms' => 2_000,
+            ],
+        ];
+        for ($i = 3; $i <= 12; $i++) {
+            $feed[] = [
+                'id' => 'act-'.$i,
+                'kind' => 'tool',
+                'phase' => 'browser',
+                'status' => 'done',
+                'title' => 'Inspect page '.$i,
+                'duration_ms' => 300,
+            ];
+        }
+        $feed[] = [
+            'id' => 'act-13',
+            'kind' => 'thinking',
+            'phase' => 'repair',
+            'status' => 'done',
+            'title' => 'Thinking through root cause & fix',
+            'model' => 'gemini-4-hydrogen',
+            'thought' => 'Latest thought entry should stay expanded by default.',
+            'duration_ms' => 5_000,
+        ];
+
+        $run = QaRun::factory()->for($project)->create([
+            'status' => 'completed',
+            'finished_at' => now(),
+            'report' => [
+                'summary' => 'Completed with model rotation.',
+                'agent_feed' => $feed,
+            ],
+        ]);
+
+        $this->actingAs($user);
+
+        Livewire::test(Dashboard::class, [
+            'projectSlug' => $project->slug,
+            'section' => 'runs',
+            'runId' => $run->publicReference(),
+        ])
+            ->assertSee('<div class="agent-thought-row">', false)
+            ->assertSee('agent-item-detail-warning')
+            ->assertSee('Model busy (503) — switching model')
+            ->assertSee('Daily limit reached — switching key')
+            ->assertSee('<details class="agent-thought-static">', false)
+            ->assertSee('<details class="agent-thought-static" open>', false)
+            ->assertSee(__('ui.run_progress.agent.expand_all'));
+
+        $activeRun = QaRun::factory()->for($project)->create([
+            'status' => 'testing',
+            'report' => ['progress' => ['stage' => 'scanning_website', 'activity' => 'Running', 'percent' => 30, 'feed' => []]],
+        ]);
+
+        Livewire::test(Dashboard::class, [
+            'projectSlug' => $project->slug,
+            'section' => 'runs',
+            'runId' => $activeRun->publicReference(),
+        ])
+            ->assertSee('x-show="item.detail"', false)
+            ->assertSee(':class="detailClass(item)"', false)
+            ->assertSee('class="agent-thought-row"', false);
+    }
 }
