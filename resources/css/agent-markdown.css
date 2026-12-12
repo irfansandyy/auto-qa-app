@@ -254,18 +254,18 @@
 .run-collapsible-section {
     border-top: 1px solid var(--border);
     padding-top: 12px;
-    margin-top: 18px;
+    margin-top: 16px;
 }
 
 .run-collapsible-section[data-collapsed="true"] {
-    padding-bottom: 4px;
+    padding-bottom: 0;
 }
 
 .run-section-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px 12px;
+    gap: 10px 12px;
     flex-wrap: wrap;
 }
 
@@ -273,6 +273,10 @@
     margin: 0;
     flex: 1 1 auto;
     min-width: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--summary-text);
 }
 
 .finding-section .run-section-heading {
@@ -280,60 +284,71 @@
 }
 
 .run-section-toggle {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px 12px;
+    flex-wrap: wrap;
     width: 100%;
     min-height: 44px;
-    padding: 6px 8px 6px 2px;
-    margin-inline-start: -2px;
+    padding: 0;
     border: 0;
     border-radius: var(--radius-sm);
     background: transparent;
-    color: var(--text);
-    font: inherit;
+    color: var(--summary-text);
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.4;
     text-align: start;
     cursor: pointer;
-    transition: background-color 0.15s ease;
 }
 
 .run-section-toggle:hover {
-    background: var(--surface-soft);
+    color: var(--text);
 }
 
 .run-section-toggle:focus-visible {
-    outline: 2px solid var(--focus);
+    outline: 3px solid var(--focus);
     outline-offset: 2px;
 }
 
-.run-section-chevron {
-    width: 18px;
-    height: 18px;
-    flex: 0 0 auto;
+.run-section-title {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: inherit;
+}
+
+.run-section-meta {
+    margin-inline-start: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.75rem;
+    font-weight: 400;
     color: var(--muted);
-    transform: rotate(0deg);
+    font-variant-numeric: tabular-nums;
+}
+
+.run-section-chevron {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    margin-inline-start: auto;
+    color: var(--muted);
+    transform: rotate(180deg);
+}
+
+.run-section-meta + .run-section-chevron {
+    margin-inline-start: 0;
 }
 
 .run-collapsible-section[data-collapsed="true"] .run-section-chevron {
-    transform: rotate(-90deg);
+    transform: rotate(0deg);
 }
 
 @media (prefers-reduced-motion: no-preference) {
     .run-section-chevron {
-        transition: transform 0.2s ease;
+        transition: transform 160ms var(--ease-out);
     }
-}
-
-.run-section-title {
-    font-weight: 600;
-    color: var(--text);
-}
-
-.run-section-meta {
-    font-size: 0.75rem;
-    font-weight: 500;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
 }
 
 .run-section-actions {
@@ -344,8 +359,24 @@
     flex: 0 0 auto;
 }
 
+.run-section-chevron-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+}
+
+.run-section-chevron-trigger .run-section-chevron {
+    margin-inline-start: 0;
+}
+
 .run-section-body {
-    padding-top: 10px;
+    padding-top: 8px;
 }
 
 .run-section-body[hidden] {
@@ -358,7 +389,7 @@
 
 .browser-activity.run-collapsible-section {
     padding-top: 12px;
-    margin-top: 18px;
+    margin-top: 16px;
     border-top: 1px solid var(--border);
 }
 
@@ -368,4 +399,21 @@
 
 .browser-activity.run-collapsible-section .browser-frame {
     margin-top: 10px;
+}
+
+.pr-result-top {
+    margin-top: 14px;
+}
+
+.repair-sandbox-check-meta {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 240px;
+    overflow-wrap: anywhere;
+}
+
+.repair-sandbox-check-meta code {
+    font-size: 0.78rem;
+    color: var(--text);
 }

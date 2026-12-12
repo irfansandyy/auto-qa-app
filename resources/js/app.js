@@ -473,18 +473,24 @@ document.addEventListener('alpine:init', () => {
             this.$nextTick(() => this.syncDetails());
         },
 
-        sectionKeys() {
+        sectionEntries() {
             return Array.from(this.$root.querySelectorAll('[data-run-section]'))
-                .map((el) => el.getAttribute('data-run-section'))
-                .filter(Boolean);
+                .map((el) => ({
+                    key: el.getAttribute('data-run-section'),
+                    defaultCollapsed: el.getAttribute('data-default-collapsed') === 'true',
+                }))
+                .filter((entry) => Boolean(entry.key));
         },
 
         resultDetails() {
             return Array.from(this.$root.querySelectorAll('details.result-details'));
         },
 
-        isCollapsed(key) {
-            return Boolean(this.collapsed[key]);
+        isCollapsed(key, defaultCollapsed = false) {
+            if (Object.hasOwn(this.collapsed, key)) {
+                return Boolean(this.collapsed[key]);
+            }
+            return Boolean(defaultCollapsed);
         },
 
         persist() {
@@ -493,14 +499,15 @@ document.addEventListener('alpine:init', () => {
             } catch {}
         },
 
-        toggle(key) {
-            this.collapsed[key] = !this.isCollapsed(key);
+        toggle(key, defaultCollapsed = false) {
+            this.collapsed[key] = !this.isCollapsed(key, defaultCollapsed);
             this.persist();
             this.syncDetails();
         },
 
         expand(key) {
-            if (!this.isCollapsed(key)) {
+            const entry = this.sectionEntries().find((item) => item.key === key);
+            if (!this.isCollapsed(key, entry?.defaultCollapsed ?? false)) {
                 return;
             }
             this.collapsed[key] = false;
@@ -509,17 +516,17 @@ document.addEventListener('alpine:init', () => {
         },
 
         syncDetails() {
-            const keys = this.sectionKeys();
+            const entries = this.sectionEntries();
             const details = this.resultDetails();
-            const sectionsCollapsed = keys.length === 0 || keys.every((key) => this.isCollapsed(key));
+            const sectionsCollapsed = entries.length === 0 || entries.every((entry) => this.isCollapsed(entry.key, entry.defaultCollapsed));
             const detailsClosed = details.every((el) => !el.open);
-            this.allCollapsed = (keys.length > 0 || details.length > 0) && sectionsCollapsed && detailsClosed;
+            this.allCollapsed = (entries.length > 0 || details.length > 0) && sectionsCollapsed && detailsClosed;
         },
 
         toggleAllSections() {
             const collapse = !this.allCollapsed;
-            for (const key of this.sectionKeys()) {
-                this.collapsed[key] = collapse;
+            for (const entry of this.sectionEntries()) {
+                this.collapsed[entry.key] = collapse;
             }
             for (const el of this.resultDetails()) {
                 el.open = !collapse;

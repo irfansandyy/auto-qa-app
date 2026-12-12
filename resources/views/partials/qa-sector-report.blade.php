@@ -99,9 +99,9 @@
     heading-id="qa-sector-findings-heading"
     section-id="findings"
     class="qa-filtered-findings">
-    <x-slot:actions>
+    <x-slot:meta>
         <span role="status" class="badge badge-neutral">{{ trans_choice('qa-sectors.count', $visibleFindings->count()) }}</span>
-    </x-slot:actions>
+    </x-slot:meta>
     @if ($run->findings->isNotEmpty())
         <fieldset class="qa-finding-filters">
             <legend class="sr-only">{{ __('qa-sectors.filters') }}</legend>

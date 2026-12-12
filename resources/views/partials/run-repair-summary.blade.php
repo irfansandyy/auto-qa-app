@@ -3,6 +3,18 @@
     $publicationNotice = $run->report['publication_notice'] ?? null;
     $repairPaths = is_array($run->patch_files) ? array_filter(array_keys($run->patch_files), 'is_string') : [];
     $verification = is_array($run->verification) ? $run->verification : [];
+    $sandboxChecks = is_array($verification['sandbox_checks'] ?? null)
+        ? array_values(array_filter($verification['sandbox_checks'], 'is_array'))
+        : [];
+    $sandboxVerified = ($verification['sandbox_verified'] ?? false) === true
+        || ($verification['status'] ?? null) === 'sandbox_passed';
+    $verificationPassed = ($verification['passed'] ?? null) === true || $sandboxVerified;
+    $verificationState = is_string($verification['status'] ?? null) && $verification['status'] !== ''
+        ? $verification['status']
+        : ($verificationPassed ? 'passed' : 'pending');
+    $gateLabels = __('run-results.gates');
+    $hasLegacyGates = array_intersect(array_keys($verification), array_keys($gateLabels)) !== []
+        || (is_array($verification['checks'] ?? null) && array_intersect(array_keys($verification['checks']), array_keys($gateLabels)) !== []);
     $repairOutcome = $run->report['repair_outcome']['detail'] ?? null;
     if (blank($repairOutcome) && $run->run_mode === 'check_and_fix' && $runFinished && ! $repairPaths && ! $runPullNumber && $run->status !== 'cancelled') {
         $repairOutcome = match (true) {
@@ -48,7 +60,7 @@
         @if ($repairPaths)
             <p class="repair-file-caption">
                 {{ trans_choice('run-results.changed_files', count($repairPaths)) }}
-                <span class="badge badge-neutral">{{ __('run-results.patch_state.'.($runPullNumber ? 'published' : (($verification['passed'] ?? null) === true ? 'verified' : 'proposed'))) }}</span>
+                <span class="badge badge-neutral">{{ __('run-results.patch_state.'.($runPullNumber ? 'published' : ($verificationPassed ? 'verified' : 'proposed'))) }}</span>
             </p>
             <ul class="repair-file-list">
                 @foreach ($repairPaths as $path)
@@ -81,44 +93,65 @@
 @endif
 
 @if ($verification)
-    <details class="result-details">
-        <summary>
-            <span>{{ __('ui.verification_results') }}</span>
-            <x-icon name="expand-more" class="dropdown-indicator" />
-        </summary>
-        <p class="field-hint">{{ __('run-results.verification.'.(($verification['passed'] ?? null) === true ? 'passed' : 'incomplete')) }}</p>
-        <dl class="repair-verification-list">
-            @foreach (__('run-results.gates') as $gate => $label)
-                @php
-                    $check = $verification['checks'][$gate] ?? null;
-                    $gateStatus = ($verification[$gate] ?? null) === true ? 'passed' : (is_array($check) ? 'failed' : 'not_recorded');
-                @endphp
-                <div>
-                    <dt>{{ $label }}</dt>
-                    <dd>
-                        <span class="badge {{ $gateStatus === 'passed' ? 'badge-success' : ($gateStatus === 'failed' ? 'badge-warning' : 'badge-neutral') }}">{{ __('run-results.gate_status.'.$gateStatus) }}</span>
-                        @if (is_int($check['tests'] ?? null))
-                            <span class="field-hint">{{ trans_choice('run-results.tests', $check['tests']) }}</span>
-                        @endif
-                    </dd>
-                </div>
-            @endforeach
-        </dl>
-    </details>
-@endif
+    <x-run-section
+        key="verification-results"
+        :title="__('ui.verification_results')"
+        heading-id="verification-results-heading"
+        class="repair-verification-section">
+        <x-slot:meta>
+            <span class="badge {{ in_array($verificationState, ['passed', 'sandbox_passed'], true) ? 'badge-success' : ($verificationState === 'failed' ? 'badge-warning' : 'badge-neutral') }}">
+                {{ __('qa-workflow.verification_state.'.$verificationState) }}
+            </span>
+        </x-slot:meta>
+        <p class="field-hint">
+            {{ is_string($verification['message'] ?? null) && trim($verification['message']) !== ''
+                ? $verification['message']
+                : __('run-results.verification.'.($verificationPassed ? 'passed' : 'incomplete')) }}
+        </p>
 
-@if ($runPullNumber)
-    @php
-        $publicationState = $run->report['publication_state'] ?? 'draft';
-        $pullIsOpen = in_array($publicationState, ['opened', 'auto_merge_enabled'], true);
-    @endphp
-    <div class="pr-result">
-        <div>
-            <strong>{{ __($pullIsOpen ? 'run-results.publication.'.$publicationState : 'ui.draft_pr_ready') }}</strong>
-            <p>{{ __($publicationState === 'auto_merge_enabled' ? 'run-results.publication.auto_merge_hint' : 'ui.review_repair_hint') }}</p>
-        </div>
-        <a class="button button-secondary" href="{{ route('dashboard', ['project' => $project->id, 'panel' => 'pull-requests', 'pull' => $runPullNumber]) }}">
-            <x-icon name="github" /> {{ __($pullIsOpen ? 'run-results.review_pr' : 'ui.review_draft_pr') }}
-        </a>
-    </div>
+        @if ($sandboxChecks !== [])
+            <dl class="repair-verification-list">
+                @foreach ($sandboxChecks as $check)
+                    @php
+                        $checkPassed = ($check['ok'] ?? false) === true;
+                        $checkCommand = is_string($check['command'] ?? null) && trim($check['command']) !== '' ? $check['command'] : 'sandbox';
+                        $checkSummary = is_string($check['summary'] ?? null) && trim($check['summary']) !== '' ? trim($check['summary']) : null;
+                    @endphp
+                    <div>
+                        <dt class="repair-sandbox-check-meta">
+                            <code>{{ $checkCommand }}</code>
+                            @if ($checkSummary !== null)
+                                <span class="field-hint">{{ $checkSummary }}</span>
+                            @endif
+                        </dt>
+                        <dd>
+                            <span class="badge {{ $checkPassed ? 'badge-success' : 'badge-warning' }}">
+                                {{ $checkPassed ? __('qa-workflow.rule_status.passed') : __('qa-workflow.rule_status.failed') }}
+                            </span>
+                        </dd>
+                    </div>
+                @endforeach
+            </dl>
+        @endif
+
+        @if ($hasLegacyGates || $sandboxChecks === [])
+            <dl class="repair-verification-list">
+                @foreach ($gateLabels as $gate => $label)
+                    @php
+                        $check = $verification['checks'][$gate] ?? null;
+                        $gateStatus = ($verification[$gate] ?? null) === true ? 'passed' : (is_array($check) ? 'failed' : 'not_recorded');
+                    @endphp
+                    <div>
+                        <dt>{{ $label }}</dt>
+                        <dd>
+                            <span class="badge {{ $gateStatus === 'passed' ? 'badge-success' : ($gateStatus === 'failed' ? 'badge-warning' : 'badge-neutral') }}">{{ __('run-results.gate_status.'.$gateStatus) }}</span>
+                            @if (is_int($check['tests'] ?? null))
+                                <span class="field-hint">{{ trans_choice('run-results.tests', $check['tests']) }}</span>
+                            @endif
+                        </dd>
+                    </div>
+                @endforeach
+            </dl>
+        @endif
+    </x-run-section>
 @endif

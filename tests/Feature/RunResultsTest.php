@@ -209,4 +209,48 @@ class RunResultsTest extends TestCase
             ->assertSee('<ol start="2"><li><strong>CSS (<code>public/dashboard.css</code>)</strong>:</li></ol>', false)
             ->assertDontSee('**Dashboard JS');
     }
+
+    public function test_sandbox_verification_results_use_collapsible_section_and_draft_pr_banner_appears_at_top(): void
+    {
+        $this->withoutVite();
+        $user = User::factory()->create();
+        $project = Project::factory()->for($user)->create([
+            'repository_url' => 'https://github.com/example/workspace',
+        ]);
+        QaRun::factory()->for($project)->create([
+            'status' => 'ready_for_review',
+            'pr_url' => 'https://github.com/example/workspace/pull/7',
+            'patch_files' => ['public/dashboard.js' => 'console.log(1);'],
+            'verification' => [
+                'status' => 'sandbox_passed',
+                'sandbox_verified' => true,
+                'message' => 'All 2 interactive sandbox check(s) passed against the final proposed repair.',
+                'sandbox_checks' => [
+                    ['command' => 'vendor/bin/phpunit', 'ok' => true, 'summary' => 'OK (8 tests, 101 assertions)'],
+                    ['command' => 'node --check public/dashboard.js', 'ok' => true, 'summary' => 'exit 0'],
+                ],
+            ],
+            'report' => [
+                'publication_state' => 'draft',
+                'patch_repository' => $project->repository_url,
+                'diagnosis' => '1. **Dashboard JS**: - Fixed filter.',
+            ],
+        ]);
+
+        $response = $this->actingAs($user)->get(route('dashboard'));
+
+        $response->assertOk()
+            ->assertSee('data-run-section="verification-results"', false)
+            ->assertSee('All 2 interactive sandbox check(s) passed against the final proposed repair.')
+            ->assertSee('vendor/bin/phpunit')
+            ->assertSee('OK (8 tests, 101 assertions)')
+            ->assertSee('node --check public/dashboard.js')
+            ->assertDontSee('Verification did not establish that the repair was ready to publish.')
+            ->assertDontSee('No result')
+            ->assertSeeInOrder([
+                'Draft pull request ready',
+                'Repair summary',
+                'Verification results',
+            ]);
+    }
 }

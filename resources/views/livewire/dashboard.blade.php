@@ -499,6 +499,22 @@
                                 @if ($run->error)
                                     <div class="notice notice-error" role="alert">{{ $run->error }}</div>
                                 @endif
+
+                                @if ($runPullNumber)
+                                    @php
+                                        $publicationState = $run->report['publication_state'] ?? 'draft';
+                                        $pullIsOpen = in_array($publicationState, ['opened', 'auto_merge_enabled'], true);
+                                    @endphp
+                                    <div class="pr-result pr-result-top">
+                                        <div>
+                                            <strong>{{ __($pullIsOpen ? 'run-results.publication.'.$publicationState : 'ui.draft_pr_ready') }}</strong>
+                                            <p>{{ __($publicationState === 'auto_merge_enabled' ? 'run-results.publication.auto_merge_hint' : 'ui.review_repair_hint') }}</p>
+                                        </div>
+                                        <a class="button button-secondary" href="{{ route('dashboard', ['project' => $project->id, 'panel' => 'pull-requests', 'pull' => $runPullNumber]) }}">
+                                            <x-icon name="github" /> {{ __($pullIsOpen ? 'run-results.review_pr' : 'ui.review_draft_pr') }}
+                                        </a>
+                                    </div>
+                                @endif
                                 @include('partials.run-rule-results', ['results' => $run->report['rule_results'] ?? []])
 
                                 @include('partials.run-source-reference')
@@ -512,13 +528,13 @@
                                 @endif
 
                                 @if ($run->advanced && filled($safeGuidance = \App\Services\GuidedRunInput::guidance($run->guidance)))
-                                    <details class="result-details">
-                                        <summary>
-                                            <span>{{ __('ui.run_guidance') }}</span>
-                                            <x-icon name="expand-more" class="dropdown-indicator" />
-                                        </summary>
+                                    <x-run-section
+                                        key="run-guidance"
+                                        :title="__('ui.run_guidance')"
+                                        heading-id="run-guidance-heading"
+                                        :default-collapsed="true">
                                         <p class="review-guidance">{{ $safeGuidance }}</p>
-                                    </details>
+                                    </x-run-section>
                                 @endif
 
                                 @if (is_array($run->report['audit']['sectors'] ?? null))
