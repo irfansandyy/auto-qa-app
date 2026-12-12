@@ -217,17 +217,21 @@ class RunResultsTest extends TestCase
         $project = Project::factory()->for($user)->create([
             'repository_url' => 'https://github.com/example/workspace',
         ]);
+        $patchFiles = ['public/dashboard.js' => 'console.log(1);'];
+        $finalDigest = hash('sha256', json_encode($patchFiles, JSON_THROW_ON_ERROR));
+
         QaRun::factory()->for($project)->create([
             'status' => 'ready_for_review',
             'pr_url' => 'https://github.com/example/workspace/pull/7',
-            'patch_files' => ['public/dashboard.js' => 'console.log(1);'],
+            'patch_files' => $patchFiles,
             'verification' => [
                 'status' => 'sandbox_passed',
                 'sandbox_verified' => true,
                 'message' => 'All 2 interactive sandbox check(s) passed against the final proposed repair.',
                 'sandbox_checks' => [
-                    ['command' => 'vendor/bin/phpunit', 'ok' => true, 'summary' => 'OK (8 tests, 101 assertions)'],
-                    ['command' => 'node --check public/dashboard.js', 'ok' => true, 'summary' => 'exit 0'],
+                    ['command' => 'composer audit', 'ok' => false, 'digest' => 'old-digest', 'summary' => '| Reported at | 2026-11-04T10:45:07+00:00 | | +--------+--------+'],
+                    ['command' => 'vendor/bin/phpunit', 'ok' => true, 'digest' => $finalDigest, 'summary' => 'OK (8 tests, 101 assertions)'],
+                    ['command' => 'node --check public/dashboard.js', 'ok' => true, 'digest' => $finalDigest, 'summary' => 'exit 0'],
                 ],
             ],
             'report' => [
@@ -245,6 +249,8 @@ class RunResultsTest extends TestCase
             ->assertSee('vendor/bin/phpunit')
             ->assertSee('OK (8 tests, 101 assertions)')
             ->assertSee('node --check public/dashboard.js')
+            ->assertSee('Earlier pre-fix check (1)')
+            ->assertDontSee('+--------+--------+')
             ->assertDontSee('Verification did not establish that the repair was ready to publish.')
             ->assertDontSee('No result')
             ->assertSeeInOrder([

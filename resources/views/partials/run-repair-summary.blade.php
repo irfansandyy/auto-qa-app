@@ -3,9 +3,9 @@
     $publicationNotice = $run->report['publication_notice'] ?? null;
     $repairPaths = is_array($run->patch_files) ? array_filter(array_keys($run->patch_files), 'is_string') : [];
     $verification = is_array($run->verification) ? $run->verification : [];
-    $sandboxChecks = is_array($verification['sandbox_checks'] ?? null)
-        ? array_values(array_filter($verification['sandbox_checks'], 'is_array'))
-        : [];
+    $sandboxSummary = \App\Support\VerificationSummary::fromVerification($verification, is_array($run->patch_files) ? $run->patch_files : null);
+    $finalSandboxChecks = $sandboxSummary['final'];
+    $earlierSandboxChecks = $sandboxSummary['earlier'];
     $sandboxVerified = ($verification['sandbox_verified'] ?? false) === true
         || ($verification['status'] ?? null) === 'sandbox_passed';
     $verificationPassed = ($verification['passed'] ?? null) === true || $sandboxVerified;
@@ -109,45 +109,74 @@
                 : __('run-results.verification.'.($verificationPassed ? 'passed' : 'incomplete')) }}
         </p>
 
-        @if ($sandboxChecks !== [])
-            <dl class="repair-verification-list">
-                @foreach ($sandboxChecks as $check)
-                    @php
-                        $checkPassed = ($check['ok'] ?? false) === true;
-                        $checkCommand = is_string($check['command'] ?? null) && trim($check['command']) !== '' ? $check['command'] : 'sandbox';
-                        $checkSummary = is_string($check['summary'] ?? null) && trim($check['summary']) !== '' ? trim($check['summary']) : null;
-                    @endphp
+        @if ($finalSandboxChecks !== [])
+            <dl class="repair-verification-ledger">
+                @foreach ($finalSandboxChecks as $check)
                     <div>
-                        <dt class="repair-sandbox-check-meta">
-                            <code>{{ $checkCommand }}</code>
-                            @if ($checkSummary !== null)
-                                <span class="field-hint">{{ $checkSummary }}</span>
+                        <dt>
+                            <code class="verification-gate-title-code">{{ $check['command'] }}</code>
+                            @if ($check['detail'] !== null)
+                                <span class="field-hint">{{ $check['detail'] }}</span>
                             @endif
                         </dt>
                         <dd>
-                            <span class="badge {{ $checkPassed ? 'badge-success' : 'badge-warning' }}">
-                                {{ $checkPassed ? __('qa-workflow.rule_status.passed') : __('qa-workflow.rule_status.failed') }}
+                            @if ($check['duration'] !== null)
+                                <span class="verification-gate-duration">{{ $check['duration'] }}</span>
+                            @endif
+                            <span class="badge {{ $check['ok'] ? 'badge-success' : 'badge-warning' }}">
+                                {{ $check['ok'] ? __('qa-workflow.rule_status.passed') : __('qa-workflow.rule_status.failed') }}
                             </span>
                         </dd>
                     </div>
                 @endforeach
             </dl>
+
+            @if ($earlierSandboxChecks !== [])
+                <details class="verification-earlier-details">
+                    <summary>
+                        <span>{{ trans_choice('run-results.sandbox.earlier_attempts', count($earlierSandboxChecks), ['count' => count($earlierSandboxChecks)]) }}</span>
+                        <x-icon name="expand-more" class="dropdown-indicator" />
+                    </summary>
+                    <dl class="repair-verification-ledger repair-verification-ledger-muted">
+                        @foreach ($earlierSandboxChecks as $check)
+                            <div>
+                                <dt>
+                                    <code class="verification-gate-title-code">{{ $check['command'] }}</code>
+                                    @if ($check['detail'] !== null)
+                                        <span class="field-hint">{{ $check['detail'] }}</span>
+                                    @endif
+                                </dt>
+                                <dd>
+                                    @if ($check['duration'] !== null)
+                                        <span class="verification-gate-duration">{{ $check['duration'] }}</span>
+                                    @endif
+                                    <span class="badge {{ $check['ok'] ? 'badge-success' : 'badge-warning' }}">
+                                        {{ $check['ok'] ? __('qa-workflow.rule_status.passed') : __('qa-workflow.rule_status.failed') }}
+                                    </span>
+                                </dd>
+                            </div>
+                        @endforeach
+                    </dl>
+                </details>
+            @endif
         @endif
 
-        @if ($hasLegacyGates || $sandboxChecks === [])
-            <dl class="repair-verification-list">
+        @if ($hasLegacyGates || $finalSandboxChecks === [])
+            <dl class="repair-verification-ledger">
                 @foreach ($gateLabels as $gate => $label)
                     @php
                         $check = $verification['checks'][$gate] ?? null;
                         $gateStatus = ($verification[$gate] ?? null) === true ? 'passed' : (is_array($check) ? 'failed' : 'not_recorded');
                     @endphp
                     <div>
-                        <dt>{{ $label }}</dt>
-                        <dd>
-                            <span class="badge {{ $gateStatus === 'passed' ? 'badge-success' : ($gateStatus === 'failed' ? 'badge-warning' : 'badge-neutral') }}">{{ __('run-results.gate_status.'.$gateStatus) }}</span>
+                        <dt>
+                            <span class="verification-gate-title">{{ $label }}</span>
                             @if (is_int($check['tests'] ?? null))
                                 <span class="field-hint">{{ trans_choice('run-results.tests', $check['tests']) }}</span>
                             @endif
+                        </dt>
+                        <dd>
+                            <span class="badge {{ $gateStatus === 'passed' ? 'badge-success' : ($gateStatus === 'failed' ? 'badge-warning' : 'badge-neutral') }}">{{ __('run-results.gate_status.'.$gateStatus) }}</span>
                         </dd>
                     </div>
                 @endforeach

@@ -362,8 +362,9 @@
 .run-section-chevron-trigger {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    min-width: 28px;
+    justify-content: flex-end;
+    width: 16px;
+    min-width: 16px;
     min-height: 44px;
     padding: 0;
     border: 0;
@@ -387,33 +388,93 @@
     margin-top: 4px;
 }
 
-.browser-activity.run-collapsible-section {
-    padding-top: 12px;
-    margin-top: 16px;
-    border-top: 1px solid var(--border);
-}
-
-.browser-activity.run-collapsible-section .browser-stage {
-    margin-top: 0;
+.browser-activity.run-collapsible-section .run-section-body {
+    display: grid;
+    gap: 6px;
 }
 
 .browser-activity.run-collapsible-section .browser-frame {
-    margin-top: 10px;
+    margin-top: 6px;
 }
 
 .pr-result-top {
     margin-top: 14px;
 }
 
-.repair-sandbox-check-meta {
+.repair-verification-ledger {
+    display: grid;
+    margin: 10px 0 0;
+    border-top: 1px solid var(--border);
+}
+
+.repair-verification-ledger > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.repair-verification-ledger dt {
     display: grid;
     gap: 2px;
     min-width: 0;
-    flex: 1 1 240px;
+    flex: 1 1 220px;
     overflow-wrap: anywhere;
 }
 
-.repair-sandbox-check-meta code {
-    font-size: 0.78rem;
+.repair-verification-ledger dd {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    flex-shrink: 0;
+}
+
+.verification-gate-title,
+.verification-gate-title-code {
+    font-size: 0.875rem;
+    font-weight: 500;
     color: var(--text);
+}
+
+.verification-gate-title-code {
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+}
+
+.verification-gate-cmd {
+    font-size: 0.75rem;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+.verification-gate-duration {
+    font-size: 0.75rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.verification-earlier-details {
+    margin-top: 10px;
+}
+
+.verification-earlier-details > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 40px;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--muted);
+}
+
+.verification-earlier-details > summary:hover {
+    color: var(--text);
+}
+
+.repair-verification-ledger-muted {
+    opacity: 0.85;
 }

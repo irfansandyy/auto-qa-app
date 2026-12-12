@@ -1197,15 +1197,15 @@ summary::-webkit-details-marker { display: none; }
 .agent-item-detail-error { color: var(--danger); font-weight: 500; }
 .agent-duration { color: var(--muted); font-variant-numeric: tabular-nums; }
 
-.browser-activity { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-soft); margin: 16px 0 22px; min-width: 0; }
-.browser-activity-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; padding: 14px 16px; }
-.browser-stage { margin-top: 4px; color: var(--muted); font-size: 0.8125rem; line-height: 1.55; }
-.browser-frame-link { min-height: 36px; }
-.browser-frame { margin: 0; min-width: 0; border-top: 1px solid var(--border); }
+.browser-activity { border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; margin: 16px 0 0; padding: 12px 0 0; min-width: 0; }
+.browser-activity-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; padding: 0; }
+.browser-stage { margin: 0; color: var(--muted); font-size: 0.8125rem; line-height: 1.55; max-width: 72ch; }
+.browser-frame-link { font-size: 0.8125rem; min-height: 36px; display: inline-flex; align-items: center; }
+.browser-frame { margin: 12px 0 0; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-soft); overflow: hidden; }
 .browser-frame img, .browser-frame-empty { width: 100%; aspect-ratio: 16 / 9; min-height: 144px; max-height: 432px; background: var(--background); }
 .browser-frame img { display: block; object-fit: contain; }
-.browser-frame figcaption { padding: 10px 16px; color: var(--muted); font-size: 0.75rem; }
-.browser-frame-empty { display: grid; justify-items: center; align-content: center; gap: 8px; padding: 18px; color: var(--muted); border-radius: 0 0 var(--radius) var(--radius); text-align: center; font-size: 0.8125rem; }
+.browser-frame figcaption { padding: 10px 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.75rem; }
+.browser-frame-empty { display: grid; justify-items: center; align-content: center; gap: 8px; padding: 18px; color: var(--muted); border-radius: var(--radius-sm); text-align: center; font-size: 0.8125rem; }
 
 .run-timeline { display: grid; gap: 0; padding: 0; margin: 16px 0 12px; list-style: none; }
 .run-timeline > li { display: flex; position: relative; gap: 14px; padding: 0 0 20px 1px; }

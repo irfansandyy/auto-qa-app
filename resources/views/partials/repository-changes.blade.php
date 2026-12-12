@@ -5,7 +5,11 @@
     $activeFile = collect($repositoryChanges)->firstWhere('path', $repositoryChangePath) ?? $repositoryChanges[0] ?? null;
     $verification = $repositorySelectedRepair?->verification ?? [];
     $verificationState = $verification['status'] ?? (($verification['passed'] ?? false) ? 'passed' : 'pending');
-    $sandboxChecks = is_array($verification['sandbox_checks'] ?? null) ? $verification['sandbox_checks'] : [];
+    $sandboxSummary = \App\Support\VerificationSummary::fromVerification(
+        is_array($verification) ? $verification : [],
+        is_array($repositorySelectedRepair?->patch_files ?? null) ? $repositorySelectedRepair->patch_files : null,
+    );
+    $finalSandboxChecks = $sandboxSummary['final'];
     $publicationState = $repositorySelectedRepair?->report['publication_state'] ?? null;
     $publicationNotice = $repositorySelectedRepair?->report['publication_notice'] ?? null;
     $addressedIds = is_array($repositorySelectedRepair?->report['proposal_targets'] ?? null) ? $repositorySelectedRepair->report['proposal_targets'] : [];
@@ -224,18 +228,25 @@
                         <span>{{ $verification['message'] }}</span>
                     @endif
                 </p>
-                @if ($sandboxChecks !== [])
-                    <ul class="changes-sandbox-checks">
-                        @foreach ($sandboxChecks as $check)
-                            <li>
-                                <span class="badge {{ ($check['ok'] ?? false) ? 'badge-success' : 'badge-warning' }}">{{ ($check['ok'] ?? false) ? __('qa-workflow.rule_status.passed') : __('qa-workflow.rule_status.failed') }}</span>
-                                <code>{{ $check['command'] ?? 'sandbox' }}</code>
-                                @if (is_string($check['summary'] ?? null) && $check['summary'] !== '')
-                                    <span class="field-hint">{{ $check['summary'] }}</span>
-                                @endif
-                            </li>
+                @if ($finalSandboxChecks !== [])
+                    <dl class="repair-verification-ledger">
+                        @foreach ($finalSandboxChecks as $check)
+                            <div>
+                                <dt>
+                                    <code class="verification-gate-title-code">{{ $check['command'] }}</code>
+                                    @if ($check['detail'] !== null)
+                                        <span class="field-hint">{{ $check['detail'] }}</span>
+                                    @endif
+                                </dt>
+                                <dd>
+                                    @if ($check['duration'] !== null)
+                                        <span class="verification-gate-duration">{{ $check['duration'] }}</span>
+                                    @endif
+                                    <span class="badge {{ $check['ok'] ? 'badge-success' : 'badge-warning' }}">{{ $check['ok'] ? __('qa-workflow.rule_status.passed') : __('qa-workflow.rule_status.failed') }}</span>
+                                </dd>
+                            </div>
                         @endforeach
-                    </ul>
+                    </dl>
                 @endif
                 @if (array_intersect(array_keys($verification), array_keys(__('run-results.gates'))) !== [])
                     <dl class="changes-gate-list">
