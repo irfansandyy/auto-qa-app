@@ -1,5 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#12634f"/>
-  <path d="M14 18h36v7H35.5v25h-7V25H14z" fill="#ffffff"/>
-  <path d="M12 12h4v4h-4zM48 12h4v4h-4zM22 12h3v3h-3zM39 12h3v3h-3z" fill="#8ee8c6"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>TRACE</title>
+  <style>
+    .ink { fill: #141F30; } .line { stroke: #141F30; } .check { stroke: #1D5FE6; }
+    @media (prefers-color-scheme: dark) {
+      .ink { fill: #F5F5F0; } .line { stroke: #F5F5F0; } .check { stroke: #9CBBFF; }
+    }
+  </style>
+  <rect class="ink" x="1" y="10.5" width="5" height="5" rx="1"/>
+  <path class="line" d="M5 13H19M10 10v6M18 10v6M14 13v10" fill="none" stroke-width="2" stroke-linecap="round"/>
+  <circle class="ink" cx="14" cy="27" r="1.75"/>
+  <path class="check" d="M22.5 13l2.75 2.75L30.5 9.5" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
