@@ -2,6 +2,8 @@
 @import './repository.css';
 @import './qa-sectors.css';
 @import './agent-markdown.css';
+@import './status-pages.css';
+@import './print.css';
 
 @source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
 @source '../../storage/framework/views/*.php';

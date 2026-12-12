@@ -1,0 +1,48 @@
+/* ==========================================================================
+   Print — clean, light run reports when a page is printed or saved as PDF
+   ========================================================================== */
+@media print {
+    /* html:root[data-theme] outranks the dark/light token blocks declared later in app.css. */
+    html:root, html:root[data-theme] {
+        color-scheme: light;
+        --background: #ffffff;
+        --surface: #ffffff;
+        --surface-soft: #f4f6f5;
+        --text: #111111;
+        --muted: #444444;
+        --border: #cccccc;
+        --code-surface: #f4f6f5;
+        --code-text: #111111;
+    }
+
+    @page { margin: 16mm 14mm; }
+
+    html, body { background: #ffffff !important; color: #111111 !important; }
+
+    /* Navigation, controls and live pollers are meaningless on paper. */
+    .skip-link,
+    .sidebar,
+    .run-aside,
+    .run-history-pagination,
+    .status-actions,
+    button,
+    [wire\:poll],
+    [role="toolbar"] { display: none !important; }
+
+    .workspace { display: block; min-height: 0; }
+    .main-content { padding: 0 !important; overflow: visible !important; }
+
+    /* Print every collapsible section, not just the ones left open. */
+    details > :not(summary) { display: block !important; }
+    details > summary::marker,
+    details > summary::-webkit-details-marker { display: none; }
+
+    section, article, pre, table, figure, img { break-inside: avoid; }
+    h1, h2, h3 { break-after: avoid; }
+
+    pre, code { white-space: pre-wrap !important; word-break: break-word; }
+
+    /* Show where external links point. */
+    a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 0.75em; color: #555555; word-break: break-all; }
+    a[href^="http"].button::after { content: none; }
+}
