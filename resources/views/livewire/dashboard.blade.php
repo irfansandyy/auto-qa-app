@@ -503,21 +503,26 @@
                                 @if ($runPullNumber)
                                     @php
                                         $publicationState = $run->report['publication_state'] ?? 'draft';
+                                        $pullIsClosedOrMerged = in_array($publicationState, ['merged', 'closed'], true);
                                         $pullIsOpen = in_array($publicationState, ['opened', 'auto_merge_enabled'], true);
                                     @endphp
-                                    <div class="pr-result pr-result-top">
-                                        <div>
-                                            <strong>{{ __($pullIsOpen ? 'run-results.publication.'.$publicationState : 'ui.draft_pr_ready') }}</strong>
-                                            <p>{{ __($publicationState === 'auto_merge_enabled' ? 'run-results.publication.auto_merge_hint' : 'ui.review_repair_hint') }}</p>
+                                    @if (! $pullIsClosedOrMerged)
+                                        <div class="pr-result pr-result-top">
+                                            <div>
+                                                <strong>{{ __($pullIsOpen ? 'run-results.publication.'.$publicationState : 'ui.draft_pr_ready') }}</strong>
+                                                <p>{{ __($publicationState === 'auto_merge_enabled' ? 'run-results.publication.auto_merge_hint' : 'ui.review_repair_hint') }}</p>
+                                            </div>
+                                            <a class="button button-secondary" href="{{ route('dashboard', ['project' => $project->id, 'panel' => 'pull-requests', 'pull' => $runPullNumber]) }}">
+                                                <x-icon name="github" /> {{ __($pullIsOpen ? 'run-results.review_pr' : 'ui.review_draft_pr') }}
+                                            </a>
                                         </div>
-                                        <a class="button button-secondary" href="{{ route('dashboard', ['project' => $project->id, 'panel' => 'pull-requests', 'pull' => $runPullNumber]) }}">
-                                            <x-icon name="github" /> {{ __($pullIsOpen ? 'run-results.review_pr' : 'ui.review_draft_pr') }}
-                                        </a>
-                                    </div>
+                                    @endif
                                 @endif
-                                @include('partials.run-rule-results', ['results' => $run->report['rule_results'] ?? []])
 
                                 @include('partials.run-source-reference')
+
+                                @include('partials.run-rule-results', ['results' => $run->report['rule_results'] ?? []])
+                                @include('partials.run-rule-reference')
 
                                 @include('partials.run-report-summary')
                                 @include('partials.run-guided-scenarios')

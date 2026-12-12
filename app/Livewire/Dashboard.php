@@ -1034,6 +1034,44 @@ class Dashboard extends Component
             : null;
     }
 
+    private function syncRunPullRequestState(QaRun $run, Project $project, int $pullNumber): void
+    {
+        $stored = is_string($run->report['publication_state'] ?? null) ? $run->report['publication_state'] : 'draft';
+        if (in_array($stored, ['merged', 'closed'], true) || ! $project->repository_url || ! GitHubAppClient::hasSigningKey()) {
+            return;
+        }
+
+        $cacheKey = 'trace:run-pr-state:'.$run->id.':'.$pullNumber;
+        $liveState = Cache::remember($cacheKey, now()->addSeconds(60), function () use ($project, $pullNumber): ?string {
+            try {
+                $pull = app(GitHubAppClient::class)->getPullRequest($project->repository_url, $pullNumber);
+            } catch (\Throwable) {
+                return null;
+            }
+
+            if (($pull['merged'] ?? false) === true) {
+                return 'merged';
+            }
+            if (($pull['state'] ?? null) === 'closed') {
+                return 'closed';
+            }
+            if (($pull['draft'] ?? false) === false && ($pull['state'] ?? null) === 'open') {
+                return 'opened';
+            }
+
+            return 'draft';
+        });
+
+        if ($liveState === null || $liveState === $stored || ($stored === 'auto_merge_enabled' && $liveState === 'opened')) {
+            return;
+        }
+
+        $report = is_array($run->report) ? $run->report : [];
+        $report['publication_state'] = $liveState;
+        $run->report = $report;
+        $run->save();
+    }
+
     public function render(): View
     {
         $projects = $this->projects()->get();
@@ -1087,6 +1125,11 @@ class Dashboard extends Component
             ];
         }
 
+        $runPullNumber = $this->runPullNumber($run, $project);
+        if ($run && $project && $runPullNumber !== null) {
+            $this->syncRunPullRequestState($run, $project, $runPullNumber);
+        }
+
         return view('livewire.dashboard', [
             'projects' => $projects,
             'project' => $project,
@@ -1094,7 +1137,7 @@ class Dashboard extends Component
             'hasMoreRuns' => $hasMoreRuns,
             'pollRuns' => $pollRuns,
             'run' => $run,
-            'runPullNumber' => $this->runPullNumber($run, $project),
+            'runPullNumber' => $runPullNumber,
             'canPublishRun' => $project && $run && $this->canPublishRun($project, $run),
             'repositorySections' => RepositoryWorkspace::SECTIONS,
             'githubReady' => $this->panel === 'settings' && GitHubAppClient::hasSigningKey(),

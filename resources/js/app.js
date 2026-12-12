@@ -456,15 +456,24 @@ document.addEventListener('alpine:init', () => {
         allCollapsed: false,
 
         init() {
+            let storedMap = {};
             try {
                 const stored = sessionStorage.getItem(this.storageKey);
                 if (stored) {
                     const parsed = JSON.parse(stored);
                     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                        this.collapsed = parsed;
+                        storedMap = parsed;
                     }
                 }
             } catch {}
+
+            const seeded = {};
+            for (const entry of this.sectionEntries()) {
+                seeded[entry.key] = storedMap[entry.key] === undefined
+                    ? entry.defaultCollapsed
+                    : Boolean(storedMap[entry.key]);
+            }
+            this.collapsed = { ...storedMap, ...seeded };
 
             if (window.location.hash && window.location.hash.length > 1) {
                 this.expandForHash(window.location.hash);
@@ -487,10 +496,8 @@ document.addEventListener('alpine:init', () => {
         },
 
         isCollapsed(key, defaultCollapsed = false) {
-            if (Object.hasOwn(this.collapsed, key)) {
-                return Boolean(this.collapsed[key]);
-            }
-            return Boolean(defaultCollapsed);
+            const value = this.collapsed[key];
+            return value === undefined ? Boolean(defaultCollapsed) : Boolean(value);
         },
 
         persist() {

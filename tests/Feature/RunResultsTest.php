@@ -253,4 +253,37 @@ class RunResultsTest extends TestCase
                 'Verification results',
             ]);
     }
+
+    public function test_merged_pull_request_hides_draft_banner_and_source_revision_appears_before_rule_sections(): void
+    {
+        $this->withoutVite();
+        $user = User::factory()->create();
+        $project = Project::factory()->for($user)->create([
+            'repository_url' => 'https://github.com/example/workspace',
+        ]);
+        QaRun::factory()->for($project)->create([
+            'status' => 'ready_for_review',
+            'pr_url' => 'https://github.com/example/workspace/pull/8',
+            'report' => [
+                'publication_state' => 'merged',
+                'patch_repository' => $project->repository_url,
+                'source_reference' => ['sha' => str_repeat('a', 40), 'branch' => 'main', 'origin' => 'github_latest'],
+                'rule_results' => [
+                    ['id' => 'SEC-001', 'version' => '1.0', 'title' => 'Security headers', 'status' => 'passed', 'evidence' => [], 'finding_ids' => []],
+                ],
+                'rule_guide' => [
+                    ['id' => 'UI-001', 'title' => 'Contrast check'],
+                ],
+            ],
+        ]);
+
+        $this->actingAs($user)->get(route('dashboard'))->assertOk()
+            ->assertDontSee('Draft pull request ready')
+            ->assertDontSee('Review draft PR')
+            ->assertSeeInOrder([
+                'Source revision',
+                'Rule results and evidence',
+                'Reference rules for this run',
+            ]);
+    }
 }
