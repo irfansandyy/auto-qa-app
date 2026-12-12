@@ -58,6 +58,12 @@
                     {{ $destination === 'rules' ? __('dashboard-panels.nav.rules') : __('workspace.nav.'.$destination) }}
                 </a>
             @endforeach
+            <a wire:key="workspace-nav-help"
+                href="{{ route('dashboard', ['panel' => 'help']) }}"
+                class="nav-item {{ $panel === 'help' ? 'is-active' : '' }}" @if ($panel === 'help') aria-current="page" @endif>
+                <x-icon name="help" />
+                {{ __('ui.help') }}
+            </a>
         </nav>
 
         <div class="sidebar-account" x-data>
@@ -85,10 +91,10 @@
                         <x-icon name="settings" />
                         {{ __('ui.settings') }}
                     </button>
-                    <a class="sidebar-menu-item" href="{{ route('docs.github-app') }}">
-                        <x-icon name="assignment" />
+                    <button class="sidebar-menu-item" type="button" wire:click="setPanel('help')" x-on:click="$el.closest('details').open = false; $refs.accountTrigger.focus()" @if ($panel === 'help') aria-current="page" @endif>
+                        <x-icon name="help" />
                         {{ __('ui.help') }}
-                    </a>
+                    </button>
                     <form action="{{ route('logout') }}" method="POST">
                         @csrf
                         <button class="sidebar-menu-item" type="submit">
@@ -270,6 +276,8 @@
                 @include('partials.project-management')
             @elseif ($panel === 'rules')
                 @include('partials.qa-rulebook')
+            @elseif ($panel === 'help')
+                @include('partials.help-center')
             @else
                 <div class="page-heading">
                     <div>
@@ -358,25 +366,6 @@
                                 <x-icon name="expand-more" class="dropdown-indicator" />
                             </summary>
                             @include('partials.run-setup')
-                        </details>
-                        <details class="run-help" wire:ignore.self
-                            x-on:keydown.escape.stop="if ($el.open) { $el.open = false; $el.querySelector(':scope > summary')?.focus() }">
-                            <summary>
-                                <span>{{ __('qa-workflow.run_help') }}</span>
-                                <x-icon name="expand-more" class="dropdown-indicator" />
-                            </summary>
-                            <div class="disclosure-body">
-                                <p>{{ __('qa-workflow.checks_only_help') }} {{ __('qa-workflow.check_and_fix_help') }}</p>
-                                <p>{{ __('qa-workflow.review_depth_help.'.$reviewDepth) }}</p>
-                                <p>{{ __('dashboard-panels.runs.guidance_help') }}</p>
-                                <p>{{ __('qa-workflow.test_account_help') }} {{ __('qa-workflow.test_writes_help') }}</p>
-                                @if ($project->repository_url && ! $project->deployed_sha)
-                                    <p>{{ __('dashboard-panels.runs.sha_fallback') }}</p>
-                                @endif
-                                @if ($canFixProject && $runMode === 'check_and_fix')
-                                    <p>{{ __($project->repair_policy === 'suggest_only' ? 'ui.suggest_only_description' : 'qa-workflow.publication_help.'.$publicationMode) }}</p>
-                                @endif
-                            </div>
                         </details>
                     </section>
 

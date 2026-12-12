@@ -96,7 +96,7 @@
             @endforeach
         @endforeach
         <label class="policy-option test-write-option">
-            <input type="checkbox" wire:model="allowTestWrites">
+            <input type="checkbox" wire:model="allowTestWrites" data-run-preference>
             <span>{{ __('qa-workflow.test_writes') }}</span>
         </label>
         <p class="field-hint" role="status" x-cloak x-show="accountSaved" x-transition.opacity>{{ __('qa-workflow.test_account_saved') }}</p>

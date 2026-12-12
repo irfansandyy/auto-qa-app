@@ -45,7 +45,7 @@ class Dashboard extends Component
 
     private const RULES_PER_PAGE = 18;
 
-    private const PANELS = ['workspace', 'projects', 'rules', 'settings', ...RepositoryWorkspace::SECTIONS];
+    private const PANELS = ['workspace', 'projects', 'rules', 'settings', 'help', ...RepositoryWorkspace::SECTIONS];
 
     #[Locked]
     public ?int $selectedProjectId = null;
@@ -57,6 +57,9 @@ class Dashboard extends Component
     public ?int $editingProjectId = null;
 
     public string $panel = 'workspace';
+
+    #[Url(as: 'topic')]
+    public string $helpTopic = 'getting-started';
 
     #[Locked]
     public ?int $repositoryRunId = null;
@@ -329,7 +332,7 @@ class Dashboard extends Component
         $this->notice = null;
         $this->panel = 'workspace';
         $this->restoreRunSetup($project);
-        $this->reset(['allowTestWrites', 'findingSector', 'findingSeverity']);
+        $this->reset(['findingSector', 'findingSeverity']);
         $this->resetValidation();
     }
 
@@ -519,6 +522,7 @@ class Dashboard extends Component
         $this->publicationMode = $saved['publication'] ?? 'draft';
         $this->reviewDepth = $saved['depth'] ?? 'extended';
         $this->runGuidance = GuidedRunInput::guidance($saved['guidance'] ?? null);
+        $this->allowTestWrites = (bool) ($saved['allow_test_writes'] ?? false) && filled($project->website_test_account);
         $this->runSectors = QaSectors::selected($project->qa_sectors ?? QaRuleCatalog::SECTORS);
         $this->focusRuleIds = $saved['rules'] ?? [];
     }
@@ -530,6 +534,7 @@ class Dashboard extends Component
             'publication' => $this->publicationMode,
             'depth' => $this->reviewDepth,
             'guidance' => $this->runGuidance,
+            'allow_test_writes' => $this->allowTestWrites,
             'rules' => $this->focusRuleIds,
             'focus' => QaSectors::selected($this->runSectors),
         ];
@@ -546,6 +551,7 @@ class Dashboard extends Component
             'publicationMode' => ['required', Rule::in(QaRun::PUBLICATION_MODES)],
             'reviewDepth' => ['required', Rule::in(QaRun::REVIEW_DEPTHS)],
             'runGuidance' => ['nullable', 'string', 'max:1000'],
+            'allowTestWrites' => ['boolean'],
             'runSectors' => ['required', 'array', 'list', 'min:1', 'max:'.count(QaRuleCatalog::SECTORS)],
             'runSectors.*' => ['string', 'distinct', Rule::in(QaRuleCatalog::SECTORS)],
         ]);
@@ -698,8 +704,10 @@ class Dashboard extends Component
 
     public function removeWebsiteTestAccount(): bool
     {
-        $this->selectedProject()->forceFill(['website_test_account' => null])->save();
+        $project = $this->selectedProject();
+        $project->forceFill(['website_test_account' => null])->save();
         $this->allowTestWrites = false;
+        $this->persistRunSetup($project->refresh());
         $this->resetValidation(['testEmail', 'testPassword', 'testFields', 'testFields.*', 'allowTestWrites']);
 
         return true;
@@ -825,7 +833,6 @@ class Dashboard extends Component
         if ($run === null) {
             return;
         }
-        $this->allowTestWrites = false;
         $this->runRequestId = (string) Str::uuid();
         if (! $this->historicalRun) {
             $this->selectedRunId = $run->id;

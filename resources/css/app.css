@@ -933,7 +933,7 @@ summary::-webkit-details-marker { display: none; }
 .history-item strong { display: block; font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .history-item > span:first-child > span { display: block; margin-top: 3px; font-size: 0.75rem; color: var(--muted); }
 .history-item .history-time { font-variant-numeric: tabular-nums; }
-.history-status { display: inline-flex; align-items: flex-start; justify-content: flex-start; gap: 6px; max-width: 108px; color: var(--history-status); font-size: 0.75rem; line-height: 1.35; padding-top: 2px; text-align: start; flex-shrink: 0; }
+.history-status { display: inline-flex; align-items: flex-start; justify-content: flex-start; gap: 6px; width: 108px; color: var(--history-status); font-size: 0.75rem; line-height: 1.35; padding-top: 2px; text-align: start; flex-shrink: 0; }
 .history-indicator { flex: 0 0 6px; width: 6px; height: 6px; margin-top: 5px; border-radius: 50%; background: var(--primary); }
 .history-indicator-finished { background: var(--success); }
 .history-indicator-attention { background: var(--danger); }
@@ -1362,7 +1362,7 @@ pre { display: block; margin: 8px 0 0; padding: 14px; white-space: pre-wrap; ove
 .project-form-card .section-heading { border-bottom: 1px solid var(--border); margin-bottom: 20px; }
 .guide-callout { background: var(--surface-soft); padding: 14px 16px; border-radius: var(--radius-sm); border: 1px solid var(--border); color: var(--help-text); font-size: 0.8125rem; line-height: 1.65; }
 .guide-callout strong { color: var(--help-strong); }
-.advanced-fields { border-top: 1px solid var(--border); padding-top: 14px; }
+.advanced-fields:not(.qa-test-account) { border-top: 1px solid var(--border); padding-top: 14px; }
 .advanced-fields .form-stack { padding-top: 12px; }
 
 .qa-rulebook { min-width: 0; border-inline: 0; border-radius: 0; background: transparent; }

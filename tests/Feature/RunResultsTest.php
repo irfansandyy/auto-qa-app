@@ -172,7 +172,7 @@ class RunResultsTest extends TestCase
         $run = QaRun::factory()->for($project)->create([
             'status' => 'suggestion_ready',
             'report' => [
-                'summary' => 'Verified the proposed fixes.',
+                'summary' => 'Verified **all** fixes across `/dashboard` and `/login`.',
                 'diagnosis' => 'Completed repairs: 1. **Dashboard JS (`public/dashboard.js`)**: - Normalized `applyFilters()`. 2. **CSS (`public/dashboard.css`)**: - Fixed contrast.',
                 'audit' => [
                     'sectors' => ['ui' => ['status' => 'reviewed', 'checks' => [], 'findings_count' => 1]],
@@ -204,6 +204,7 @@ class RunResultsTest extends TestCase
             ->assertSee('data-run-section="sector-coverage"', false)
             ->assertSee('data-run-section="findings"', false)
             ->assertSee('data-run-section="timeline"', false)
+            ->assertSee('Verified <strong>all</strong> fixes across <code>/dashboard</code> and <code>/login</code>.', false)
             ->assertSee('<strong>Dashboard JS (<code>public/dashboard.js</code>)</strong>', false)
             ->assertSee('<ul><li>Normalized <code>applyFilters()</code>.</li></ul>', false)
             ->assertSee('<ol start="2"><li><strong>CSS (<code>public/dashboard.css</code>)</strong>:</li></ol>', false)

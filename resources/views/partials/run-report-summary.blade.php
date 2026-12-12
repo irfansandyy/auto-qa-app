@@ -17,7 +17,12 @@
         heading-id="report-summary-heading"
         class="run-report-summary">
         @if (filled($storedSummary) && ($hasGuidedResults || ! ($hasFacts && ($report['message'] ?? null) === 'advanced_complete')))
-            <p>{{ $hasGuidedResults ? $storedSummary : $activityMessage($report['message'] ?? null, $storedSummary, ['status' => $report['failure']['document_status'] ?? '']) }}</p>
+            @php
+                $renderedSummary = $hasGuidedResults
+                    ? $storedSummary
+                    : $activityMessage($report['message'] ?? null, $storedSummary, ['status' => $report['failure']['document_status'] ?? '']);
+            @endphp
+            <div class="agent-md report-summary-body">{!! \App\Support\SafeMarkdown::toDiagnosisHtml($renderedSummary) !!}</div>
         @endif
         @if ($publicOnlyGuidance)
             <p>{{ trans_choice('run-results.scope.public_only_guidance', $checkedPages) }}</p>
