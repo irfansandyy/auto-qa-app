@@ -34,6 +34,8 @@
 
     /* Print every collapsible section, not just the ones left open. */
     details > :not(summary) { display: block !important; }
+    .run-section-body[hidden] { display: block !important; }
+    .run-section-chevron { display: none !important; }
     details > summary::marker,
     details > summary::-webkit-details-marker { display: none; }
 
