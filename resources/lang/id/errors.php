@@ -22,11 +22,11 @@ return [
         'description' => 'Anda mengirim banyak permintaan dalam waktu singkat. Tunggu sebentar, lalu coba lagi.',
     ],
     500 => [
-        'title' => 'Terjadi kesalahan',
-        'description' => 'TRACE mengalami kesalahan tak terduga saat memuat halaman ini. Proyek dan run Anda tetap aman. Coba lagi sebentar lagi.',
+        'title' => 'Kesalahan server',
+        'description' => 'TRACE tidak dapat memuat halaman ini karena kesalahan server. Coba lagi sebentar lagi. Jika terulang, kirim alamat halaman ini ke maintainer.',
     ],
     503 => [
         'title' => 'Sedang dalam pemeliharaan',
-        'description' => 'TRACE sedang diperbarui. Pengecekan yang berjalan akan dilanjutkan otomatis; silakan kembali beberapa menit lagi.',
+        'description' => 'TRACE sedang diperbarui. Coba lagi beberapa menit lagi.',
     ],
 ];

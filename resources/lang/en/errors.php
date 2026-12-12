@@ -22,11 +22,11 @@ return [
         'description' => 'You sent several requests in a short time. Wait a moment, then try again.',
     ],
     500 => [
-        'title' => 'Something went wrong',
-        'description' => 'TRACE hit an unexpected error while loading this page. Your projects and runs are safe. Try again in a moment.',
+        'title' => 'Server error',
+        'description' => 'TRACE could not load this page because of a server error. Try again in a moment. If it happens again, share the page address with the maintainer.',
     ],
     503 => [
         'title' => 'Under maintenance',
-        'description' => 'TRACE is being updated. Running checks resume automatically; please come back in a few minutes.',
+        'description' => 'TRACE is being updated. Try again in a few minutes.',
     ],
 ];
