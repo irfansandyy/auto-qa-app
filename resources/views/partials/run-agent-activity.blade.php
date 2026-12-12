@@ -58,12 +58,15 @@
 @endphp
 
 @if ($feed !== [])
-    <section class="finding-section agent-trace-panel agent-trace-details" aria-labelledby="agent-activity-heading" x-data="traceStaticActivity()" @toggle.capture="sync()">
-        <div class="agent-trace-header">
-            <h3 id="agent-activity-heading" class="agent-trace-heading">
-                <x-icon name="guidance-stars" class="agent-summary-icon" />
-                <span>{{ __('ui.run_progress.agent.heading') }}</span>
-            </h3>
+    <x-run-section
+        key="agent-activity"
+        :title="__('ui.run_progress.agent.heading')"
+        heading-id="agent-activity-heading"
+        icon="guidance-stars"
+        class="agent-trace-panel agent-trace-details"
+        x-data="traceStaticActivity()"
+        @toggle.capture="sync()">
+        <x-slot:actions>
             <div class="agent-trace-controls">
                 <span class="rule-summary-counts">
                     {{ trans_choice('ui.run_progress.agent.actions_count', count($feed), ['count' => count($feed)]) }}@if ($reasoningSummary) · {{ __('ui.run_progress.agent.reasoning_time', ['duration' => $reasoningSummary]) }}@endif
@@ -80,7 +83,7 @@
                     </button>
                 @endif
             </div>
-        </div>
+        </x-slot:actions>
 
         <ol class="agent-stream-list agent-stream-static">
             @foreach ($feed as $index => $item)
@@ -167,5 +170,5 @@
                 </li>
             @endforeach
         </ol>
-    </section>
+    </x-run-section>
 @endif

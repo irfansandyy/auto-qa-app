@@ -13,8 +13,11 @@
         ->sortBy(fn ($finding) => $severityRank[$finding->severity] ?? count($severityRank));
 @endphp
 
-<section class="finding-section qa-sector-report" aria-labelledby="qa-sector-coverage-heading">
-    <h3 id="qa-sector-coverage-heading">{{ __('qa-sectors.coverage') }}</h3>
+<x-run-section
+    key="sector-coverage"
+    :title="__('qa-sectors.coverage')"
+    heading-id="qa-sector-coverage-heading"
+    class="qa-sector-report">
 
     <div class="qa-sector-coverage-grid">
         @foreach ($sectors as $sector => $label)
@@ -88,13 +91,17 @@
     @if (filled($audit['repository']['source_sha'] ?? null) && ($audit['repository']['source_matches_deployment'] ?? false) === false)
         <p class="field-hint qa-unbound-note">{{ __('ui.audit.unbound') }}</p>
     @endif
-</section>
+</x-run-section>
 
-<section id="findings" class="finding-section qa-filtered-findings" aria-labelledby="qa-sector-findings-heading">
-    <div class="section-heading">
-        <h3 id="qa-sector-findings-heading">{{ __('qa-sectors.findings') }}</h3>
+<x-run-section
+    key="findings"
+    :title="__('qa-sectors.findings')"
+    heading-id="qa-sector-findings-heading"
+    section-id="findings"
+    class="qa-filtered-findings">
+    <x-slot:actions>
         <span role="status" class="badge badge-neutral">{{ trans_choice('qa-sectors.count', $visibleFindings->count()) }}</span>
-    </div>
+    </x-slot:actions>
     @if ($run->findings->isNotEmpty())
         <fieldset class="qa-finding-filters">
             <legend class="sr-only">{{ __('qa-sectors.filters') }}</legend>
@@ -125,4 +132,4 @@
     @else
         <p class="field-hint">{{ __('qa-sectors.none_found') }}</p>
     @endif
-</section>
+</x-run-section>

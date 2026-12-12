@@ -452,6 +452,7 @@
                                         default => 'finished',
                                     };
                                 @endphp
+                                <div class="run-detail-body" wire:key="run-detail-{{ $run->id }}" x-data="traceRunSections({{ $run->id }})" x-on:toggle.capture="syncDetails()" x-on:click="handleAnchorClick($event)">
                                 <div class="section-heading">
                                     <div class="run-heading">
                                         <h2>{{ __('ui.run_number', ['number' => $run->number]) }}</h2>
@@ -480,6 +481,15 @@
                                     @if (! $runFinished && $run->status !== 'publishing')
                                         <button class="text-link danger-link" type="button" wire:click="cancelRun({{ $run->id }})" wire:loading.attr="disabled" wire:target="cancelRun">{{ __('ui.cancel_run') }}</button>
                                     @endif
+                                    <button
+                                        type="button"
+                                        class="button button-secondary button-compact run-sections-toggle-all"
+                                        aria-expanded="true"
+                                        :aria-expanded="allCollapsed ? 'false' : 'true'"
+                                        x-on:click="toggleAllSections()"
+                                        x-text="allCollapsed ? @js(__('ui.run_sections.expand_all')) : @js(__('ui.run_sections.collapse_all'))">
+                                        {{ __('ui.run_sections.collapse_all') }}
+                                    </button>
                                 </div>
 
                                 @if (! $runFinished)
@@ -520,8 +530,11 @@
                                         $auditStatuses = __('ui.audit.status');
                                         $coverageStatus = fn (?string $status): string => $auditStatuses[$status ?? 'not_checked'] ?? $auditStatuses['unavailable'];
                                     @endphp
-                                    <section class="finding-section audit-coverage" aria-labelledby="audit-coverage-heading">
-                                        <h3 id="audit-coverage-heading">{{ __('ui.audit.title') }}</h3>
+                                    <x-run-section
+                                        key="audit-coverage"
+                                        :title="__('ui.audit.title')"
+                                        heading-id="audit-coverage-heading"
+                                        class="audit-coverage">
                                         <dl class="coverage-list">
                                             <div>
                                                 <dt>{{ __('ui.audit.frontend') }}</dt>
@@ -558,25 +571,27 @@
                                                 @endif
                                             </div>
                                         </dl>
-                                    </section>
+                                    </x-run-section>
                                 @endif
 
                                 @if ($latestBrowserStep || ! $runFinished)
-                                    <section class="browser-activity" wire:key="browser-activity-{{ $run->id }}" aria-labelledby="browser-activity-heading">
-                                        <div class="browser-activity-heading">
-                                            <div>
-                                                <h3 id="browser-activity-heading">{{ __('ui.browser_activity') }}</h3>
-                                                <p class="browser-stage" role="status" aria-live="polite" aria-atomic="true">{{ __('ui.browser_stage.'.$browserStage, ['number' => $latestBrowserStep?->sequence]) }}</p>
-                                                @if (is_array($run->report['guided_scenarios'] ?? null))
-                                                    <p class="field-hint">{{ __(isset($run->report['guided_trace']) ? 'run-results.scenarios.redacted_evidence' : ($latestBrowserStep ? 'run-results.scenarios.public_screenshots' : 'run-results.scenarios.text_evidence')) }}</p>
-                                                @endif
-                                            </div>
-                                            @if ($latestBrowserStep)
+                                    <x-run-section
+                                        key="browser-activity"
+                                        :title="__('ui.browser_activity')"
+                                        heading-id="browser-activity-heading"
+                                        class="browser-activity"
+                                        wire:key="browser-activity-{{ $run->id }}">
+                                        @if ($latestBrowserStep)
+                                            <x-slot:actions>
                                                 <a class="text-link browser-frame-link" href="{{ route('runs.evidence', [$run, $previewFor($latestBrowserStep)]) }}" target="_blank" rel="noopener noreferrer">
                                                     {{ __('ui.open_latest_screenshot') }}
                                                 </a>
-                                            @endif
-                                        </div>
+                                            </x-slot:actions>
+                                        @endif
+                                        <p class="browser-stage" role="status" aria-live="polite" aria-atomic="true">{{ __('ui.browser_stage.'.$browserStage, ['number' => $latestBrowserStep?->sequence]) }}</p>
+                                        @if (is_array($run->report['guided_scenarios'] ?? null))
+                                            <p class="field-hint">{{ __(isset($run->report['guided_trace']) ? 'run-results.scenarios.redacted_evidence' : ($latestBrowserStep ? 'run-results.scenarios.public_screenshots' : 'run-results.scenarios.text_evidence')) }}</p>
+                                        @endif
                                         @if ($latestBrowserStep)
                                             <figure class="browser-frame" wire:key="latest-preview-{{ $run->id }}">
                                                 <img src="{{ route('runs.evidence', [$run, $previewFor($latestBrowserStep)]) }}" alt="{{ __('ui.step_screenshot_alt', ['number' => $latestBrowserStep->sequence]) }}" decoding="async">
@@ -588,56 +603,68 @@
                                                 <p>{{ __($runFinished ? 'ui.no_browser_screenshots' : 'ui.first_screenshot_pending') }}</p>
                                             </div>
                                         @endif
-                                    </section>
+                                    </x-run-section>
                                 @endif
 
-                                <ol class="run-timeline">
-                                    @forelse ($steps as $step)
-                                        @php
-                                            $stepPreview = $previewFor($step);
-                                        @endphp
-                                        <li wire:key="run-step-{{ $step->id }}">
-                                            <span class="step-index" aria-hidden="true">{{ $step->sequence }}</span>
-                                            <div>
-                                                <span class="timeline-kind">{{ __('ui.kind.'.$step->kind) }}</span>
-                                                <p>{{ $activityMessage($step->data['message'] ?? null, $step->summary, ['label' => $step->data['label'] ?? '', 'status' => $step->data['document_status'] ?? '']) }}</p>
-                                                @if ($stepPreview)
-                                                    <details class="step-screenshot" wire:ignore.self x-data="{ opened: false }" @toggle="if ($el.open) opened = true">
-                                                        <summary>
-                                                            <x-icon name="image" />
-                                                            {{ __('ui.step_screenshot', ['number' => $step->sequence]) }}
-                                                        </summary>
-                                                        <template x-if="opened">
-                                                            <a class="step-screenshot-image" href="{{ route('runs.evidence', [$run, $stepPreview]) }}" target="_blank" rel="noopener noreferrer">
-                                                                <img src="{{ route('runs.evidence', [$run, $stepPreview]) }}" alt="{{ __('ui.step_screenshot_alt', ['number' => $step->sequence]) }}" loading="lazy" decoding="async">
-                                                            </a>
-                                                        </template>
-                                                        <noscript><a class="text-link" href="{{ route('runs.evidence', [$run, $stepPreview]) }}">{{ __('ui.view_screenshot') }}</a></noscript>
-                                                    </details>
-                                                @endif
-                                            </div>
-                                        </li>
-                                    @empty
-                                        <li class="timeline-empty">
-                                            <p>{{ $run->status === 'queued' ? __('ui.queue_wait_hint') : __('ui.no_steps_hint') }}</p>
-                                        </li>
-                                    @endforelse
-                                </ol>
+                                <x-run-section
+                                    key="timeline"
+                                    :title="__('ui.run_sections.timeline')"
+                                    heading-id="run-timeline-heading"
+                                    :summary="$steps->isNotEmpty() ? trans_choice('ui.run_sections.steps_count', $steps->count(), ['count' => $steps->count()]) : null"
+                                    class="run-timeline-section">
+                                    <ol class="run-timeline">
+                                        @forelse ($steps as $step)
+                                            @php
+                                                $stepPreview = $previewFor($step);
+                                            @endphp
+                                            <li wire:key="run-step-{{ $step->id }}">
+                                                <span class="step-index" aria-hidden="true">{{ $step->sequence }}</span>
+                                                <div>
+                                                    <span class="timeline-kind">{{ __('ui.kind.'.$step->kind) }}</span>
+                                                    <p>{{ $activityMessage($step->data['message'] ?? null, $step->summary, ['label' => $step->data['label'] ?? '', 'status' => $step->data['document_status'] ?? '']) }}</p>
+                                                    @if ($stepPreview)
+                                                        <details class="step-screenshot" wire:ignore.self x-data="{ opened: false }" @toggle="if ($el.open) opened = true">
+                                                            <summary>
+                                                                <x-icon name="image" />
+                                                                {{ __('ui.step_screenshot', ['number' => $step->sequence]) }}
+                                                            </summary>
+                                                            <template x-if="opened">
+                                                                <a class="step-screenshot-image" href="{{ route('runs.evidence', [$run, $stepPreview]) }}" target="_blank" rel="noopener noreferrer">
+                                                                    <img src="{{ route('runs.evidence', [$run, $stepPreview]) }}" alt="{{ __('ui.step_screenshot_alt', ['number' => $step->sequence]) }}" loading="lazy" decoding="async">
+                                                                </a>
+                                                            </template>
+                                                            <noscript><a class="text-link" href="{{ route('runs.evidence', [$run, $stepPreview]) }}">{{ __('ui.view_screenshot') }}</a></noscript>
+                                                        </details>
+                                                    @endif
+                                                </div>
+                                            </li>
+                                        @empty
+                                            <li class="timeline-empty">
+                                                <p>{{ $run->status === 'queued' ? __('ui.queue_wait_hint') : __('ui.no_steps_hint') }}</p>
+                                            </li>
+                                        @endforelse
+                                    </ol>
+                                </x-run-section>
 
                                 @if (! is_array($run->report['audit']['sectors'] ?? null) && $run->findings->isNotEmpty())
-                                    <div id="findings" class="finding-section">
-                                        <h3>{{ __('ui.findings_count', ['count' => $run->findings->count()]) }}</h3>
+                                    <x-run-section
+                                        key="findings"
+                                        :title="__('ui.findings_count', ['count' => $run->findings->count()])"
+                                        heading-id="run-findings-heading"
+                                        section-id="findings">
                                         @foreach ($run->findings as $finding)
                                             @include('partials.qa-finding', ['finding' => $finding])
                                         @endforeach
-                                    </div>
+                                    </x-run-section>
                                 @endif
 
                                 @include('partials.repair-visual-comparison')
 
                                 @if (! empty($run->report['artifacts']) || isset($run->report['guided_trace']))
-                                    <section class="finding-section" aria-labelledby="browser-evidence-heading">
-                                        <h3 id="browser-evidence-heading">{{ __('ui.browser_evidence') }}</h3>
+                                    <x-run-section
+                                        key="browser-evidence"
+                                        :title="__('ui.browser_evidence')"
+                                        heading-id="browser-evidence-heading">
                                         <ul class="artifact-list">
                                             @if (isset($run->report['guided_trace']))
                                                 <li><a class="text-link" href="{{ route('runs.guided-trace', $run) }}">{{ __('run-results.scenarios.download_diagnostics') }}</a></li>
@@ -654,9 +681,10 @@
                                                 @endif
                                             @endforeach
                                         </ul>
-                                    </section>
+                                    </x-run-section>
                                 @endif
 
+                                </div>
                             @endif
                         </section>
 

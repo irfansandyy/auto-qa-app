@@ -11,8 +11,10 @@
 @endphp
 
 @if (is_array($run->report['guided_scenarios'] ?? null) || filled($guidedBudget))
-    <section class="finding-section" aria-labelledby="guided-scenarios-heading">
-        <h3 id="guided-scenarios-heading">{{ __('run-results.scenarios.heading') }}</h3>
+    <x-run-section
+        key="guided-scenarios"
+        :title="__('run-results.scenarios.heading')"
+        heading-id="guided-scenarios-heading">
         @if ($scenarios->isEmpty())
             <p>{{ __('run-results.scenarios.empty') }}</p>
         @else
@@ -74,5 +76,5 @@
         @if (($guidedBudget['exhausted'] ?? false) === true)
             <p>{{ __('run-results.scenarios.budget_reached') }}</p>
         @endif
-    </section>
+    </x-run-section>
 @endif

@@ -450,6 +450,118 @@ document.addEventListener('alpine:init', () => {
         },
     }));
 
+    Alpine.data('traceRunSections', (runId) => ({
+        storageKey: `trace:run-sections:${runId}`,
+        collapsed: {},
+        allCollapsed: false,
+
+        init() {
+            try {
+                const stored = sessionStorage.getItem(this.storageKey);
+                if (stored) {
+                    const parsed = JSON.parse(stored);
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                        this.collapsed = parsed;
+                    }
+                }
+            } catch {}
+
+            if (window.location.hash && window.location.hash.length > 1) {
+                this.expandForHash(window.location.hash);
+            }
+
+            this.$nextTick(() => this.syncDetails());
+        },
+
+        sectionKeys() {
+            return Array.from(this.$root.querySelectorAll('[data-run-section]'))
+                .map((el) => el.getAttribute('data-run-section'))
+                .filter(Boolean);
+        },
+
+        resultDetails() {
+            return Array.from(this.$root.querySelectorAll('details.result-details'));
+        },
+
+        isCollapsed(key) {
+            return Boolean(this.collapsed[key]);
+        },
+
+        persist() {
+            try {
+                sessionStorage.setItem(this.storageKey, JSON.stringify(this.collapsed));
+            } catch {}
+        },
+
+        toggle(key) {
+            this.collapsed[key] = !this.isCollapsed(key);
+            this.persist();
+            this.syncDetails();
+        },
+
+        expand(key) {
+            if (!this.isCollapsed(key)) {
+                return;
+            }
+            this.collapsed[key] = false;
+            this.persist();
+            this.syncDetails();
+        },
+
+        syncDetails() {
+            const keys = this.sectionKeys();
+            const details = this.resultDetails();
+            const sectionsCollapsed = keys.length === 0 || keys.every((key) => this.isCollapsed(key));
+            const detailsClosed = details.every((el) => !el.open);
+            this.allCollapsed = (keys.length > 0 || details.length > 0) && sectionsCollapsed && detailsClosed;
+        },
+
+        toggleAllSections() {
+            const collapse = !this.allCollapsed;
+            for (const key of this.sectionKeys()) {
+                this.collapsed[key] = collapse;
+            }
+            for (const el of this.resultDetails()) {
+                el.open = !collapse;
+            }
+            this.persist();
+            this.allCollapsed = collapse;
+        },
+
+        expandForHash(hash) {
+            const id = decodeURIComponent(hash.slice(1));
+            if (!id) {
+                return;
+            }
+            const target = document.getElementById(id);
+            if (!target || !this.$root.contains(target)) {
+                return;
+            }
+            let node = target;
+            while (node && node !== this.$root) {
+                const sectionKey = node.getAttribute?.('data-run-section');
+                if (sectionKey) {
+                    this.expand(sectionKey);
+                }
+                if (node instanceof HTMLDetailsElement) {
+                    node.open = true;
+                }
+                node = node.parentElement;
+            }
+        },
+
+        handleAnchorClick(event) {
+            const link = event.target.closest?.('a[href^="#"]');
+            if (!link) {
+                return;
+            }
+            const href = link.getAttribute('href');
+            if (href && href.length > 1) {
+                this.expandForHash(href);
+            }
+        },
+    }));
+
     Alpine.data('traceStaticActivity', () => ({
         allExpanded: false,
 

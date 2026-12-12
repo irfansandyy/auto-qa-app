@@ -173,6 +173,12 @@ return [
     'created_at' => 'Dibuat :time',
     'finished_at' => 'Selesai :time',
     'cancel_run' => 'Batalkan pengujian',
+    'run_sections' => [
+        'collapse_all' => 'Tutup semua bagian',
+        'expand_all' => 'Buka semua bagian',
+        'timeline' => 'Linimasa pengujian',
+        'steps_count' => ':count langkah',
+    ],
     'browser_activity' => 'Aktivitas browser',
     'browser_stage' => [
         'queued' => 'Menunggu browser tersedia.',

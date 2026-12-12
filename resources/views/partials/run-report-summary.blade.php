@@ -11,8 +11,11 @@
 @endphp
 
 @if (filled($storedSummary) || $hasFacts)
-    <section class="finding-section run-report-summary" aria-labelledby="report-summary-heading">
-        <h3 id="report-summary-heading">{{ __('ui.report_summary') }}</h3>
+    <x-run-section
+        key="report-summary"
+        :title="__('ui.report_summary')"
+        heading-id="report-summary-heading"
+        class="run-report-summary">
         @if (filled($storedSummary) && ($hasGuidedResults || ! ($hasFacts && ($report['message'] ?? null) === 'advanced_complete')))
             <p>{{ $hasGuidedResults ? $storedSummary : $activityMessage($report['message'] ?? null, $storedSummary, ['status' => $report['failure']['document_status'] ?? '']) }}</p>
         @endif
@@ -36,5 +39,5 @@
         @if (is_int($revisited = $report['project_memory']['revisited_pages'] ?? null) && $revisited > 0)
             <p class="field-hint">{{ trans_choice('run-results.revisited_pages', $revisited) }}</p>
         @endif
-    </section>
+    </x-run-section>
 @endif

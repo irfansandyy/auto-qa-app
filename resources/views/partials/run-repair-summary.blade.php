@@ -13,13 +13,19 @@
 @endphp
 
 @if (filled($repairPaths) || is_string($diagnosis) || is_string($publicationNotice) || filled($verification) || is_string($repairOutcome))
-    <section class="finding-section repair-summary" aria-labelledby="repair-summary-heading">
-        <h3 id="repair-summary-heading">{{ __('run-results.repair') }}</h3>
+    <x-run-section
+        key="repair-summary"
+        :title="__('run-results.repair')"
+        heading-id="repair-summary-heading"
+        class="repair-summary">
         @if (is_string($repairOutcome))
-            <p>{{ $repairOutcome }}</p>
+            <p class="repair-outcome-lead">{{ $repairOutcome }}</p>
         @endif
-        @if (is_string($diagnosis))
-            <p><strong>{{ __('qa-workflow.model_diagnosis') }}</strong> {{ $diagnosis }}</p>
+        @if (is_string($diagnosis) && trim($diagnosis) !== '')
+            <div class="repair-diagnosis">
+                <p class="repair-diagnosis-label">{{ __('qa-workflow.model_diagnosis') }}</p>
+                <div class="agent-md repair-diagnosis-body">{!! \App\Support\SafeMarkdown::toDiagnosisHtml($diagnosis) !!}</div>
+            </div>
         @endif
 
         @if (isset($run->report['attempted_findings']))
@@ -71,7 +77,7 @@
                 </button>
             </div>
         @endif
-    </section>
+    </x-run-section>
 @endif
 
 @if ($verification)

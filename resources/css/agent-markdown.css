@@ -191,3 +191,181 @@
     font-weight: 600;
     color: var(--text);
 }
+
+/* ==========================================================================
+   Repair Summary & Model Diagnosis Markdown Surfaces
+   ========================================================================== */
+.repair-outcome-lead {
+    margin: 0 0 12px;
+    font-size: 0.875rem;
+    line-height: 1.55;
+    color: var(--text);
+    max-width: 72ch;
+}
+
+.repair-diagnosis {
+    margin: 0 0 14px;
+}
+
+.repair-diagnosis-label {
+    margin: 0 0 6px;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.repair-diagnosis-body,
+.changes-diagnosis-body {
+    font-size: 0.875rem;
+    line-height: 1.6;
+    color: var(--text);
+    max-width: 72ch;
+}
+
+.repair-diagnosis-body ol,
+.changes-diagnosis-body ol {
+    margin: 10px 0 6px;
+}
+
+.repair-diagnosis-body ol + ul,
+.changes-diagnosis-body ol + ul {
+    margin-top: 4px;
+    margin-bottom: 10px;
+    padding-inline-start: 28px;
+}
+
+.repair-diagnosis-body p,
+.changes-evidence-section .changes-diagnosis-body p {
+    color: var(--text);
+}
+
+/* ==========================================================================
+   Collapsible Run Sections (The Engineering Ledger)
+   ========================================================================== */
+.run-sections-toggle-all {
+    margin-inline-start: auto;
+    font-weight: 500;
+}
+
+.run-meta .text-link + .run-sections-toggle-all {
+    margin-inline-start: 0;
+}
+
+.run-collapsible-section {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    margin-top: 18px;
+}
+
+.run-collapsible-section[data-collapsed="true"] {
+    padding-bottom: 4px;
+}
+
+.run-section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    flex-wrap: wrap;
+}
+
+.run-section-heading {
+    margin: 0;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.finding-section .run-section-heading {
+    margin-bottom: 0;
+}
+
+.run-section-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 6px 8px 6px 2px;
+    margin-inline-start: -2px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+
+.run-section-toggle:hover {
+    background: var(--surface-soft);
+}
+
+.run-section-toggle:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+}
+
+.run-section-chevron {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 auto;
+    color: var(--muted);
+    transform: rotate(0deg);
+}
+
+.run-collapsible-section[data-collapsed="true"] .run-section-chevron {
+    transform: rotate(-90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .run-section-chevron {
+        transition: transform 0.2s ease;
+    }
+}
+
+.run-section-title {
+    font-weight: 600;
+    color: var(--text);
+}
+
+.run-section-meta {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.run-section-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    flex: 0 0 auto;
+}
+
+.run-section-body {
+    padding-top: 10px;
+}
+
+.run-section-body[hidden] {
+    padding-top: 0;
+}
+
+.run-timeline-section .run-timeline {
+    margin-top: 4px;
+}
+
+.browser-activity.run-collapsible-section {
+    padding-top: 12px;
+    margin-top: 18px;
+    border-top: 1px solid var(--border);
+}
+
+.browser-activity.run-collapsible-section .browser-stage {
+    margin-top: 0;
+}
+
+.browser-activity.run-collapsible-section .browser-frame {
+    margin-top: 10px;
+}

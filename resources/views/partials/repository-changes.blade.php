@@ -209,10 +209,10 @@
                 </section>
             @endif
 
-            @if (! $repositorySelectedCandidate && is_string($diagnosis = $repositorySelectedRepair->report['diagnosis'] ?? null))
+            @if (! $repositorySelectedCandidate && is_string($diagnosis = $repositorySelectedRepair->report['diagnosis'] ?? null) && trim($diagnosis) !== '')
                 <section class="changes-evidence-section" aria-labelledby="changes-diagnosis-heading">
                     <h3 id="changes-diagnosis-heading">{{ __('qa-workflow.model_diagnosis') }}</h3>
-                    <p>{{ $diagnosis }}</p>
+                    <div class="agent-md changes-diagnosis-body">{!! \App\Support\SafeMarkdown::toDiagnosisHtml($diagnosis) !!}</div>
                 </section>
             @endif
 

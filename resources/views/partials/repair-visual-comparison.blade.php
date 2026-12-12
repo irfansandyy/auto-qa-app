@@ -7,8 +7,11 @@
 @if (is_string($before) && is_string($after)
     && preg_match('/\Abrowser-[a-zA-Z0-9-]+\.png\z/', $before)
     && preg_match('/\Abrowser-[a-zA-Z0-9-]+\.png\z/', $after))
-    <section class="finding-section repair-comparison" aria-labelledby="repair-comparison-heading">
-        <h3 id="repair-comparison-heading">{{ __('repair-comparison.title') }}</h3>
+    <x-run-section
+        key="visual-comparison"
+        :title="__('repair-comparison.title')"
+        heading-id="repair-comparison-heading"
+        class="repair-comparison">
         <p>{{ __('repair-comparison.description') }}</p>
         <div class="repair-comparison-grid">
             @foreach (['before' => $before, 'after' => $after] as $stage => $image)
@@ -20,5 +23,5 @@
                 </figure>
             @endforeach
         </div>
-    </section>
+    </x-run-section>
 @endif

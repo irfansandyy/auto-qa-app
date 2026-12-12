@@ -163,4 +163,50 @@ class RunResultsTest extends TestCase
             ->assertDontSee('private-placeholder!')
             ->assertDontSee('The review has finished. See the findings and the coverage for each check.');
     }
+
+    public function test_run_repair_summary_renders_markdown_diagnosis_and_collapsible_sections(): void
+    {
+        $this->withoutVite();
+        $user = User::factory()->create();
+        $project = Project::factory()->for($user)->create();
+        $run = QaRun::factory()->for($project)->create([
+            'status' => 'suggestion_ready',
+            'report' => [
+                'summary' => 'Verified the proposed fixes.',
+                'diagnosis' => 'Completed repairs: 1. **Dashboard JS (`public/dashboard.js`)**: - Normalized `applyFilters()`. 2. **CSS (`public/dashboard.css`)**: - Fixed contrast.',
+                'audit' => [
+                    'sectors' => ['ui' => ['status' => 'reviewed', 'checks' => [], 'findings_count' => 1]],
+                ],
+            ],
+            'patch_files' => ['public/dashboard.js' => 'console.log(1);'],
+        ]);
+        $run->steps()->create([
+            'sequence' => 1,
+            'kind' => 'observe',
+            'summary' => 'Checked dashboard.',
+            'data' => [],
+        ]);
+        $run->findings()->create([
+            'title' => 'Search filter is case-sensitive',
+            'severity' => 'medium',
+            'status' => 'observed',
+            'expected' => 'Case-insensitive matching.',
+            'actual' => 'Missed uppercase titles.',
+            'evidence' => ['sector' => 'ui'],
+        ]);
+
+        $response = $this->actingAs($user)->get(route('dashboard'));
+
+        $response->assertOk()
+            ->assertSee('Collapse all sections')
+            ->assertSee('data-run-section="report-summary"', false)
+            ->assertSee('data-run-section="repair-summary"', false)
+            ->assertSee('data-run-section="sector-coverage"', false)
+            ->assertSee('data-run-section="findings"', false)
+            ->assertSee('data-run-section="timeline"', false)
+            ->assertSee('<strong>Dashboard JS (<code>public/dashboard.js</code>)</strong>', false)
+            ->assertSee('<ul><li>Normalized <code>applyFilters()</code>.</li></ul>', false)
+            ->assertSee('<ol start="2"><li><strong>CSS (<code>public/dashboard.css</code>)</strong>:</li></ol>', false)
+            ->assertDontSee('**Dashboard JS');
+    }
 }
