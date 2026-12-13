@@ -1,8 +1,8 @@
-# Auto QA
+# TRACE Agentic (Auto QA)
 
-A Laravel 13 and Livewire 4 app that tests websites, proposes repairs, verifies changes, and opens draft pull requests.
+**TRACE Agentic** adalah platform *Quality Assurance* otonom berbasis **Laravel 13**, **Livewire 4**, **Playwright**, dan **Agen AI** yang menguji aplikasi web secara otomatis, mendiagnosis bug berdasarkan kode sumber di GitHub, memverifikasi perbaikan di lingkungan sandbox terisolasi, hingga membuka (dan menggabungkan) *Pull Request* secara otomatis.
 
-The operator supplies a GitHub repository, a reachable website (including approved localhost addresses), a goal, and expected behavior. GitHub writes use a GitHub App installed on that repository. A separate bot account is unnecessary.
+Mendukung proyek **multi-stack** (Laravel/PHP, React, Next.js, Vue, Vite, Express, Python/Django/FastAPI/Flask, hingga web statis HTML).
 
 ## Arsitektur
 
@@ -26,21 +26,158 @@ Laporan run dapat diunduh dari halaman run, atau lewat `php artisan qa:report {i
 |---|---|---|---|
 | (isi) | (isi) | (isi) | (isi) |
 
-## Current implementation
+---
 
-- First-operator setup, login, authenticated project setup/editing, owner-scoped history and cancellation.
-- Private Playwright worker with bounded snapshots, current-page element references, screenshots/traces, and exact local-origin approval.
-- CPU model client using an OpenAI-compatible local endpoint; structured decisions are validated before browser actions.
-- Findings backed by HTTP server errors or deterministic browser assertions, with private evidence links.
-- Source diagnosis tied to the website's exact deployed GitHub commit, bounded full source reads, and a small patch with a new regression test.
-- Isolated Docker verification and publication gates. Each required result must pass and match the source commit and patch digest before a repair branch and draft PR are created.
-- GitHub App JWT/installation authentication, source retrieval, restricted new repair branches, bot attribution, and draft PR creation.
+## Tim Pengembang
 
-A model's success claim alone does not complete a run. A CPU model can still choose an incomplete or unsuitable journey; the report identifies the recorded coverage. Model output is a proposed action or patch, not a verification result.
+1. **Mochamad Irfan Sandy** — `5025241127`
+2. **Himawan Rakha Badra** — `5025241028`
+3. **Pradhipta Raja Mahendra** — `5025241055`
+4. **Arya Rangga Putra Pratama** — `5025241072`
+5. **Hisyam Syafa Raditya** — `5025241132`
+6. **Mohammad Najib Bahrudin** — `5025241230`
 
-## Start the workspace
+---
 
-Requirements: PHP 8.3 or later with SQLite, cURL, OpenSSL, mbstring and XML extensions; Composer; Node 22 or later; a Chromium-compatible Linux environment. Development here uses PHP 8.5. Docker is required for automatic repair verification.
+## Buku Panduan Pengguna (User Guide)
+
+Panduan ini menjelaskan langkah demi langkah menggunakan **TRACE Agentic** (baik pada versi *hosted* di Azure maupun instalasi lokal) mulai dari masuk ke aplikasi hingga sistem dapat membuat **Pull Request otomatis** ke repositori GitHub target (termasuk repositori milik orang lain/kolaborator).
+
+### 1. Mengakses Aplikasi & Masuk
+
+- **Versi Production (Azure):** Buka `https://trace-agentic.southeastasia.cloudapp.azure.com/login`
+- **Versi Lokal:** Buka `http://127.0.0.1:8000`
+- Masuk menggunakan akun operator yang terdaftar (atau daftar pada instalasi baru melalui halaman `/register`).
+
+![Halaman Login TRACE Agentic](docs/images/guide-1-login.png)
+
+- Setelah masuk, Anda dapat mengatur **Foto profil**, bahasa (**Indonesia / English**), tampilan (**Terang / Gelap**), serta **Warna aksen** melalui menu akun (ikon titik tiga di kiri bawah sidebar) → **Pengaturan**.
+
+---
+
+### 2. Menghubungkan Model AI (Pengaturan)
+
+Sebelum menjalankan QA, pastikan koneksi model AI sudah aktif:
+
+1. Buka menu akun (pojok kiri bawah) → **Pengaturan** → bagian **Koneksi model**.
+2. Pilih penyedia AI:
+   - **Google AI Studio (dikelola server)** *(bawaan)*: Menggunakan kunci API server dengan cadangan otomatis ke **Senopati ITS** jika dikonfigurasi. Tidak perlu memasukkan kunci API pribadi.
+   - **Model server (`local`)**: Menggunakan model lokal/gateway yang dikonfigurasi di server.
+   - **Penyedia Pribadi (`OpenAI`, `Anthropic Claude`, `Google Gemini`, `DeepSeek`, `API kompatibel lainnya`)**: Masukkan **Nama model**, **URL dasar API** (jika custom), dan **Kunci API** Anda.
+3. Klik **Simpan koneksi model**.
+
+![Halaman Pengaturan Model AI, Preferensi, dan Koneksi GitHub](docs/images/guide-2-settings.png)
+
+---
+
+### 3. Menghubungkan GitHub & Memberi Akses Repo (Termasuk Repo Orang Lain)
+
+Agar TRACE Agentic dapat membaca kode sumber, membuat *branch* perbaikan (`agent/fix-*`), dan membuka *Pull Request* secara otomatis, **dua hal** harus terhubung: **Instalasi GitHub App** pada repositori target dan **Akun GitHub Anda** di TRACE.
+
+#### A. Pasang GitHub App pada Repositori Target
+1. Di TRACE, buka **Pengaturan** → bagian **Koneksi GitHub** → klik **Pasang di GitHub** (atau buka halaman instalasi aplikasi GitHub `pbkk-agentic-qa-bot`).
+2. Pilih akun GitHub atau organisasi pemilik repositori target (pilih **Configure** jika aplikasi sudah pernah dipasang di akun tersebut).
+3. Pada bagian **Repository access**, pilih **Only select repositories**, lalu pilih repositori yang ingin diuji dan diperbaiki.
+4. Pastikan izin berikut disetujui saat instalasi:
+   - **Contents**: *Read and write* (membaca kode, membuat branch & commit perbaikan)
+   - **Pull requests**: *Read and write* (membuat draf PR, komentar, & auto-merge)
+   - **Checks & Commit statuses**: *Read-only* (memantau status CI di ruang kerja PR)
+   - **Metadata**: *Read-only* (otomatis)
+5. Klik **Install** / **Save**.
+
+> **Bagaimana jika ingin menguji dan Auto-PR ke repositori GitHub milik orang lain?**
+> 1. Pemilik repositori (atau admin organisasi) harus **memasang GitHub App** (`pbkk-agentic-qa-bot`) pada repositori tersebut dan menyetujui izin di atas.
+> 2. Akun GitHub yang Anda hubungkan di TRACE harus memiliki **akses tulis (*Write / Maintain / Admin*)** pada repositori tersebut (misalnya diundang sebagai *Collaborator*).
+> 3. Jika repositori bersifat *public* atau Anda tidak memiliki akses tulis, gunakan mode **Pemeriksaan saja** (laporan & usulan perbaikan tanpa membuat PR langsung di repo asli, atau fork repositori tersebut ke akun Anda terlebih dahulu).
+
+#### B. Hubungkan Akun GitHub Anda di TRACE
+1. Kembali ke **Pengaturan** di TRACE → bagian **Koneksi GitHub**.
+2. Klik **Hubungkan GitHub**, lalu otorisasikan akun GitHub Anda melalui GitHub OAuth.
+3. Setelah berhasil, status akan menampilkan **Terhubung sebagai `@username-anda`**.
+
+---
+
+### 4. Membuat & Mengonfigurasi Proyek
+
+1. Pada sidebar kiri atas, klik menu *project switcher* → pilih **Proyek baru**.
+2. Isi detail proyek:
+   - **Nama proyek**: Nama identifikasi proyek Anda.
+   - **URL situs web**: Alamat website yang sudah berjalan dan bisa diakses browser (contoh: `https://staging.aplikasianda.com`).
+     - Untuk pengujian **Situs lokal (`localhost`)**, ubah **Lokasi situs web** ke **Situs web lokal** dan pastikan origin-nya didaftarkan di `AUTOQA_LOCAL_TARGETS` pada server worker.
+   - **Repositori GitHub *(opsional)***: Masukkan URL lengkap repositori (contoh: `https://github.com/username/nama-repo`). *Biarkan kosong jika hanya ingin menguji tampilan website tanpa analisis kode & PR.*
+3. Pilih **Kebijakan perbaikan**:
+   - **QA dan perbaikan**: Mengizinkan TRACE membuat perbaikan terverifikasi pada *branch* terpisah dan membuka *Pull Request*.
+   - **Pemeriksaan saja**: Hanya menjalankan pemeriksaan dan menyimpan usulan perbaikan untuk ditinjau tanpa mengubah repo.
+4. **Versi sumber dan branch *(opsional / lanjutan)***:
+   - **Branch dasar**: Isi nama branch target (misal `main`).
+   - **Commit SHA terpasang**: Masukkan 40 karakter commit SHA yang sedang aktif di website target (atau pastikan website mengirimkan header respons HTTP `X-AutoQA-Commit`). Jika kosong, TRACE akan meninjau dari commit terbaru di branch terpilih.
+5. Klik **Simpan proyek**.
+6. Buka proyek tersebut → klik **Periksa koneksi** untuk memastikan TRACE dan GitHub App benar-benar memiliki akses baca/tulis ke repositori target.
+
+![Formulir Pembuatan Proyek Baru di TRACE Agentic](docs/images/guide-3-new-project.png)
+
+---
+
+### 5. Mengatur Fokus QA (Rule Engine) & Menjalankan Pengujian
+
+1. *(Opsional)* Buka tab **Rule Engine** di sidebar untuk mencari atau memilih aturan/sektor QA yang ingin diprioritaskan (misalnya *Aksesibilitas*, *Antarmuka*, *Pengalaman pengguna*, *Logika backend*, dll.) serta mengatur **Fokus QA**.
+
+![Halaman Rule Engine dan Fokus QA](docs/images/guide-5-rules.png)
+
+2. Kembali ke tab **Pengujian**, buka bagian **Pengaturan pengujian** untuk mengatur parameter pengujian:
+   - **Mode pengujian**:
+     - `Pemeriksaan saja`: Menjalankan agen browser & audit kode lalu menghasilkan laporan temuan.
+     - `Periksa dan perbaiki`: Menguji website, mencari kegagalan yang dapat direproduksi, mendiagnosis kode, membuat *patch* perbaikan + tes regresi, memverifikasi, lalu memublikasikan ke GitHub.
+   - **Mode Pull Request & penggabungan** *(jika memilih Periksa dan perbaiki)*:
+     - **Buat draf Pull Request otomatis**: TRACE otomatis membuka *Draft PR* setelah seluruh verifikasi lulus.
+     - **Konfirmasi sebelum Pull Request (tinjau di TRACE dahulu)**: TRACE menyiapkan perbaikan dan menunggu persetujuan manual Anda di tab **Perubahan**.
+     - **Pull Request otomatis & gabungkan ke repo (auto-merge)**: TRACE membuka PR dan mengaktifkan *auto-merge* setelah syarat repo GitHub terpenuhi.
+   - **Kedalaman pemeriksaan**: `Standar` (lebih cepat, terfokus) atau `Mendalam` (lebih banyak skenario & aturan).
+   - **Arahan pengujian *(opsional)***: Tuliskan skenario spesifik yang ingin diuji (misal: *"fokus pada halaman harga dan tampilannya di ponsel"*), atau klik **Buat prompt** agar AI menyusunnya secara otomatis.
+   - **Akun uji situs *(opsional)***: Jika website target memerlukan login, masukkan email/password akun uji khusus (*disposable test account*). Aktifkan *Izinkan perubahan data uji* jika pengujian boleh mengubah data sementara.
+3. Klik **Mulai pemeriksaan** atau **Mulai pemeriksaan dan perbaikan** di pojok kanan atas.
+
+![Halaman Pengujian dan Pengaturan Pengujian](docs/images/guide-4-workspace-runs.png)
+
+---
+
+### 6. Memantau Proses, Meninjau Hasil, & Auto Pull Request
+
+Saat pengujian berjalan, Anda dapat memantau aktivitas agen secara *real-time* di layar:
+
+1. **Eksplorasi & Pengujian Browser (Playwright)**: Agen AI menavigasi halaman, mengisi formulir, menekan tombol, dan mencatat error HTTP maupun asersi browser beserta bukti *screenshot* dan file *trace*.
+2. **Diagnosis & Pembuatan Patch**: Jika ditemukan bug dan repositori terhubung, agen membaca kode terkait sesuai commit yang terpasang dan menyusun perbaikan kecil disertai tes regresi baru.
+3. **Verifikasi Sandbox Terisolasi (6 Gerbang Keamanan)**:
+   Sebelum perbaikan dipublikasikan menjadi PR, sistem menjalankan verifikasi berlapis:
+   - *Baseline suite*: Suite tes awal pada kode asli lulus.
+   - *Regression assertion failure*: Tes regresi baru terbukti gagal pada kode asli (membuktikan bug nyata).
+   - *Repaired regression*: Tes regresi baru lulus setelah patch diterapkan.
+   - *Repaired suite*: Seluruh suite tes lulus setelah patch diterapkan.
+   - *Browser replay*: Skenario browser yang sebelumnya gagal berhasil diulang pada versi perbaikan.
+   - *Normal control journey*: Alur normal aplikasi tetap berjalan tanpa regresi baru.
+4. **Publikasi Otomatis ke GitHub**:
+   - Jika seluruh gerbang verifikasi lulus dan kebijakan proyek mengizinkan, TRACE membuat branch baru (`agent/fix-...`), melakukan commit menggunakan identitas bot GitHub App, dan membuka **Pull Request** di repositori GitHub target.
+   - Anda dapat meninjau *diff* kode, perbandingan visual (*before/after*), riwayat commit, serta status CI & PR langsung dari tab **Perubahan**, **Penjelajah berkas**, **Git**, dan **Pull request** di TRACE.
+
+![Halaman Pull Request dan Status Akses Repositori](docs/images/guide-6-pull-requests.png)
+
+---
+
+### 7. Pemecahan Masalah Umum (Pengguna)
+
+| Masalah yang Muncul | Penyebab & Solusi |
+| --- | --- |
+| Tombol **Pasang di GitHub** tidak muncul | Konfigurasi `GITHUB_APP_SLUG` di server belum diisi oleh operator. |
+| **Akses repositori ditolak** saat *Periksa koneksi* | Pastikan repositori sudah dipilih di instalasi GitHub App, akun GitHub Anda sudah dihubungkan di **Pengaturan**, dan Anda memiliki akses ke repo tersebut. |
+| Hanya bisa membuat laporan / **PR tidak terbuat** | Periksa apakah izin `Contents` dan `Pull requests` sudah **Read and write** dan disetujui oleh pemilik repo, serta pastikan mode proyek diatur ke **QA dan perbaikan**. |
+| Situs `localhost` gagal diakses saat pakai server Azure | Server Azure tidak bisa mengakses `localhost` laptop Anda langsung; gunakan URL *staging* publik atau *tunnel* (misal Cloudflare Tunnel / ngrok), atau jalankan TRACE di lokal. |
+| Model AI gagal merespons / *timeout* | Cek koneksi penyedia model di **Pengaturan → Koneksi model** atau ganti ke penyedia cadangan. |
+
+---
+
+## Panduan Teknis: Menjalankan di Lokal (Development)
+
+Persyaratan: PHP 8.3+ (ekstensi SQLite, cURL, OpenSSL, mbstring, XML), Composer, Node 22+, dan lingkungan Chromium yang kompatibel. Docker diperlukan jika ingin mengaktifkan verifikasi perbaikan (*repair runner*) terisolasi.
 
 ```bash
 composer install
@@ -52,9 +189,9 @@ npm ci
 npm run build
 ```
 
-Set a unique `BROWSER_WORKER_TOKEN` in `.env` (at least 24 characters; `openssl rand -hex 24` generates one). Both Laravel and the worker read this private file. Do not replace an existing `.env` or application key when updating an installation.
+Atur `BROWSER_WORKER_TOKEN` yang unik di `.env` (minimal 24 karakter; gunakan `openssl rand -hex 24`). Jangan menimpa `.env` atau `APP_KEY` yang sudah ada saat melakukan pembaruan.
 
-Install the worker's dependencies and browser:
+Jalankan **Playwright Browser Worker** di terminal pertama:
 
 ```bash
 cd worker
@@ -63,31 +200,38 @@ npx playwright install chromium
 npm start
 ```
 
-Keep this process running. In another terminal at the project root:
+Jalankan **Web Server Laravel** di terminal kedua (pada root proyek):
 
 ```bash
 php artisan serve --host=127.0.0.1 --port=8000
 ```
 
-Open [the local workspace](http://127.0.0.1:8000) and create an operator account. Run the QA queue worker in a separate terminal:
+Jalankan **Queue Worker** di terminal ketiga (pada root proyek):
 
 ```bash
 php artisan queue:work --timeout=1800 --tries=0 --sleep=1
 ```
 
-`DB_QUEUE_RETRY_AFTER=1860` exceeds the job timeout. A shared lock serializes heavy jobs. Restart the worker after changing configuration. For deployment, use a process supervisor, a normal Laravel web server and HTTPS; the development server is for local use.
+Buka [http://127.0.0.1:8000](http://127.0.0.1:8000) untuk membuat akun operator pertama.
 
-For the production Docker Compose stack, Nginx, and certificate setup, follow the [Azure VM deployment guide](docs/AZURE_DEPLOYMENT.md).
+### Konfigurasi Model Lokal, Target Lokal, & Repair Runner
 
-## Automatic deployments to Azure
+- **Model Lokal (Ollama / Gateway):** Contoh bawaan menggunakan `MODEL_URL=http://127.0.0.1:11434/v1` dan `MODEL_NAME=qwen3:1.7b` (atau endpoint OpenAI-compatible lain seperti Senopati ITS). `MODEL_API_KEY` bersifat opsional untuk server lokal tanpa autentikasi.
+- **Target Website Lokal:** Tambahkan origin persis ke `AUTOQA_LOCAL_TARGETS` (contoh: `http://127.0.0.1:8080,http://127.0.0.1:8081`), lalu restart browser worker dan queue worker. Detail worker: [docs/BROWSER_WORKER.md](docs/BROWSER_WORKER.md).
+- **GitHub App Server:** Panduan lengkap registrasi App dan pemasangan kunci RSA PEM tersedia di [docs/GITHUB_SETUP.md](docs/GITHUB_SETUP.md).
+- **Repair Runner Docker:** Ikuti [docs/REPAIR_RUNNER.md](docs/REPAIR_RUNNER.md) untuk menyiapkan image Docker per-repositori yang tepercaya dan mengisi `AUTOQA_RUNNER_IMAGE`.
 
-GitHub Actions runs **Quick tests** on pull requests and pushes to `main`. The test commands have a 55-second ceiling after PHP and Composer setup. When a push to `main` passes, the **Deploy to Azure** job uses GitHub OpenID Connect to invoke the VM runner. The VM fetches the tested commit, appends missing settings from `.env.production.example`, rebuilds the images, runs the Compose migration service, and checks HTTPS at `/up`.
+---
 
-Keep the real `.env` on the VM. Add future variable names and safe defaults to the tracked `.env.production.example`. Leave values for new passwords, keys, and tokens blank in that template and fill them in privately on the VM. Existing values, including intentionally blank settings, are preserved. A build failure leaves the existing containers running. The VM records a release only after the HTTPS check passes.
+## Automatic Deployments to Azure
+
+Untuk stack Docker Compose produksi, Nginx, dan sertifikat HTTPS, ikuti [Azure VM deployment guide](docs/AZURE_DEPLOYMENT.md).
+
+GitHub Actions menjalankan **Quick tests** pada setiap pull request dan push ke `main` (batas waktu 55 detik setelah setup PHP dan Composer). Saat push ke `main` lulus, job **Deploy to Azure** menggunakan GitHub OpenID Connect untuk memicu VM runner, mengambil commit teruji, memperbarui pengaturan baru dari `.env.production.example` tanpa menimpa secret VM, membangun ulang image, menjalankan migrasi, dan memeriksa kesehatan HTTPS di `/up`.
 
 ### Install the VM runner once
 
-From the existing production checkout on the VM, run these commands after the workflow and deployment files reach `main`. Use the same checkout and Docker Compose project that already hold the app's data and certificate volumes.
+Jalankan perintah berikut pada checkout produksi di VM (pastikan berada di `main` tanpa perubahan lokal dan user memiliki akses Docker tanpa `sudo`):
 
 ```bash
 git pull --ff-only origin main
@@ -100,7 +244,7 @@ sudo test -e /etc/autoqa/deploy.conf || sudo install -o root -g root -m 0600 /de
 sudoedit /etc/autoqa/deploy.conf
 ```
 
-Enter the actual Linux username and the absolute path of the existing checkout. The account must own that checkout, read the VM-local `.env`, and already be able to use Docker without `sudo`. The checkout must be on `main` with no local changes to tracked files. For a private repository, configure a read-only GitHub deploy key for that Linux account. [GitHub deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys)
+Isi `/etc/autoqa/deploy.conf`:
 
 ```dotenv
 DEPLOY_USER=YOUR_LINUX_USER
@@ -110,19 +254,10 @@ HEALTH_URL=https://trace-agentic.southeastasia.cloudapp.azure.com/up
 HEALTH_ADDRESS=127.0.0.1
 ```
 
-Use the VM-local IPv4 address Nginx binds to for `HEALTH_ADDRESS` if the stack uses a specific interface. Keep the HTTPS URL aligned with the certificate. The VM Guest Agent must be ready and able to reach Azure. [Azure Linux Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command)
-
 ### Authorize GitHub Actions in Azure once
 
-In GitHub, open **Settings**, **Environments**, then create `production`. Set **Deployment branches and tags** to selected branches and add only `main`. Protect `main` and require the **Quick tests** status check. Run Command can run privileged scripts on the VM assigned to the Azure identity, so keep the identity dedicated to this workflow. [GitHub deployment environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
-
-Create a user-assigned managed identity in Azure and add a GitHub federated credential for the `production` environment. For the legacy OIDC subject format, use `repo:irfansandyy/auto-qa-app:environment:production`. If your repository uses immutable OIDC claims, get the exact subject with the GitHub CLI command below and use its output instead. GitHub uses the immutable format for repositories created after July 15, 2026 and some older repositories. [GitHub OIDC subject formats](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)
-
-```bash
-gh api repos/irfansandyy/auto-qa-app --jq '"repo:\(.owner.login)@\(.owner.id)/\(.name)@\(.id):environment:production"'
-```
-
-Run the following in Bash in Azure Cloud Shell with an account allowed to create the identity, custom roles, and role assignments. Replace the resource group, VM name, and OIDC subject with the values for your deployment. [Azure OIDC with GitHub Actions](https://learn.microsoft.com/en-us/azure/developer/github/connect-from-azure-openid-connect)
+1. Di GitHub, buka **Settings → Environments → `production`**. Batasi **Deployment branches and tags** hanya ke `main` dan aktifkan proteksi check **Quick tests**.
+2. Buat *user-assigned managed identity* di Azure dengan *federated credential* untuk environment `production` (ambil subject OIDC dengan `gh api repos/irfansandyy/auto-qa-app --jq '"repo:\(.owner.login)@\(.owner.id)/\(.name)@\(.id):environment:production"'`):
 
 ```bash
 resource_group=YOUR_AZURE_RESOURCE_GROUP
@@ -160,48 +295,20 @@ printf 'AZURE_CLIENT_ID=%s\nAZURE_TENANT_ID=%s\nAZURE_SUBSCRIPTION_ID=%s\nAZURE_
   "$client" "$tenant" "$subscription" "$resource_group" "$vm_name"
 ```
 
-Add the five printed values as **Environment variables** in the GitHub `production` environment. These are Azure identifiers. Azure requires permission to poll the asynchronous operation, which is why the status role is read-only and assigned separately from the single-VM Run Command role. [Azure async operation permissions](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/async-operations#permission-for-tracking-async-status)
+Tambahkan kelima nilai di atas sebagai **Environment variables** pada GitHub environment `production`. Catatan deploy di VM tersimpan di `.git/autoqa-deployed` dan `.git/autoqa-deploy.log`.
 
-### Verify the first automatic release
+---
 
-In GitHub, open **Actions** and rerun the failed deploy job for the current `main` commit if the first push ran before setup finished. Otherwise, the next successful push to `main` starts the deployment. On the VM, `cat .git/autoqa-deployed` shows the last confirmed commit. Troubleshooting details stay in `.git/autoqa-deploy.log` on the VM. If a new setting needs a secret, edit `.env` privately on the VM and rerun the deployment.
-
-## Connect the model, repository and website
-
-A small model is the starting point for the 8 GB CPU-only budget. One example is Ollama's `qwen3:1.7b`. Run a single local model and keep its context bounded; its repair accuracy and runtime need measurement on your demonstration repository. [Model package](https://ollama.com/library/qwen3:1.7b), [local API compatibility](https://docs.ollama.com/api/openai-compatibility).
-
-```bash
-ollama pull qwen3:1.7b
-ollama serve
-```
-
-The default `MODEL_URL=http://127.0.0.1:11434/v1` and `MODEL_NAME=qwen3:1.7b` match that example. The app does not install or start the model automatically. `MODEL_API_KEY` is optional for a local server and required if your model server enforces authentication.
-
-Follow [GitHub setup](docs/GITHUB_SETUP.md): register an App under your existing account, grant Contents and Pull requests read/write, install it only on the selected repository, and privately configure its App ID and RSA key path. The Connections page includes the registration and installation links. Actual access is checked per project.
-
-Enter the repository and website addresses, goal, and expected behavior. Supply the deployed **40-character commit SHA** under Source version and branch, or expose it in the website's `X-AutoQA-Commit` response header. A branch head alone does not prove which source is deployed. Conflicting versions block repair.
-
-For a local website, add its exact origin to `AUTOQA_LOCAL_TARGETS`, for example `http://127.0.0.1:8080,http://127.0.0.1:8081`. Restart the browser worker and queue after changing it. Localhost refers to the browser server; a remote server needs a tunnel or staging deployment to reach your laptop. The repair preview origin must also be approved. [Worker details](docs/BROWSER_WORKER.md).
-
-## Authorize automatic repair
-
-Choose **Verified draft PR** on a project to authorize a new repair branch, commits and a draft PR after verification. **Suggest only** saves a proposed patch for review.
-
-Follow [repair runner setup](docs/REPAIR_RUNNER.md) to prepare a trusted per-repository Docker image with the target's locked dependencies and disposable fixtures. Set `AUTOQA_RUNNER_IMAGE` to that image. The runner must be prepared by the operator; repository code never installs dependencies or runs on the orchestrator host.
-
-Publication requires all six gates: original suite, regression assertion failure on the original source, repaired regression, repaired suite, original browser replay, and a separate normal control journey. Missing Docker, image, source identity, assertions, or passing results leaves the finding/patch visible and prevents publication. Human review and merging remain on GitHub.
-
-## Verification and limits
+## Verifikasi & Batasan Sistem
 
 ```bash
 php artisan test --compact
 npm run build
-cd worker
-npm test
+cd worker && npm test
 ```
 
-Automated API/model orchestration tests use fake outbound responses; those do not establish access to a real GitHub repository or a model's ability to repair it. Real container verification requires a running Docker daemon and a prepared runner image. The first version handles small Laravel PHP/Blade repairs (up to five files / 64 KB, source candidates up to 6 KB each), one new feature regression test, and sequential journeys. It does not support arbitrary project stacks, merge or deploy repairs, or receive GitHub webhooks.
+- Pengujian otomatis menggunakan *fake outbound responses* sehingga tidak menguji akses GitHub maupun kemampuan model secara langsung; verifikasi kontainer nyata memerlukan Docker daemon yang aktif dan image *runner* yang telah disiapkan.
+- Pengaturan patch membatasi maksimal 5 berkas teks dengan total perubahan 64 KB di luar path sensitif (seperti workflow/secrets) dan memeriksa *symlink*.
+- Validasi URL browser merupakan pertahanan berlapis (*defense in depth*) dan tidak menggantikan pembatasan jaringan di level sistem operasi. Selalu gunakan lingkungan *staging* serta akun uji khusus.
 
-Browser URL validation is defense in depth, not a substitute for operating-system egress restrictions; hostile target DNS changes require network-level controls. Use owned staging applications and disposable accounts/data.
-
-Planning documents: [product plan](plans/PRODUCT_PLAN.md), [implementation roadmap](plans/IMPLEMENTATION_ROADMAP.md).
+Dokumen perencanaan: [product plan](plans/PRODUCT_PLAN.md), [implementation roadmap](plans/IMPLEMENTATION_ROADMAP.md).
