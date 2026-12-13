@@ -35,6 +35,17 @@ test('local mode accepts only exact administrator-approved origins', async () =>
   assert.throws(() => parseLocalTargets('http://localhost:8080/path'), /exact origins/);
 });
 
+test('local mode with allowLoopback permits any loopback port while still rejecting private LAN and metadata IPs', async () => {
+  const policy = createTargetPolicy({ localTargets: new Set(), allowLoopback: true });
+  assert.equal((await policy.check('http://localhost:3000/login', 'local')).origin, 'http://localhost:3000');
+  assert.equal((await policy.check('http://127.0.0.1:5173/', 'local')).origin, 'http://127.0.0.1:5173');
+  assert.equal((await policy.check('http://[::1]:8000/', 'local')).origin, 'http://[::1]:8000');
+  await assert.rejects(policy.check('http://169.254.169.254/', 'local'), /not allowed/);
+  await assert.rejects(policy.check('http://192.168.1.5:3000/', 'local'), /not allowed/);
+  await assert.rejects(policy.check('http://10.0.0.8:8080/', 'local'), /not allowed/);
+  await assert.rejects(policy.check('http://localhost:3000/', 'public'), /require local mode/);
+});
+
 test('embedded credentials and non-HTTP URLs cannot enter the worker', () => {
   for (const value of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,test', 'ftp://example.com', 'https://user:password@example.com', 'invalid']) {
     assert.throws(() => parseHttpUrl(value));

@@ -40,7 +40,7 @@ export class BrowserManager {
   async health() {
     let installed = true;
     try { await access(process.env.PLAYWRIGHT_EXECUTABLE_PATH ?? this.chromium.executablePath()); } catch { installed = false; }
-    return { status: 'ok', ready: installed, browser_installed: installed, active_sessions: this.sessions.size, max_sessions: this.maxSessions, local_targets: [...this.policy.localTargets] };
+    return { status: 'ok', ready: installed, browser_installed: installed, active_sessions: this.sessions.size, max_sessions: this.maxSessions, local_targets: [...this.policy.localTargets], allow_loopback_localhost: Boolean(this.policy.allowLoopback) };
   }
 
   async ensureBrowser() {

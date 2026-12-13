@@ -27,30 +27,51 @@
             </div>
 
             <div class="field">
-                <label for="websiteUrl">{{ __('ui.website_url') }}</label>
-                <input id="websiteUrl" wire:model="websiteUrl" type="url" placeholder="{{ __('ui.website_placeholder') }}" required aria-describedby="website-hint @error('websiteUrl') website-error @enderror" @error('websiteUrl') aria-invalid="true" @enderror>
-                <span class="field-hint" id="website-hint">{{ __('ui.website_reachability_hint') }}</span>
-                @error('websiteUrl')
-                    <span id="website-error" class="field-error">{{ $message }}</span>
-                @enderror
-            </div>
-
-            <div class="field">
-                <label for="targetMode">{{ __('ui.website_location') }}</label>
-                <select id="targetMode" wire:model.live="targetMode">
-                    <option value="public">{{ __('ui.public_website') }}</option>
-                    <option value="local">{{ __('ui.local_website') }}</option>
-                </select>
+                <span class="field-label-text" id="targetModeLabel">{{ __('ui.localhost_mode.selector_label') }}</span>
+                <div class="target-mode-switcher" role="group" aria-labelledby="targetModeLabel">
+                    <button
+                        type="button"
+                        class="target-mode-btn {{ $targetMode === 'public' ? 'is-active' : '' }}"
+                        wire:click="selectTargetMode('public')"
+                        aria-pressed="{{ $targetMode === 'public' ? 'true' : 'false' }}"
+                        data-target-mode-option="public"
+                    >
+                        <x-icon name="browser" />
+                        <span>
+                            <strong>{{ __('ui.localhost_mode.hosted_tab') }}</strong>
+                            <span>{{ __('ui.localhost_mode.hosted_tab_desc') }}</span>
+                        </span>
+                    </button>
+                    <button
+                        type="button"
+                        class="target-mode-btn {{ $targetMode === 'local' ? 'is-active' : '' }}"
+                        wire:click="selectTargetMode('local')"
+                        aria-pressed="{{ $targetMode === 'local' ? 'true' : 'false' }}"
+                        data-target-mode-option="local"
+                    >
+                        <x-icon name="code" />
+                        <span>
+                            <strong>{{ __('ui.localhost_mode.local_tab') }}</strong>
+                            <span>{{ __('ui.localhost_mode.local_tab_desc') }}</span>
+                        </span>
+                    </button>
+                </div>
                 @error('targetMode')
                     <span class="field-error">{{ $message }}</span>
                 @enderror
             </div>
 
-            @if ($targetMode === 'local')
-                <p class="guide-callout">
-                    <strong>{{ __('ui.localhost_heading') }}</strong>
-                    {{ __('ui.localhost_description') }}
-                </p>
+            @if ($targetMode === 'public')
+                <div class="field">
+                    <label for="websiteUrl">{{ __('ui.website_url') }}</label>
+                    <input id="websiteUrl" wire:model="websiteUrl" type="url" placeholder="{{ __('ui.website_placeholder') }}" required aria-describedby="website-hint @error('websiteUrl') website-error @enderror" @error('websiteUrl') aria-invalid="true" @enderror>
+                    <span class="field-hint" id="website-hint">{{ __('ui.website_reachability_hint') }}</span>
+                    @error('websiteUrl')
+                        <span id="website-error" class="field-error">{{ $message }}</span>
+                    @enderror
+                </div>
+            @else
+                @include('partials.localhost-target-panel')
             @endif
 
             <div class="field">
