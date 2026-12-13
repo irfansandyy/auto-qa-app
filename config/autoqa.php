@@ -52,7 +52,7 @@ return [
     'runner_image' => env('AUTOQA_RUNNER_IMAGE'),
     'preview_origin' => env('AUTOQA_PREVIEW_ORIGIN', 'http://127.0.0.1:8081'),
     'runner_timeout' => (int) env('AUTOQA_RUNNER_TIMEOUT', 240),
-    'sandbox_mode' => env('AUTOQA_SANDBOX_MODE', 'auto'),
+    'sandbox_mode' => env('AUTOQA_SANDBOX_MODE', 'docker'),
     'sandbox_image' => env('AUTOQA_SANDBOX_IMAGE', 'autoqa-sandbox:local'),
     'sandbox_workspace_root' => env('AUTOQA_SANDBOX_ROOT', ''),
     'sandbox_timeout' => (int) env('AUTOQA_SANDBOX_TIMEOUT', 300),

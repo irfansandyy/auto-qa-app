@@ -170,7 +170,7 @@ class LiveActivityStreamTest extends TestCase
             ->assertDontSee('wire:poll.3s="refreshRunStatus"', false)
             ->assertDontSee('class="run-progress-panel"', false)
             ->assertSee('agent-trace-details')
-            ->assertSee('<section class="finding-section agent-trace-panel agent-trace-details"', false)
+            ->assertSee('class="finding-section run-collapsible-section agent-trace-panel agent-trace-details"', false)
             ->assertSee('<details class="agent-thought-static" open>', false)
             ->assertSee(__('ui.run_progress.agent.heading'))
             ->assertSee(__('ui.run_progress.agent.thought_for', ['duration' => '11s']))
@@ -444,7 +444,7 @@ class LiveActivityStreamTest extends TestCase
             'section' => 'runs',
             'runId' => $run->publicReference(),
         ])
-            ->assertSee('<section class="finding-section agent-trace-panel agent-trace-details"', false)
+            ->assertSee('class="finding-section run-collapsible-section agent-trace-panel agent-trace-details"', false)
             ->assertSee('<details class="agent-thought-static" open>', false)
             ->assertSee('<h4 class="agent-md-h">Diagnosis</h4>', false)
             ->assertSee('<code>snake_case_name</code>', false)

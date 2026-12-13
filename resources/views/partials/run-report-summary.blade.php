@@ -16,6 +16,7 @@
         :title="__('ui.report_summary')"
         heading-id="report-summary-heading"
         class="run-report-summary">
+        <a class="text-link" href="{{ route('runs.report', $run) }}">{{ __('report.download') }}</a>
         @if (filled($storedSummary) && ($hasGuidedResults || ! ($hasFacts && ($report['message'] ?? null) === 'advanced_complete')))
             @php
                 $renderedSummary = $hasGuidedResults

@@ -9,6 +9,7 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password;
+use Spatie\Permission\Models\Role;
 
 #[Signature('autoqa:create-operator')]
 #[Description('Create an TRACE operator with an interactive password prompt')]
@@ -42,6 +43,7 @@ class CreateOperator extends Command
         }
 
         $operator = User::query()->create($validator->validated());
+        $operator->assignRole(Role::findOrCreate('operator', 'web'));
         $this->info('Created operator account #'.$operator->getKey().'.');
 
         return self::SUCCESS;
