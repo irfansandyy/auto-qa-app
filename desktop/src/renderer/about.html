@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self';">
+  <title>Tentang TRACE Agentic</title>
+  <link rel="stylesheet" href="./local.css">
+</head>
+<body>
+  <main class="page-shell">
+    <div class="brand-row">
+      <img class="brand-icon" src="../../assets/icon.png" alt="TRACE Agentic">
+      <div>
+        <h1>TRACE Agentic</h1>
+        <p style="margin:0;">Klien desktop untuk platform QA otonom TRACE Agentic</p>
+      </div>
+    </div>
+
+    <dl class="kv-list">
+      <dt>Versi aplikasi</dt>
+      <dd id="app-version">-</dd>
+      <dt>Server aktif</dt>
+      <dd id="server-url">-</dd>
+      <dt>Electron</dt>
+      <dd id="electron-version">-</dd>
+      <dt>Chromium</dt>
+      <dd id="chrome-version">-</dd>
+      <dt>Node.js</dt>
+      <dd id="node-version">-</dd>
+    </dl>
+
+    <div class="actions" style="justify-content: flex-end;">
+      <button id="btn-close" class="btn btn-primary" type="button">Tutup</button>
+    </div>
+  </main>
+  <script src="./about.js"></script>
+</body>
+</html>

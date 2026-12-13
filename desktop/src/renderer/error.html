@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self';">
+  <title>Gagal Menghubungi Server — TRACE Agentic</title>
+  <link rel="stylesheet" href="./local.css">
+</head>
+<body>
+  <main class="center-shell">
+    <section class="card" aria-labelledby="error-title">
+      <div class="brand-row">
+        <img class="brand-icon" src="../../assets/icon.png" alt="">
+        <div>
+          <h1 id="error-title">Server tidak dapat dihubungi</h1>
+        </div>
+      </div>
+
+      <p id="error-reason">Tidak dapat terhubung ke server TRACE Agentic.</p>
+
+      <div class="meta-box">
+        <div><strong>Alamat server:</strong> <code id="error-url">-</code></div>
+        <div id="error-code-row" class="hidden"><strong>Detail teknis:</strong> <code id="error-code">-</code></div>
+      </div>
+
+      <div class="actions">
+        <button id="btn-retry" class="btn btn-primary" type="button">Coba lagi</button>
+      </div>
+    </section>
+  </main>
+  <script src="./error.js"></script>
+</body>
+</html>
