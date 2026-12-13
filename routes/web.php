@@ -5,6 +5,8 @@ use App\Http\Controllers\GitHubConnectionController;
 use App\Http\Controllers\ModelSettingsController;
 use App\Http\Controllers\PreferencesController;
 use App\Http\Controllers\ProfilePhotoController;
+use App\Http\Controllers\RunReportController;
+use App\Http\Controllers\UserRoleController;
 use App\Livewire\Dashboard;
 use App\Models\Project;
 use App\Services\GitHub\GitHubAppClient;
@@ -50,11 +52,17 @@ Route::middleware('auth')->group(function () {
     Route::get('/projects/{projectSlug}/{section}/{runId?}', Dashboard::class)
         ->where('projectSlug', '[a-z0-9-]+')->where('runId', 'run-[1-9][0-9]{0,18}')->whereIn('section', ['runs', 'rules', 'files', 'changes', 'git', 'pull-requests'])
         ->name('projects.workspace');
+    Route::get('/runs/{run}/report.md', RunReportController::class)->name('runs.report');
     Route::get('/runs/{run}/activity', [EvidenceController::class, 'liveActivity'])->name('runs.activity');
     Route::get('/runs/{run}/guided-trace', [EvidenceController::class, 'guidedTrace'])->name('runs.guided-trace');
     Route::get('/runs/{run}/evidence/{filename}', EvidenceController::class)
         ->where('filename', 'browser-[a-zA-Z0-9-]+\.(png|zip)')
         ->name('runs.evidence');
+});
+
+Route::middleware(['auth', 'role:admin'])->group(function () {
+    Route::get('/admin/users', [UserRoleController::class, 'index'])->name('admin.users');
+    Route::put('/admin/users/{user}', [UserRoleController::class, 'update'])->name('admin.users.update');
 });
 
 require __DIR__.'/auth.php';
