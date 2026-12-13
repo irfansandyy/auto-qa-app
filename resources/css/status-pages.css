@@ -1,0 +1,35 @@
+/* ==========================================================================
+   Status pages — branded 403 / 404 / 419 / 429 / 500 / 503 screens
+   ========================================================================== */
+.status-shell {
+    display: grid;
+    grid-template-rows: auto 1fr;
+    min-height: 100dvh;
+    background: var(--background);
+}
+.status-shell > .auth-brand {
+    padding: 18px clamp(20px, 5vw, 64px);
+    background: var(--sidebar);
+    color: var(--sidebar-text);
+    border-bottom: 1px solid var(--sidebar-border);
+}
+.status-shell .brand-logo { width: 120px; }
+.status-card {
+    align-self: center;
+    justify-self: center;
+    width: min(100% - 40px, 480px);
+    padding: clamp(32px, 8dvh, 72px) 0;
+    text-align: start;
+}
+.status-code {
+    font-size: clamp(3.5rem, 12vw, 5.5rem);
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: -.04em;
+    font-variant-numeric: tabular-nums;
+    color: var(--primary);
+}
+.status-card h1 { margin-top: 16px; font-size: 1.625rem; letter-spacing: -.025em; }
+.status-card > .muted { margin-top: 10px; font-size: 0.9375rem; line-height: 1.65; }
+.status-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 28px; }
+.status-meta { margin-top: 32px; font-size: 0.75rem; color: var(--metadata-text); }

@@ -1,4 +1,6 @@
 <div class="workspace" x-data="traceWorkspace" x-on:qa-run-queued.window="useRunUrl($event.detail.url)">
+    {{-- Keeps the browser tab title in sync when Livewire switches panels without a full page load. --}}
+    <span wire:key="page-title-{{ md5($pageTitle) }}" data-page-title="{{ $pageTitle }}" x-init="document.title = $el.dataset.pageTitle" hidden></span>
     @if ($pollRuns)
         <span wire:key="active-run-poller" wire:poll.3s="refreshRunStatus" hidden></span>
     @endif

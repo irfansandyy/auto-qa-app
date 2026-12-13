@@ -1137,7 +1137,10 @@ class Dashboard extends Component
             $this->syncRunPullRequestState($run, $project, $runPullNumber);
         }
 
+        $pageTitle = $this->pageTitle($project, $run);
+
         return view('livewire.dashboard', [
+            'pageTitle' => $pageTitle,
             'projects' => $projects,
             'project' => $project,
             'runs' => $runs,
@@ -1164,7 +1167,24 @@ class Dashboard extends Component
             'terminalStatuses' => self::TERMINAL_STATUSES,
             'installationUrl' => GitHubAppClient::installationUrl(),
             ...$catalogs,
-        ])->layout('layouts.app');
+        ])->layout('layouts.app')->title($pageTitle);
+    }
+
+    /**
+     * Browser tab title for the current panel, e.g. "Run #8 · TRACE Demo · TRACE".
+     */
+    private function pageTitle(?Project $project, ?QaRun $run): string
+    {
+        $label = match (true) {
+            $run !== null => __('ui.run_number', ['number' => $run->number]),
+            $this->panel === 'rules' => __('dashboard-panels.nav.rules'),
+            $this->panel === 'projects' => __('dashboard-panels.nav.projects'),
+            $this->panel === 'help' => __('ui.help'),
+            default => __('workspace.nav.'.$this->panel),
+        };
+        $scope = in_array($this->panel, ['settings', 'help', 'projects'], true) ? null : $project?->name;
+
+        return implode(' · ', array_filter([$label, $scope, 'TRACE']));
     }
 
     /**
