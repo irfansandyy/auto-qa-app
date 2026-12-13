@@ -1,90 +1,5 @@
-const { Menu, app, clipboard, shell } = require('electron');
+const { Menu, clipboard, shell } = require('electron');
 const { isHttpOrHttps, safeParseUrl } = require('./navigation-policy');
-
-/**
- * Build and install the application menu with Indonesian labels and standard shortcuts.
- *
- * @param {object} handlers
- */
-function buildApplicationMenu(handlers) {
-    const isMac = process.platform === 'darwin';
-
-    const template = [
-        ...(isMac
-            ? [{
-                label: app.name,
-                submenu: [
-                    { label: 'Tentang TRACE Agentic', click: handlers.openAbout },
-                    { type: 'separator' },
-                    { role: 'hide', label: 'Sembunyikan' },
-                    { role: 'hideOthers', label: 'Sembunyikan lainnya' },
-                    { role: 'unhide', label: 'Tampilkan semua' },
-                    { type: 'separator' },
-                    { role: 'quit', label: 'Keluar' },
-                ],
-            }]
-            : []),
-        {
-            label: 'Aplikasi',
-            submenu: [
-                { label: 'Beranda', accelerator: 'Alt+Home', click: handlers.goHome },
-                { label: 'Hapus data sesi...', click: handlers.clearSessionData },
-                { type: 'separator' },
-                ...(!isMac ? [{ label: 'Tentang', click: handlers.openAbout }, { type: 'separator' }] : []),
-                { role: 'quit', label: isMac ? 'Tutup Jendela' : 'Keluar', accelerator: isMac ? 'Cmd+W' : 'Alt+F4' },
-            ],
-        },
-        {
-            label: 'Sunting',
-            submenu: [
-                { role: 'undo', label: 'Urungkan' },
-                { role: 'redo', label: 'Ulangi' },
-                { type: 'separator' },
-                { role: 'cut', label: 'Potong' },
-                { role: 'copy', label: 'Salin' },
-                { role: 'paste', label: 'Tempel' },
-                { role: 'selectAll', label: 'Pilih semua' },
-            ],
-        },
-        {
-            label: 'Navigasi',
-            submenu: [
-                { label: 'Kembali', accelerator: 'Alt+Left', click: handlers.goBack },
-                { label: 'Maju', accelerator: 'Alt+Right', click: handlers.goForward },
-                { label: 'Muat ulang', accelerator: 'CmdOrCtrl+R', click: handlers.reload },
-                { label: 'Muat ulang (F5)', accelerator: 'F5', visible: false, click: handlers.reload },
-                { type: 'separator' },
-                { label: 'Beranda', click: handlers.goHome },
-            ],
-        },
-        {
-            label: 'Tampilan',
-            submenu: [
-                { label: 'Perbesar (Zoom in)', accelerator: 'CmdOrCtrl+=', click: handlers.zoomIn },
-                { label: 'Perkecil (Zoom out)', accelerator: 'CmdOrCtrl+-', click: handlers.zoomOut },
-                { label: 'Ukuran normal (Reset zoom)', accelerator: 'CmdOrCtrl+0', click: handlers.zoomReset },
-                { type: 'separator' },
-                { role: 'togglefullscreen', label: 'Layar penuh', accelerator: 'F11' },
-                ...(!app.isPackaged
-                    ? [
-                        { type: 'separator' },
-                        { role: 'toggleDevTools', label: 'Alat Pengembang (Dev)' },
-                    ]
-                    : []),
-            ],
-        },
-        {
-            label: 'Bantuan',
-            submenu: [
-                { label: 'Tentang TRACE Agentic', click: handlers.openAbout },
-            ],
-        },
-    ];
-
-    const menu = Menu.buildFromTemplate(template);
-    Menu.setApplicationMenu(menu);
-    return menu;
-}
 
 /**
  * Attach a localized right-click context menu to a BrowserWindow's webContents.
@@ -165,6 +80,5 @@ function attachContextMenu(webContents) {
 }
 
 module.exports = {
-    buildApplicationMenu,
     attachContextMenu,
 };

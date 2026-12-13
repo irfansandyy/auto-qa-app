@@ -4,6 +4,7 @@ const { pathToFileURL } = require('node:url');
 const {
     app,
     BrowserWindow,
+    Menu,
     WebContentsView,
     dialog,
     ipcMain,
@@ -24,7 +25,7 @@ const {
 } = require('./navigation-policy');
 const { classifyLoadError } = require('./error-classifier');
 const { setupDownloadHandling } = require('./downloads');
-const { buildApplicationMenu, attachContextMenu } = require('./menu');
+const { attachContextMenu } = require('./menu');
 
 // Reject remote-debugging / Node inspect arguments in packaged production builds:
 // strip disallowed flags and relaunch cleanly so production opens with debugging off.
@@ -515,6 +516,7 @@ function createMainWindow() {
         show: false,
         title: 'TRACE Agentic',
         backgroundColor: '#141F30',
+        autoHideMenuBar: true,
         icon: fs.existsSync(APP_ICON_PATH) ? APP_ICON_PATH : undefined,
         webPreferences: createRemoteWebPreferences(),
     });
@@ -576,48 +578,7 @@ function createMainWindow() {
     mainNavController = attachRemoteNavigationGuards(mainWindow.webContents, { isMain: true });
     attachContextMenu(mainWindow.webContents);
     enforceProductionDevToolsLock(mainWindow.webContents);
-
-    buildApplicationMenu({
-        reload: () => {
-            if (!mainWindow || mainWindow.isDestroyed()) return;
-            if (errorView) {
-                loadServerHome();
-            } else {
-                mainWindow.webContents.reload();
-            }
-        },
-        goBack: () => {
-            if (!mainWindow || mainWindow.isDestroyed() || errorView) return;
-            if (mainWindow.webContents.navigationHistory.canGoBack()) {
-                mainWindow.webContents.navigationHistory.goBack();
-            }
-        },
-        goForward: () => {
-            if (!mainWindow || mainWindow.isDestroyed() || errorView) return;
-            if (mainWindow.webContents.navigationHistory.canGoForward()) {
-                mainWindow.webContents.navigationHistory.goForward();
-            }
-        },
-        goHome: () => {
-            loadServerHome();
-        },
-        zoomIn: () => {
-            if (!mainWindow || mainWindow.isDestroyed()) return;
-            const current = mainWindow.webContents.getZoomLevel();
-            mainWindow.webContents.setZoomLevel(Math.min(current + 0.5, 4));
-        },
-        zoomOut: () => {
-            if (!mainWindow || mainWindow.isDestroyed()) return;
-            const current = mainWindow.webContents.getZoomLevel();
-            mainWindow.webContents.setZoomLevel(Math.max(current - 0.5, -4));
-        },
-        zoomReset: () => {
-            if (!mainWindow || mainWindow.isDestroyed()) return;
-            mainWindow.webContents.setZoomLevel(0);
-        },
-        clearSessionData: clearSessionWithConfirmation,
-        openAbout: openAboutWindow,
-    });
+    Menu.setApplicationMenu(null);
 
     loadWithSplash();
 }
