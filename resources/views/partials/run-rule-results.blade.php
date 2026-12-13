@@ -6,12 +6,15 @@
 @endphp
 
 @if ($executableResults !== [])
-    <details class="result-details rule-run-results">
-        <summary>
-            <span>{{ __('qa-workflow.rule_results') }}</span>
+    <x-run-section
+        key="rule-results"
+        :title="__('qa-workflow.rule_results')"
+        heading-id="rule-results-heading"
+        class="rule-run-results"
+        :default-collapsed="true">
+        <x-slot:meta>
             <span class="rule-summary-counts">{{ __('qa-workflow.rule_summary_counts', ['passed' => $passedCount, 'failed' => $failedCount, 'skipped' => $skippedCount]) }}</span>
-            <x-icon name="expand-more" class="dropdown-indicator" />
-        </summary>
+        </x-slot:meta>
         <ul class="rule-result-list">
             @foreach ($executableResults as $rule)
                 <li wire:key="rule-result-{{ $run->id }}-{{ $rule['id'] }}">
@@ -44,5 +47,5 @@
                 </li>
             @endforeach
         </ul>
-    </details>
+    </x-run-section>
 @endif

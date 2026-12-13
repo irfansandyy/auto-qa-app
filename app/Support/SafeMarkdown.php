@@ -25,6 +25,52 @@ class SafeMarkdown
     }
 
     /**
+     * Render repair diagnosis markdown, restoring structure for legacy single-line squished summaries.
+     */
+    public static function toDiagnosisHtml(?string $markdown): string
+    {
+        if (! is_string($markdown) || trim($markdown) === '') {
+            return '';
+        }
+
+        $normalized = str_replace(["\r\n", "\r"], "\n", $markdown);
+        if (! str_contains($normalized, "\n")) {
+            $normalized = self::restoreSquishedMarkdown($normalized);
+        }
+
+        return self::toHtml($normalized);
+    }
+
+    private static function restoreSquishedMarkdown(string $text): string
+    {
+        $codePlaceholders = [];
+        $protected = preg_replace_callback(
+            '/(?<!`)(``)(?!`)(.+?)(?<!`)\1(?!`)|(?<!`)(`)(?!`)([^`\n]+?)(?<!`)\3(?!`)/',
+            static function (array $matches) use (&$codePlaceholders): string {
+                $token = "\x02SQCODE".count($codePlaceholders)."\x03";
+                $codePlaceholders[$token] = $matches[0];
+
+                return $token;
+            },
+            $text,
+        ) ?? $text;
+
+        $hasNumberedBold = preg_match('/(?<=[:.)])\s+\d+\.\s+\*\*/u', $protected) === 1
+            || preg_match('/^\d+\.\s+\*\*/u', ltrim($protected)) === 1;
+        $hasBulletAfterColon = preg_match('/:\s+-\s+(?=[A-Z\x02])/u', $protected) === 1;
+
+        if ($hasNumberedBold) {
+            $protected = preg_replace('/(?<=[:.)])\s+(\d+\.\s+\*\*)/u', "\n\n$1", $protected) ?? $protected;
+        }
+
+        if ($hasNumberedBold || $hasBulletAfterColon) {
+            $protected = preg_replace('/(?<=[:.)])\s+-\s+(?=[A-Z\x02])/u', "\n- ", $protected) ?? $protected;
+        }
+
+        return $codePlaceholders !== [] ? strtr($protected, $codePlaceholders) : $protected;
+    }
+
+    /**
      * @param  list<string>  $lines
      */
     private static function renderBlocks(array $lines, int $depth): string
@@ -106,15 +152,17 @@ class SafeMarkdown
                 continue;
             }
 
-            if (preg_match('/^[ \t]*\d+\.[ \t]+(\S.*)$/', $line) === 1) {
+            if (preg_match('/^[ \t]*(\d+)\.[ \t]+(\S.*)$/', $line, $firstOrdered) === 1) {
                 $flushParagraph();
+                $start = (int) $firstOrdered[1];
                 $items = [];
                 while ($i < $count && preg_match('/^[ \t]*\d+\.[ \t]+(\S.*)$/', $lines[$i], $itemMatch) === 1) {
                     $items[] = '<li>'.self::renderInline($itemMatch[1]).'</li>';
                     $i++;
                 }
                 $i--;
-                $blocks[] = '<ol>'.implode('', $items).'</ol>';
+                $startAttr = $start > 1 ? ' start="'.$start.'"' : '';
+                $blocks[] = '<ol'.$startAttr.'>'.implode('', $items).'</ol>';
 
                 continue;
             }

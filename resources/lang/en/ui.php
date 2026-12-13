@@ -173,6 +173,12 @@ return [
     'created_at' => 'Created :time',
     'finished_at' => 'Finished :time',
     'cancel_run' => 'Cancel run',
+    'run_sections' => [
+        'collapse_all' => 'Collapse all sections',
+        'expand_all' => 'Expand all sections',
+        'timeline' => 'Run timeline',
+        'steps_count' => ':count step|:count steps',
+    ],
     'browser_activity' => 'Browser activity',
     'browser_stage' => [
         'queued' => 'Waiting for an available browser.',

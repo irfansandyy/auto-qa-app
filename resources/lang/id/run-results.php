@@ -57,6 +57,10 @@ return [
         'passed' => 'Semua pemeriksaan verifikasi lulus.',
         'incomplete' => 'Verifikasi belum memastikan perbaikan siap dipublikasikan.',
     ],
+    'sandbox' => [
+        'files_checked' => ':count berkas diperiksa',
+        'earlier_attempts' => 'Pemeriksaan awal sebelum perbaikan (:count)',
+    ],
     'gates' => [
         'baseline_suite' => 'Tes yang sudah ada pada kode awal',
         'baseline_regression_assertion' => 'Masalah terulang pada kode awal',

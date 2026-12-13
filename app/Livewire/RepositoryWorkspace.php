@@ -520,6 +520,7 @@ class RepositoryWorkspace extends Component
         $this->operation(function (string $url): void {
             $pull = $this->repositoryPullRequest;
             $this->auditWrite('draft_ready', ['pull_number' => $pull['number']], fn () => $this->github->markPullRequestReady($url, $pull['number'], $pull['head_sha']));
+            $this->syncRunPublicationState($pull['number'], 'opened');
             $this->repositoryNotice = __('repository-actions.pull_ready');
             $this->loadPullRequest($url, $pull['number']);
             $this->loadPullRequestList($url, 1);
@@ -539,6 +540,9 @@ class RepositoryWorkspace extends Component
             $result = $this->auditWrite('merge', ['pull_number' => $pull['number'], 'branch' => $pull['base_ref']], fn () => $this->github->mergePullRequest($url, $pull['number'], $pull['head_sha'], $pull['base_ref'], $pull['base_sha'] ?? null));
             $this->repositoryPullRequest['merged'] = $result['merged'];
             $this->repositoryPullRequest['state'] = 'closed';
+            if (($result['merged'] ?? false) === true) {
+                $this->syncRunPublicationState($pull['number'], 'merged');
+            }
             $this->repositoryNotice = __('repository-actions.pull_merged', ['number' => $pull['number']]);
             $this->loadPullRequestList($url, 1);
         }, write: true);
@@ -684,6 +688,29 @@ class RepositoryWorkspace extends Component
         }
         $this->repositoryChangesTruncated = $files['truncated'] || count($files['files']) !== $updated['changed_files'];
         $this->repositoryPullRequest = [...$updated, 'files' => $files['files'], 'files_truncated' => $this->repositoryChangesTruncated];
+        $syncedState = ($updated['merged'] ?? false)
+            ? 'merged'
+            : (($updated['state'] ?? null) === 'closed' ? 'closed' : (($updated['draft'] ?? false) ? 'draft' : 'opened'));
+        $this->syncRunPublicationState($number, $syncedState);
+    }
+
+    private function syncRunPublicationState(int $pullNumber, string $state): void
+    {
+        $suffix = '/pull/'.$pullNumber;
+        $runs = $this->project()->runs()->whereNotNull('pr_url')->get();
+        foreach ($runs as $run) {
+            if (! is_string($run->pr_url) || ! str_ends_with($run->pr_url, $suffix)) {
+                continue;
+            }
+            $report = is_array($run->report) ? $run->report : [];
+            $current = $report['publication_state'] ?? null;
+            if ($current === $state || ($current === 'auto_merge_enabled' && $state === 'opened')) {
+                continue;
+            }
+            $report['publication_state'] = $state;
+            $run->report = $report;
+            $run->save();
+        }
     }
 
     private function resetReview(): void

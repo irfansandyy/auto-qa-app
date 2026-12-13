@@ -98,4 +98,32 @@ class SafeMarkdownTest extends TestCase
         $this->assertStringNotContainsString('href="vbscript:', $html);
         $this->assertStringNotContainsString('href="https://example.com&quot;', $html);
     }
+
+    public function test_diagnosis_html_restores_legacy_squished_markdown_and_preserves_ordered_list_numbers(): void
+    {
+        $squished = 'Completed repairs in sandbox: 1. **Dashboard JavaScript (`public/dashboard.js`, Finding #152)**: - Normalized query with `.toLowerCase()` in `applyFilters()`. - Verified syntax via `node --check public/dashboard.js` (exit 0). 2. **Security Headers (`app/Http/Middleware/SecurityHeaders.php`)**: - Enforced `Referrer-Policy: strict-origin-when-cross-origin`. - `php -l` passed on all files.';
+
+        $html = SafeMarkdown::toDiagnosisHtml($squished);
+
+        $this->assertStringContainsString('<p>Completed repairs in sandbox:</p>', $html);
+        $this->assertStringContainsString('<ol><li><strong>Dashboard JavaScript (<code>public/dashboard.js</code>, Finding #152)</strong>:</li></ol>', $html);
+        $this->assertStringContainsString('<ul><li>Normalized query with <code>.toLowerCase()</code> in <code>applyFilters()</code>.</li><li>Verified syntax via <code>node --check public/dashboard.js</code> (exit 0).</li></ul>', $html);
+        $this->assertStringContainsString('<ol start="2"><li><strong>Security Headers (<code>app/Http/Middleware/SecurityHeaders.php</code>)</strong>:</li></ol>', $html);
+        $this->assertStringContainsString('<li>Enforced <code>Referrer-Policy: strict-origin-when-cross-origin</code>.</li>', $html);
+        $this->assertStringContainsString('<li><code>php -l</code> passed on all files.</li>', $html);
+        $this->assertStringNotContainsString('**Dashboard JavaScript', $html);
+    }
+
+    public function test_diagnosis_html_renders_multiline_markdown_and_escapes_html(): void
+    {
+        $multiline = "Summary line\n\n1. **First fix**:\n- Updated `app.js` with <script>alert(1)</script>\n\n2. **Second fix**:\n- Verified `phpunit`";
+
+        $html = SafeMarkdown::toDiagnosisHtml($multiline);
+
+        $this->assertStringContainsString('<p>Summary line</p>', $html);
+        $this->assertStringContainsString('<ol><li><strong>First fix</strong>:</li></ol>', $html);
+        $this->assertStringContainsString('<ol start="2"><li><strong>Second fix</strong>:</li></ol>', $html);
+        $this->assertStringNotContainsString('<script>', $html);
+        $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt;', $html);
+    }
 }

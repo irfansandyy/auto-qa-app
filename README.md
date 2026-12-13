@@ -4,6 +4,28 @@
 
 Mendukung proyek **multi-stack** (Laravel/PHP, React, Next.js, Vue, Vite, Express, Python/Django/FastAPI/Flask, hingga web statis HTML).
 
+## Arsitektur
+
+```mermaid
+flowchart LR
+    U[Pengguna] --> L[Laravel + Livewire]
+    L --> Q[Queue: ExecuteQaRun]
+    Q --> A[QaAgent]
+    A <--> M[LLM: Gemini, cadangan Senopati]
+    A --> B[Worker Playwright]
+    A --> S[Sandbox Docker]
+    A --> G[GitHub App: draft PR]
+    L --> D[(SQLite)]
+```
+
+Laporan run dapat diunduh dari halaman run, atau lewat `php artisan qa:report {id}`.
+
+## Kontribusi anggota
+
+| Nama | NRP | Peran | Kontribusi |
+|---|---|---|---|
+| (isi) | (isi) | (isi) | (isi) |
+
 ---
 
 ## Tim Pengembang

@@ -443,6 +443,54 @@ class DashboardTest extends TestCase
         Queue::assertPushed(ExecuteQaRun::class);
     }
 
+    public function test_allow_test_writes_persists_across_runs_when_saved_test_account_exists(): void
+    {
+        $operator = User::factory()->create();
+        $project = Project::factory()->for($operator)->create([
+            'website_test_account' => ['email' => 'qa@example.test', 'password' => 'SyntheticFixture#123', 'fields' => []],
+        ]);
+        Queue::fake([ExecuteQaRun::class]);
+
+        $component = Livewire::actingAs($operator)->test(Dashboard::class)
+            ->set('allowTestWrites', true)
+            ->call('saveRunSetup')
+            ->assertHasNoErrors()
+            ->call('startRun', '', '', [], true)
+            ->assertHasNoErrors()
+            ->assertSet('allowTestWrites', true);
+
+        $this->assertTrue($project->fresh()->run_preferences['allow_test_writes']);
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->assertSet('allowTestWrites', true);
+
+        $component->call('removeWebsiteTestAccount')
+            ->assertSet('allowTestWrites', false);
+        $this->assertFalse($project->fresh()->run_preferences['allow_test_writes']);
+    }
+
+    public function test_run_setup_help_is_moved_to_multi_topic_help_tab(): void
+    {
+        $this->withoutVite();
+        $operator = User::factory()->create();
+        Project::factory()->for($operator)->create();
+
+        $this->actingAs($operator)->get(route('dashboard'))
+            ->assertOk()
+            ->assertDontSee(__('qa-workflow.run_help'));
+
+        $this->actingAs($operator)->get(route('dashboard', ['panel' => 'help', 'topic' => 'run-setup']))
+            ->assertOk()
+            ->assertSee(__('help-center.title'))
+            ->assertSee('Getting started')
+            ->assertSee('Run setup & modes')
+            ->assertSee('Website test accounts & test data')
+            ->assertSee('Understanding run results')
+            ->assertSee('Changes & pull requests')
+            ->assertSee('GitHub App & permissions')
+            ->assertSee('Models, themes & settings')
+            ->assertSee('Troubleshooting');
+    }
+
     public function test_an_operator_can_queue_with_their_api_when_the_local_model_is_not_configured(): void
     {
         $operator = User::factory()->create([

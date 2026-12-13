@@ -11,17 +11,20 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Str;
+use Spatie\Permission\Traits\HasRoles;
 
 #[Fillable(['name', 'email', 'password', 'locale', 'theme', 'accent', 'model_provider', 'model_name', 'model_base_url', 'model_api_key'])]
 #[Hidden(['password', 'remember_token', 'model_api_key', 'github_credentials', 'profile_photo_path'])]
 class User extends Authenticatable
 {
+    public const ROLES = ['admin', 'operator'];
+
     public const ACCENTS = ['teal', 'blue', 'terracotta', 'indigo', 'graphite'];
 
     public const DEFAULT_ACCENT = 'teal';
 
     /** @use HasFactory<UserFactory> */
-    use HasFactory, Notifiable;
+    use HasFactory, HasRoles, Notifiable;
 
     public function initials(): string
     {

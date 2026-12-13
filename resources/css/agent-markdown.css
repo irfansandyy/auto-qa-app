@@ -191,3 +191,528 @@
     font-weight: 600;
     color: var(--text);
 }
+
+/* ==========================================================================
+   Repair Summary & Model Diagnosis Markdown Surfaces
+   ========================================================================== */
+.repair-outcome-lead {
+    margin: 0 0 12px;
+    font-size: 0.875rem;
+    line-height: 1.55;
+    color: var(--text);
+    max-width: 72ch;
+}
+
+.repair-diagnosis {
+    margin: 0 0 14px;
+}
+
+.repair-diagnosis-label {
+    margin: 0 0 6px;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.repair-diagnosis-body,
+.changes-diagnosis-body,
+.report-summary-body {
+    font-size: 0.875rem;
+    line-height: 1.6;
+    color: var(--text);
+    max-width: 72ch;
+}
+
+.changes-diagnosis-body {
+    max-width: none;
+    width: 100%;
+}
+
+.report-summary-body {
+    max-width: none;
+    margin-bottom: 10px;
+}
+
+.repair-diagnosis-body ol,
+.changes-diagnosis-body ol,
+.report-summary-body ol {
+    margin: 10px 0 6px;
+}
+
+.repair-diagnosis-body ol + ul,
+.changes-diagnosis-body ol + ul,
+.report-summary-body ol + ul {
+    margin-top: 4px;
+    margin-bottom: 10px;
+    padding-inline-start: 28px;
+}
+
+.repair-diagnosis-body p,
+.report-summary-body p,
+.changes-evidence-section .changes-diagnosis-body p {
+    color: var(--text);
+}
+
+.changes-evidence-section .changes-diagnosis-body p {
+    max-width: none;
+}
+
+/* ==========================================================================
+   Collapsible Run Sections (The Engineering Ledger)
+   ========================================================================== */
+.run-sections-toggle-all {
+    margin-inline-start: auto;
+    font-weight: 500;
+}
+
+.run-meta .text-link + .run-sections-toggle-all {
+    margin-inline-start: 0;
+}
+
+.run-collapsible-section {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    margin-top: 16px;
+}
+
+.run-collapsible-section[data-collapsed="true"] {
+    padding-bottom: 0;
+}
+
+.run-section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 12px;
+    flex-wrap: wrap;
+}
+
+.run-section-heading {
+    margin: 0;
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--summary-text);
+}
+
+.finding-section .run-section-heading {
+    margin-bottom: 0;
+}
+
+.run-section-toggle {
+    display: flex;
+    align-items: center;
+    gap: 10px 12px;
+    flex-wrap: wrap;
+    width: 100%;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--summary-text);
+    font-size: 0.875rem;
+    font-weight: 600;
+    line-height: 1.4;
+    text-align: start;
+    cursor: pointer;
+}
+
+.run-section-toggle:hover {
+    color: var(--text);
+}
+
+.run-section-toggle:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+}
+
+.run-section-title {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: inherit;
+}
+
+.run-section-meta {
+    margin-inline-start: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.75rem;
+    font-weight: 400;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.run-section-chevron {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    margin-inline-start: auto;
+    color: var(--muted);
+    transform: rotate(180deg);
+}
+
+.run-section-meta + .run-section-chevron {
+    margin-inline-start: 0;
+}
+
+.run-collapsible-section[data-collapsed="true"] .run-section-chevron {
+    transform: rotate(0deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .run-section-chevron {
+        transition: transform 160ms var(--ease-out);
+    }
+}
+
+.run-section-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    flex: 0 0 auto;
+}
+
+.run-section-chevron-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: 16px;
+    min-width: 16px;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+}
+
+.run-section-chevron-trigger .run-section-chevron {
+    margin-inline-start: 0;
+}
+
+.run-section-body {
+    padding-top: 8px;
+}
+
+.run-section-body[hidden] {
+    padding-top: 0;
+}
+
+.run-timeline-section .run-timeline {
+    margin-top: 4px;
+}
+
+.browser-activity.run-collapsible-section .run-section-body {
+    display: grid;
+    gap: 6px;
+}
+
+.browser-activity.run-collapsible-section .browser-frame {
+    margin-top: 6px;
+}
+
+.pr-result-top {
+    margin-top: 14px;
+}
+
+.repair-verification-ledger {
+    display: grid;
+    margin: 10px 0 0;
+    border-top: 1px solid var(--border);
+}
+
+.repair-verification-ledger > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.repair-verification-ledger dt {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 220px;
+    overflow-wrap: anywhere;
+}
+
+.repair-verification-ledger dd {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    flex-shrink: 0;
+}
+
+.verification-gate-title,
+.verification-gate-title-code {
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--text);
+}
+
+.verification-gate-title-code {
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+}
+
+.verification-gate-cmd {
+    font-size: 0.75rem;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
+
+.verification-gate-duration {
+    font-size: 0.75rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.verification-earlier-details {
+    margin-top: 10px;
+}
+
+.verification-earlier-details > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 40px;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--muted);
+}
+
+.verification-earlier-details > summary:hover {
+    color: var(--text);
+}
+
+.repair-verification-ledger-muted {
+    opacity: 0.85;
+}
+
+/* ==========================================================================
+   Help Center (Read Mode — The Engineering Ledger)
+   ========================================================================== */
+.help-center {
+    display: grid;
+    gap: 20px;
+}
+
+.help-search-bar {
+    position: relative;
+    max-width: 520px;
+}
+
+.help-search-bar input {
+    width: 100%;
+    padding-inline-start: 38px;
+}
+
+.help-search-icon {
+    position: absolute;
+    inset-inline-start: 11px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 18px;
+    height: 18px;
+    color: var(--muted);
+    pointer-events: none;
+}
+
+.help-layout {
+    display: grid;
+    grid-template-columns: minmax(210px, 248px) minmax(0, 1fr);
+    gap: 24px 32px;
+    align-items: start;
+    border-top: 1px solid var(--border);
+    padding-top: 20px;
+}
+
+.help-topic-nav {
+    display: grid;
+    gap: 2px;
+    position: sticky;
+    top: 20px;
+}
+
+.help-topic-btn {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--muted);
+    font-size: 0.875rem;
+    font-weight: 500;
+    text-align: start;
+    cursor: pointer;
+}
+
+.help-topic-btn:hover {
+    background: var(--surface-soft);
+    color: var(--text);
+}
+
+.help-topic-btn.is-active {
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-weight: 600;
+}
+
+.help-topic-btn:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+}
+
+.help-no-matches {
+    padding: 8px 12px;
+}
+
+.help-mobile-picker {
+    display: none;
+    gap: 6px;
+}
+
+.help-mobile-picker label {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--field-label);
+}
+
+.help-article-column {
+    min-width: 0;
+}
+
+.help-article {
+    display: grid;
+    gap: 22px;
+    max-width: 74ch;
+}
+
+.help-article-header {
+    display: grid;
+    gap: 6px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+}
+
+.help-article-header h2 {
+    font-size: 1.25rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: var(--text);
+}
+
+.help-article-summary {
+    font-size: 0.9375rem;
+    line-height: 1.55;
+    color: var(--muted);
+}
+
+.help-section {
+    display: grid;
+    gap: 10px;
+}
+
+.help-section h3 {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.help-section p {
+    font-size: 0.875rem;
+    line-height: 1.65;
+    color: var(--text);
+}
+
+.help-steps {
+    display: grid;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.help-steps > li {
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+}
+
+.help-steps > li:first-child {
+    padding-top: 0;
+    border-top: 0;
+}
+
+.help-steps strong {
+    display: block;
+    margin-bottom: 4px;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.help-steps p {
+    color: var(--muted);
+}
+
+.help-definition-list {
+    display: grid;
+    margin: 0;
+    border-top: 1px solid var(--border);
+}
+
+.help-definition-list > div {
+    display: grid;
+    grid-template-columns: minmax(150px, 210px) minmax(0, 1fr);
+    gap: 6px 20px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.help-definition-list dt {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.help-definition-list dd {
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.6;
+    color: var(--muted);
+}
+
+.help-topic-actions {
+    padding-top: 6px;
+}
+
+@media (max-width: 820px) {
+    .help-layout {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+    }
+
+    .help-topic-nav {
+        display: none;
+    }
+
+    .help-mobile-picker {
+        display: grid;
+    }
+
+    .help-definition-list > div {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 4px;
+    }
+}

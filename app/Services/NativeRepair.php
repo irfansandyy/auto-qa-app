@@ -1458,8 +1458,10 @@ PROMPT;
             }
         }
 
+        $normalizedDiagnosis = trim((string) preg_replace("/\n{3,}/", "\n\n", str_replace(["\r\n", "\r"], "\n", $diagnosis)));
+
         $this->decision = [
-            'diagnosis' => Str::squish($diagnosis),
+            'diagnosis' => $normalizedDiagnosis,
             'finding_ids' => array_values(array_intersect($this->findingIds($arguments, allowEmpty: true), $this->attempted)),
             'unfixable_findings' => $unfixable,
         ];

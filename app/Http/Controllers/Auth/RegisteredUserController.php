@@ -13,6 +13,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rules;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use Spatie\Permission\Models\Role;
 
 class RegisteredUserController extends Controller
 {
@@ -50,6 +51,9 @@ class RegisteredUserController extends Controller
             'email' => $validated['email'],
             'password' => Hash::make($validated['password']),
         ]);
+
+        // Akun pertama menjadi admin, sisanya operator.
+        $user->assignRole(Role::findOrCreate(User::count() === 1 ? 'admin' : 'operator', 'web'));
 
         event(new Registered($user));
 

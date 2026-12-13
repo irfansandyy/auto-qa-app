@@ -163,4 +163,134 @@ class RunResultsTest extends TestCase
             ->assertDontSee('private-placeholder!')
             ->assertDontSee('The review has finished. See the findings and the coverage for each check.');
     }
+
+    public function test_run_repair_summary_renders_markdown_diagnosis_and_collapsible_sections(): void
+    {
+        $this->withoutVite();
+        $user = User::factory()->create();
+        $project = Project::factory()->for($user)->create();
+        $run = QaRun::factory()->for($project)->create([
+            'status' => 'suggestion_ready',
+            'report' => [
+                'summary' => 'Verified **all** fixes across `/dashboard` and `/login`.',
+                'diagnosis' => 'Completed repairs: 1. **Dashboard JS (`public/dashboard.js`)**: - Normalized `applyFilters()`. 2. **CSS (`public/dashboard.css`)**: - Fixed contrast.',
+                'audit' => [
+                    'sectors' => ['ui' => ['status' => 'reviewed', 'checks' => [], 'findings_count' => 1]],
+                ],
+            ],
+            'patch_files' => ['public/dashboard.js' => 'console.log(1);'],
+        ]);
+        $run->steps()->create([
+            'sequence' => 1,
+            'kind' => 'observe',
+            'summary' => 'Checked dashboard.',
+            'data' => [],
+        ]);
+        $run->findings()->create([
+            'title' => 'Search filter is case-sensitive',
+            'severity' => 'medium',
+            'status' => 'observed',
+            'expected' => 'Case-insensitive matching.',
+            'actual' => 'Missed uppercase titles.',
+            'evidence' => ['sector' => 'ui'],
+        ]);
+
+        $response = $this->actingAs($user)->get(route('dashboard'));
+
+        $response->assertOk()
+            ->assertSee('Collapse all sections')
+            ->assertSee('data-run-section="report-summary"', false)
+            ->assertSee('data-run-section="repair-summary"', false)
+            ->assertSee('data-run-section="sector-coverage"', false)
+            ->assertSee('data-run-section="findings"', false)
+            ->assertSee('data-run-section="timeline"', false)
+            ->assertSee('Verified <strong>all</strong> fixes across <code>/dashboard</code> and <code>/login</code>.', false)
+            ->assertSee('<strong>Dashboard JS (<code>public/dashboard.js</code>)</strong>', false)
+            ->assertSee('<ul><li>Normalized <code>applyFilters()</code>.</li></ul>', false)
+            ->assertSee('<ol start="2"><li><strong>CSS (<code>public/dashboard.css</code>)</strong>:</li></ol>', false)
+            ->assertDontSee('**Dashboard JS');
+    }
+
+    public function test_sandbox_verification_results_use_collapsible_section_and_draft_pr_banner_appears_at_top(): void
+    {
+        $this->withoutVite();
+        $user = User::factory()->create();
+        $project = Project::factory()->for($user)->create([
+            'repository_url' => 'https://github.com/example/workspace',
+        ]);
+        $patchFiles = ['public/dashboard.js' => 'console.log(1);'];
+        $finalDigest = hash('sha256', json_encode($patchFiles, JSON_THROW_ON_ERROR));
+
+        QaRun::factory()->for($project)->create([
+            'status' => 'ready_for_review',
+            'pr_url' => 'https://github.com/example/workspace/pull/7',
+            'patch_files' => $patchFiles,
+            'verification' => [
+                'status' => 'sandbox_passed',
+                'sandbox_verified' => true,
+                'message' => 'All 2 interactive sandbox check(s) passed against the final proposed repair.',
+                'sandbox_checks' => [
+                    ['command' => 'composer audit', 'ok' => false, 'digest' => 'old-digest', 'summary' => '| Reported at | 2026-11-04T10:45:07+00:00 | | +--------+--------+'],
+                    ['command' => 'vendor/bin/phpunit', 'ok' => true, 'digest' => $finalDigest, 'summary' => 'OK (8 tests, 101 assertions)'],
+                    ['command' => 'node --check public/dashboard.js', 'ok' => true, 'digest' => $finalDigest, 'summary' => 'exit 0'],
+                ],
+            ],
+            'report' => [
+                'publication_state' => 'draft',
+                'patch_repository' => $project->repository_url,
+                'diagnosis' => '1. **Dashboard JS**: - Fixed filter.',
+            ],
+        ]);
+
+        $response = $this->actingAs($user)->get(route('dashboard'));
+
+        $response->assertOk()
+            ->assertSee('data-run-section="verification-results"', false)
+            ->assertSee('All 2 interactive sandbox check(s) passed against the final proposed repair.')
+            ->assertSee('vendor/bin/phpunit')
+            ->assertSee('OK (8 tests, 101 assertions)')
+            ->assertSee('node --check public/dashboard.js')
+            ->assertSee('Earlier pre-fix check (1)')
+            ->assertDontSee('+--------+--------+')
+            ->assertDontSee('Verification did not establish that the repair was ready to publish.')
+            ->assertDontSee('No result')
+            ->assertSeeInOrder([
+                'Draft pull request ready',
+                'Repair summary',
+                'Verification results',
+            ]);
+    }
+
+    public function test_merged_pull_request_hides_draft_banner_and_source_revision_appears_before_rule_sections(): void
+    {
+        $this->withoutVite();
+        $user = User::factory()->create();
+        $project = Project::factory()->for($user)->create([
+            'repository_url' => 'https://github.com/example/workspace',
+        ]);
+        QaRun::factory()->for($project)->create([
+            'status' => 'ready_for_review',
+            'pr_url' => 'https://github.com/example/workspace/pull/8',
+            'report' => [
+                'publication_state' => 'merged',
+                'patch_repository' => $project->repository_url,
+                'source_reference' => ['sha' => str_repeat('a', 40), 'branch' => 'main', 'origin' => 'github_latest'],
+                'rule_results' => [
+                    ['id' => 'SEC-001', 'version' => '1.0', 'title' => 'Security headers', 'status' => 'passed', 'evidence' => [], 'finding_ids' => []],
+                ],
+                'rule_guide' => [
+                    ['id' => 'UI-001', 'title' => 'Contrast check'],
+                ],
+            ],
+        ]);
+
+        $this->actingAs($user)->get(route('dashboard'))->assertOk()
+            ->assertDontSee('Draft pull request ready')
+            ->assertDontSee('Review draft PR')
+            ->assertSeeInOrder([
+                'Source revision',
+                'Rule results and evidence',
+                'Reference rules for this run',
+            ]);
+    }
 }

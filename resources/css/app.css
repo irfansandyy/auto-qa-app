@@ -933,7 +933,7 @@ summary::-webkit-details-marker { display: none; }
 .history-item strong { display: block; font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .history-item > span:first-child > span { display: block; margin-top: 3px; font-size: 0.75rem; color: var(--muted); }
 .history-item .history-time { font-variant-numeric: tabular-nums; }
-.history-status { display: inline-flex; align-items: flex-start; justify-content: flex-start; gap: 6px; max-width: 108px; color: var(--history-status); font-size: 0.75rem; line-height: 1.35; padding-top: 2px; text-align: start; flex-shrink: 0; }
+.history-status { display: inline-flex; align-items: flex-start; justify-content: flex-start; gap: 6px; width: 108px; color: var(--history-status); font-size: 0.75rem; line-height: 1.35; padding-top: 2px; text-align: start; flex-shrink: 0; }
 .history-indicator { flex: 0 0 6px; width: 6px; height: 6px; margin-top: 5px; border-radius: 50%; background: var(--primary); }
 .history-indicator-finished { background: var(--success); }
 .history-indicator-attention { background: var(--danger); }
@@ -1197,15 +1197,15 @@ summary::-webkit-details-marker { display: none; }
 .agent-item-detail-error { color: var(--danger); font-weight: 500; }
 .agent-duration { color: var(--muted); font-variant-numeric: tabular-nums; }
 
-.browser-activity { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-soft); margin: 16px 0 22px; min-width: 0; }
-.browser-activity-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; padding: 14px 16px; }
-.browser-stage { margin-top: 4px; color: var(--muted); font-size: 0.8125rem; line-height: 1.55; }
-.browser-frame-link { min-height: 36px; }
-.browser-frame { margin: 0; min-width: 0; border-top: 1px solid var(--border); }
+.browser-activity { border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; margin: 16px 0 0; padding: 12px 0 0; min-width: 0; }
+.browser-activity-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; padding: 0; }
+.browser-stage { margin: 0; color: var(--muted); font-size: 0.8125rem; line-height: 1.55; max-width: 72ch; }
+.browser-frame-link { font-size: 0.8125rem; min-height: 36px; display: inline-flex; align-items: center; }
+.browser-frame { margin: 12px 0 0; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-soft); overflow: hidden; }
 .browser-frame img, .browser-frame-empty { width: 100%; aspect-ratio: 16 / 9; min-height: 144px; max-height: 432px; background: var(--background); }
 .browser-frame img { display: block; object-fit: contain; }
-.browser-frame figcaption { padding: 10px 16px; color: var(--muted); font-size: 0.75rem; }
-.browser-frame-empty { display: grid; justify-items: center; align-content: center; gap: 8px; padding: 18px; color: var(--muted); border-radius: 0 0 var(--radius) var(--radius); text-align: center; font-size: 0.8125rem; }
+.browser-frame figcaption { padding: 10px 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.75rem; }
+.browser-frame-empty { display: grid; justify-items: center; align-content: center; gap: 8px; padding: 18px; color: var(--muted); border-radius: var(--radius-sm); text-align: center; font-size: 0.8125rem; }
 
 .run-timeline { display: grid; gap: 0; padding: 0; margin: 16px 0 12px; list-style: none; }
 .run-timeline > li { display: flex; position: relative; gap: 14px; padding: 0 0 20px 1px; }
@@ -1362,7 +1362,7 @@ pre { display: block; margin: 8px 0 0; padding: 14px; white-space: pre-wrap; ove
 .project-form-card .section-heading { border-bottom: 1px solid var(--border); margin-bottom: 20px; }
 .guide-callout { background: var(--surface-soft); padding: 14px 16px; border-radius: var(--radius-sm); border: 1px solid var(--border); color: var(--help-text); font-size: 0.8125rem; line-height: 1.65; }
 .guide-callout strong { color: var(--help-strong); }
-.advanced-fields { border-top: 1px solid var(--border); padding-top: 14px; }
+.advanced-fields:not(.qa-test-account) { border-top: 1px solid var(--border); padding-top: 14px; }
 .advanced-fields .form-stack { padding-top: 12px; }
 
 .qa-rulebook { min-width: 0; border-inline: 0; border-radius: 0; background: transparent; }

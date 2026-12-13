@@ -57,6 +57,10 @@ return [
         'passed' => 'All verification checks passed.',
         'incomplete' => 'Verification did not establish that the repair was ready to publish.',
     ],
+    'sandbox' => [
+        'files_checked' => '{1} 1 file checked|[2,*] :count files checked',
+        'earlier_attempts' => '{1} Earlier pre-fix check (1)|[2,*] Earlier pre-fix checks (:count)',
+    ],
     'gates' => [
         'baseline_suite' => 'Existing tests on original code',
         'baseline_regression_assertion' => 'Issue reproduced on original code',

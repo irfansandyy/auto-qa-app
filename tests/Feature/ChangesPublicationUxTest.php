@@ -268,4 +268,43 @@ class ChangesPublicationUxTest extends TestCase
             @unlink($path);
         }
     }
+
+    public function test_changes_page_renders_model_diagnosis_as_sanitized_markdown(): void
+    {
+        $this->withoutVite();
+        $owner = User::factory()->create();
+        $sha = str_repeat('e', 40);
+        $project = Project::factory()->for($owner)->local()->create([
+            'repository_url' => 'https://github.com/demo/markdown-app',
+            'deployed_sha' => $sha,
+            'base_branch' => 'main',
+        ]);
+        app(RepositoryAccess::class)->grant($owner, 'demo/markdown-app', write: true);
+
+        $run = QaRun::factory()->for($project)->create([
+            'run_mode' => QaRun::CHECK_AND_FIX,
+            'status' => 'suggestion_ready',
+            'base_sha' => $sha,
+            'patch_files' => [
+                'public/dashboard.js' => "function applyFilters() { return true; }\n",
+            ],
+            'report' => [
+                'patch_repository' => $project->repository_url,
+                'base_branch' => 'main',
+                'diagnosis' => 'Verified fixes: 1. **Dashboard JavaScript (`public/dashboard.js`)**: - Normalized `.toLowerCase()` in `applyFilters()`.',
+            ],
+        ]);
+
+        $github = $this->mock(GitHubAppClient::class);
+        $github->shouldReceive('readWorkspaceFile')->andReturn(['content' => "function applyFilters() { return false; }\n"]);
+
+        Livewire::actingAs($owner)->test(RepositoryWorkspace::class, [
+            'section' => 'changes',
+            'projectId' => $project->id,
+            'runId' => $run->id,
+        ])
+            ->assertSeeHtml('<strong>Dashboard JavaScript (<code>public/dashboard.js</code>)</strong>')
+            ->assertSeeHtml('<li>Normalized <code>.toLowerCase()</code> in <code>applyFilters()</code>.</li>')
+            ->assertDontSee('**Dashboard JavaScript');
+    }
 }

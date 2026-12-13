@@ -26,20 +26,3 @@
         @endif
     </dl>
 @endif
-
-@if (is_array($runRuleGuide = $run->report['rule_guide'] ?? null) && $runRuleGuide !== [])
-    <details class="result-details run-rule-reference">
-        <summary>
-            <span>{{ __('dashboard-panels.runs.rule_reference') }}</span>
-            <x-icon name="expand-more" class="dropdown-indicator" />
-        </summary>
-        <p class="field-hint">{{ __('dashboard-panels.runs.rule_reference_help') }}</p>
-        <ul>
-            @foreach ($runRuleGuide as $rule)
-                @if (is_array($rule) && is_string($rule['id'] ?? null) && is_string($rule['title'] ?? null))
-                    <li><code>{{ $rule['id'] }}</code> <span lang="en">{{ $rule['title'] }}</span></li>
-                @endif
-            @endforeach
-        </ul>
-    </details>
-@endif
