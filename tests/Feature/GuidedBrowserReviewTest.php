@@ -92,6 +92,53 @@ class GuidedBrowserReviewTest extends TestCase
         $this->assertSame(3, $result['budget']['steps']);
     }
 
+    public function test_username_only_account_is_signed_in_by_the_harness_and_kept_out_of_model_context(): void
+    {
+        $project = Project::factory()->create(['website_url' => 'https://demo.example.test/login']);
+        $credentials = ['username' => 'fixture-operator', 'password' => 'fixture-secret-93!'];
+        $run = QaRun::factory()->for($project)->create([
+            'qa_sectors' => ['ui', 'ux'],
+            'target_credentials' => $credentials,
+        ]);
+        $form = ['url' => $project->website_url, 'elements' => [
+            ['id' => 'e1-1', 'tag' => 'input', 'type' => 'text', 'name' => 'username', 'label' => 'Login'],
+            ['id' => 'e1-2', 'tag' => 'input', 'type' => 'password', 'label' => 'Password'],
+            ['id' => 'e1-3', 'tag' => 'button', 'type' => 'submit', 'label' => 'Sign in'],
+        ]];
+        $dashboard = ['url' => 'https://demo.example.test/dashboard', 'document_status' => 200, 'text' => 'Welcome', 'elements' => []];
+        $browser = $this->mock(BrowserWorker::class);
+        $browser->shouldReceive('startGuided')->once()->andReturn(['session_id' => 'guided-username', 'snapshot' => $form]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-username', ['tool' => 'fill', 'id' => 'e1-1', 'value' => $credentials['username'], 'sensitive' => true])
+            ->andReturn(['snapshot' => $form]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-username', ['tool' => 'fill', 'id' => 'e1-2', 'value' => $credentials['password'], 'sensitive' => true])
+            ->andReturn(['snapshot' => $form]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-username', ['tool' => 'click', 'id' => 'e1-3'])
+            ->andReturn(['snapshot' => $dashboard]);
+        $browser->shouldReceive('act')->once()->ordered()->with('guided-username', ['tool' => 'inspect_page'])
+            ->andReturn(['snapshot' => $dashboard]);
+        $browser->shouldReceive('guidedEvents')->once()->with('guided-username')->andReturn([]);
+        $browser->shouldReceive('close')->once()->with('guided-username')->andReturn(['artifacts' => []]);
+
+        $model = $this->mock(ModelClient::class);
+        $model->shouldReceive('forUser')->once()->andReturnSelf();
+        $model->shouldReceive('toolTurn')->once()->andReturnUsing(function (string $system, string $initial) use ($credentials): array {
+            $this->assertStringNotContainsString($credentials['username'], $initial);
+            $this->assertStringNotContainsString($credentials['password'], $initial);
+            $this->assertStringContainsString('"configured_fields":["username","password"]', $initial);
+
+            return ['assistant' => 'username-turn', 'calls' => [
+                ['id' => 'u1', 'name' => 'inspect_page', 'arguments' => []],
+                ['id' => 'u2', 'name' => 'finish_qa', 'arguments' => ['summary' => 'Signed in with the username account.']],
+            ]];
+        });
+
+        $result = app(GuidedBrowserReview::class)->review($run, fn () => null, fn () => null);
+
+        $this->assertSame('Sign in with the test account', $result['scenarios'][0]['title']);
+        $this->assertSame('passed', $result['scenarios'][0]['status']);
+        $this->assertSame('Signed in with the username account.', $result['summary']);
+    }
+
     public function test_model_failure_keeps_partial_evidence_and_closes_the_browser(): void
     {
         $run = QaRun::factory()->create(['qa_sectors' => ['ui']]);

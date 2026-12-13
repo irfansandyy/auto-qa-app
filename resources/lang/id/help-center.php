@@ -81,6 +81,7 @@ return [
                     'items' => [
                         ['term' => 'Gunakan akun tersimpan', 'detail' => 'Menyimpan kredensial uji terenkripsi pada proyek agar tidak perlu diisi ulang setiap pengujian. Kata sandi dan kolom rahasia tidak pernah ditampilkan kembali dalam teks biasa.'],
                         ['term' => 'Gunakan akun sementara', 'detail' => 'Hanya dipakai untuk satu pengujian dan langsung dikosongkan dari formulir setelah pengujian masuk antrean.'],
+                        ['term' => 'Email atau username', 'detail' => 'TRACE dapat masuk menggunakan email, username, atau keduanya. Kosongkan kolom yang tidak dipakai formulir masuk.'],
                         ['term' => 'Kolom masuk tambahan', 'detail' => 'Tambahkan kolom ekstra (seperti Workspace ID, Tenant, atau OTP/PIN) dengan tipe Teks atau Rahasia. Label seperti password, token, secret, atau API key otomatis ditetapkan sebagai Rahasia.'],
                     ],
                 ],

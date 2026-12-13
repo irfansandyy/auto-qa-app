@@ -605,6 +605,9 @@ PROMPT;
         if (is_string($credentials['email'] ?? null) && $credentials['email'] !== '') {
             $configuredFields[] = 'email';
         }
+        if (is_string($credentials['username'] ?? null) && $credentials['username'] !== '') {
+            $configuredFields[] = 'username';
+        }
         if (is_string($credentials['password'] ?? null) && $credentials['password'] !== '') {
             $configuredFields[] = 'password';
         }
@@ -1439,16 +1442,22 @@ PROMPT;
             }
             $snapshot = $this->browser->act($session, ['tool' => 'click', 'id' => $link['id']])['snapshot'];
         }
-        foreach (['email', 'password'] as $kind) {
+        $hasUsername = is_string($credentials['username'] ?? null) && $credentials['username'] !== '';
+        $filled = [];
+        foreach (['email', 'username', 'password'] as $kind) {
             if (! isset($credentials[$kind])) {
                 continue;
             }
             $assertActive();
-            $field = $this->input($snapshot, $kind);
+            $field = $this->input($snapshot, $kind, $kind !== 'email' || ! $hasUsername);
             if ($field === null || $this->loginControl($snapshot, ['button', 'input']) === null) {
                 throw new RuntimeException('A supported sign-in form was not visible on the target.');
             }
+            if (isset($filled[$field['id']])) {
+                continue;
+            }
             $snapshot = $this->browser->act($session, ['tool' => 'fill', 'id' => $field['id'], 'value' => $credentials[$kind], 'sensitive' => true])['snapshot'];
+            $filled[$field['id']] = true;
         }
         foreach ($credentials['fields'] ?? [] as $custom) {
             $assertActive();
@@ -1492,37 +1501,79 @@ PROMPT;
 
     private function loginControl(array $snapshot, array $tags): ?array
     {
-        return collect($snapshot['elements'] ?? [])->first(fn (array $element): bool => in_array($element['tag'] ?? '', $tags, true)
-            && ! ($element['disabled'] ?? false)
-            && preg_match('/\A(?:sign[ -]?in|log[ -]?in|masuk)(?:\s+(?:to\b.*|ke\b.*))?\z/i', $this->label($element)) === 1);
+        return collect($snapshot['elements'] ?? [])->first(function (array $element) use ($tags): bool {
+            if (! in_array($element['tag'] ?? '', $tags, true) || ($element['disabled'] ?? false)) {
+                return false;
+            }
+            if (($element['tag'] ?? '') === 'input'
+                && ! in_array(strtolower((string) ($element['type'] ?? '')), ['submit', 'button', 'reset', 'image'], true)) {
+                return false;
+            }
+
+            return preg_match('/\A(?:sign[ -]?in|log[ -]?in|masuk)(?:\s+(?:to\b.*|ke\b.*))?\z/i', $this->label($element)) === 1;
+        });
     }
 
-    private function input(array $snapshot, string $kind): ?array
+    private function input(array $snapshot, string $kind, bool $allowUsernameFallback = true): ?array
     {
         $elements = collect($snapshot['elements'] ?? [])->filter(fn (array $element): bool => ($element['tag'] ?? '') === 'input'
             && ! ($element['disabled'] ?? false));
         $exact = $elements->first(fn (array $element): bool => ($element['type'] ?? '') === $kind);
-        if ($exact !== null || $kind !== 'email') {
+        if ($exact !== null || ! in_array($kind, ['email', 'username'], true)) {
             return $exact;
         }
+        if ($kind === 'username') {
+            return $elements->first(fn (array $element): bool => $this->usernameInput($element));
+        }
 
-        return $elements->first(function (array $element): bool {
+        return $elements->first(function (array $element) use ($allowUsernameFallback): bool {
             $type = strtolower((string) ($element['type'] ?? ''));
             if (! in_array($type, ['', 'text', 'tel', 'search'], true)) {
                 return false;
             }
             $autocomplete = trim((string) ($element['autocomplete'] ?? ''));
-            if (preg_match('/^(?:email|username)$/i', $autocomplete) === 1) {
+            if (preg_match('/^email$/i', $autocomplete) === 1) {
                 return true;
             }
             foreach ([$this->label($element), $element['placeholder'] ?? '', $element['name'] ?? ''] as $hint) {
-                if (is_string($hint) && preg_match('/(?:^|[\W_])(?:e[- ]?mail|username|user[-_ ]?name|login|nama pengguna|akun)(?:$|[\W_])/iu', $hint) === 1) {
+                if (! is_string($hint) || preg_match('/(?:^|[\W_])e[- ]?mail(?:$|[\W_])/iu', $hint) !== 1) {
+                    continue;
+                }
+
+                return true;
+            }
+            if (! $allowUsernameFallback) {
+                return false;
+            }
+            if (preg_match('/^username$/i', $autocomplete) === 1) {
+                return true;
+            }
+            foreach ([$this->label($element), $element['placeholder'] ?? '', $element['name'] ?? ''] as $hint) {
+                if (is_string($hint) && preg_match('/(?:^|[\W_])(?:username|user[-_ ]?name|login|nama pengguna|akun)(?:$|[\W_])/iu', $hint) === 1) {
                     return true;
                 }
             }
 
             return false;
         });
+    }
+
+    private function usernameInput(array $element): bool
+    {
+        $type = strtolower((string) ($element['type'] ?? ''));
+        if (! in_array($type, ['', 'text', 'email', 'tel', 'search'], true)) {
+            return false;
+        }
+        if (preg_match('/^username$/i', trim((string) ($element['autocomplete'] ?? ''))) === 1) {
+            return true;
+        }
+        foreach ([$this->label($element), $element['placeholder'] ?? '', $element['name'] ?? ''] as $hint) {
+            if (is_string($hint) && preg_match('/(?:^|[\W_])(?:username|user[-_ ]?name|login|nama pengguna|akun)(?:$|[\W_])/iu', $hint) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function label(array $element): string

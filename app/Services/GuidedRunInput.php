@@ -12,9 +12,10 @@ final class GuidedRunInput
 
     public const MAX_EXTRA_FIELDS = 6;
 
-    public static function testAccount(#[SensitiveParameter] string $email, #[SensitiveParameter] string $password, #[SensitiveParameter] array $fields, #[SensitiveParameter] array $previous = [], bool $removePassword = false): ?array
+    public static function testAccount(#[SensitiveParameter] string $email, #[SensitiveParameter] string $password, #[SensitiveParameter] array $fields, #[SensitiveParameter] array $previous = [], bool $removePassword = false, #[SensitiveParameter] string $username = ''): ?array
     {
         $email = trim($email);
+        $username = trim($username);
         $previousFields = array_column($previous['fields'] ?? [], null, 'label');
         $password = $password === '' && ! $removePassword ? ($previous['password'] ?? '') : $password;
         $fields = array_map(function ($field) use ($previousFields) {
@@ -32,19 +33,20 @@ final class GuidedRunInput
             return $field;
         }, $fields);
         Validator::make(
-            ['testEmail' => $email, 'testPassword' => $password, 'testFields' => $fields],
-            ['testEmail' => ['nullable', Rule::requiredIf($fields === [] && $password !== ''), 'email:rfc', 'max:254'],
-                'testPassword' => ['nullable', Rule::requiredIf($fields === [] && $email !== ''), 'max:512'],
+            ['testEmail' => $email, 'testUsername' => $username, 'testPassword' => $password, 'testFields' => $fields],
+            ['testEmail' => ['nullable', 'email:rfc', 'max:254'],
+                'testUsername' => ['nullable', 'string', 'max:254', Rule::requiredIf($fields === [] && $password !== '' && $email === '')],
+                'testPassword' => ['nullable', Rule::requiredIf($fields === [] && ($email !== '' || $username !== '')), 'max:512'],
                 'testFields' => ['array', 'list', 'max:'.self::MAX_EXTRA_FIELDS],
                 'testFields.*' => ['array:label,value,type'],
                 'testFields.*.label' => ['required', 'string', 'max:160', 'distinct:ignore_case'],
                 'testFields.*.value' => ['required', 'string', 'max:512'],
                 'testFields.*.type' => ['required', Rule::in(['text', 'secret'])]],
             [],
-            ['testEmail' => __('qa-workflow.test_email'), 'testPassword' => __('qa-workflow.test_password'), 'testFields' => __('qa-workflow.test_fields'),
+            ['testEmail' => __('qa-workflow.test_email'), 'testUsername' => __('qa-workflow.test_username'), 'testPassword' => __('qa-workflow.test_password'), 'testFields' => __('qa-workflow.test_fields'),
                 'testFields.*.label' => __('qa-workflow.test_field_label'), 'testFields.*.value' => __('qa-workflow.test_field_value')],
         )->validate();
-        $account = array_filter(['email' => $email, 'password' => $password, 'fields' => $fields]);
+        $account = array_filter(['email' => $email, 'username' => $username, 'password' => $password, 'fields' => $fields]);
 
         return $account ?: null;
     }
@@ -56,6 +58,7 @@ final class GuidedRunInput
         }
 
         return [
+            'username' => $account['username'] ?? '',
             'email' => $account['email'] ?? '',
             'passwordSaved' => isset($account['password']),
             'fields' => array_map(function (array $field): array {
@@ -80,7 +83,7 @@ final class GuidedRunInput
     public static function secrets(array $credentials): array
     {
         return array_values(array_filter([
-            $credentials['email'] ?? null, $credentials['password'] ?? null, ...array_column($credentials['fields'] ?? [], 'value'),
+            $credentials['email'] ?? null, $credentials['username'] ?? null, $credentials['password'] ?? null, ...array_column($credentials['fields'] ?? [], 'value'),
         ], fn ($value): bool => is_string($value) && $value !== ''));
     }
 

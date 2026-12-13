@@ -409,6 +409,49 @@ class DashboardTest extends TestCase
         $this->assertTrue($run->allow_test_writes);
     }
 
+    public function test_a_guided_run_can_use_a_username_and_password_test_account(): void
+    {
+        $operator = User::factory()->create();
+        Project::factory()->for($operator)->create();
+        $username = 'fixture-operator';
+        $password = 'SyntheticFixture#123';
+        Queue::fake([ExecuteQaRun::class]);
+
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->call('startRun', '', $password, [], false, $username)
+            ->assertHasNoErrors()
+            ->assertDontSee($password);
+
+        $run = QaRun::query()->sole();
+        $this->assertSame(['username' => $username, 'password' => $password], $run->target_credentials);
+        $this->assertStringNotContainsString($password, $run->getRawOriginal('target_credentials'));
+        $this->assertArrayNotHasKey('target_credentials', $run->toArray());
+    }
+
+    public function test_a_saved_username_test_account_is_encrypted_and_reused(): void
+    {
+        $operator = User::factory()->create();
+        $project = Project::factory()->for($operator)->create();
+        $username = 'fixture-operator';
+        $password = 'SyntheticFixture#123';
+        Queue::fake([ExecuteQaRun::class]);
+
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->call('saveWebsiteTestAccount', '', $password, [], false, false, $username)
+            ->assertHasNoErrors()
+            ->call('startRun', '', '', [], true)
+            ->assertHasNoErrors()
+            ->assertDontSee($password);
+
+        $saved = $project->fresh();
+        $this->assertSame($username, $saved->website_test_account['username']);
+        $this->assertStringNotContainsString($password, $saved->getRawOriginal('website_test_account'));
+
+        $run = QaRun::query()->sole();
+        $this->assertSame($username, $run->target_credentials['username']);
+        $this->assertSame($password, $run->target_credentials['password']);
+    }
+
     public function test_a_guided_run_rejects_incomplete_credentials_and_unscoped_writes(): void
     {
         $operator = User::factory()->create();
@@ -417,6 +460,8 @@ class DashboardTest extends TestCase
 
         $component = Livewire::actingAs($operator)->test(Dashboard::class)
             ->call('startRun', 'fixture-operator@example.test')->assertHasErrors(['testPassword']);
+
+        $component->call('startRun', '', 'SyntheticFixture#123')->assertHasErrors(['testUsername']);
 
         $component->set('allowTestWrites', true)
             ->call('startRun')->assertHasErrors(['allowTestWrites']);

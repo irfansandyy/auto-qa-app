@@ -177,6 +177,34 @@ class TraceWorkspaceTest extends TestCase
         $this->assertNull($project->fresh()->website_test_account);
     }
 
+    public function test_username_only_test_account_is_saved_and_reused_without_exposing_secrets(): void
+    {
+        Queue::fake([ExecuteQaRun::class]);
+        $operator = User::factory()->create();
+        $project = Project::factory()->for($operator)->create(['repository_url' => null, 'qa_sectors' => ['ux']]);
+        $username = 'qa-operator';
+        $password = 'username-synthetic-password!';
+        $params = ['projectSlug' => $project->slug, 'section' => 'runs'];
+
+        Livewire::actingAs($operator)->test(Dashboard::class, $params)
+            ->call('saveWebsiteTestAccount', '', $password, [], false, false, $username)
+            ->assertHasNoErrors()
+            ->assertSee($username)
+            ->assertDontSee($password);
+
+        $saved = $project->fresh();
+        $this->assertSame($username, $saved->website_test_account['username']);
+        $this->assertStringNotContainsString($password, $saved->getRawOriginal('website_test_account'));
+        $this->assertArrayNotHasKey('website_test_account', $saved->toArray());
+
+        Livewire::actingAs($operator)->test(Dashboard::class, $params)
+            ->call('startRun', '', '', [], true)->assertHasNoErrors();
+
+        $run = $project->runs()->firstOrFail();
+        $this->assertSame($username, $run->target_credentials['username']);
+        $this->assertSame($password, $run->target_credentials['password']);
+    }
+
     public function test_settings_conflicts_preserve_newer_state_and_launch_snapshots_exclude_test_account_values(): void
     {
         Queue::fake();

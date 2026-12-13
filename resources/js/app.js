@@ -606,6 +606,7 @@ document.addEventListener('alpine:init', () => {
         nextFieldId: 0,
         submitting: false,
         accountMode: 'temporary',
+        accountUsername: '',
         accountEmail: '',
         accountPassword: '',
         hasSavedPassword: false,
@@ -676,7 +677,7 @@ document.addEventListener('alpine:init', () => {
                 await this.save();
                 const temporary = this.accountMode === 'temporary';
                 await this.$wire.startRun(temporary ? this.accountEmail : '', temporary ? this.accountPassword : '',
-                    temporary ? this.submittedFields() : [], !temporary);
+                    temporary ? this.submittedFields() : [], !temporary, temporary ? this.accountUsername : '');
             } finally {
                 this.submitting = false;
             }
@@ -698,10 +699,11 @@ document.addEventListener('alpine:init', () => {
 
         setAccountMode(mode) {
             if (this.accountMode === 'temporary' && mode !== 'temporary') {
-                this.temporaryDraft = { email: this.accountEmail, password: this.accountPassword, fields: this.fields };
+                this.temporaryDraft = { username: this.accountUsername, email: this.accountEmail, password: this.accountPassword, fields: this.fields };
             }
             const account = mode === 'edit' ? this.savedAccount() : (mode === 'temporary' ? this.temporaryDraft : null);
             this.accountMode = mode;
+            this.accountUsername = account?.username || '';
             this.accountEmail = account?.email || '';
             this.accountPassword = account?.password || '';
             this.hasSavedPassword = mode === 'edit' && Boolean(account?.passwordSaved);
@@ -710,7 +712,7 @@ document.addEventListener('alpine:init', () => {
             this.fields = (account?.fields || []).map(field => ({
                 ...field, id: this.nextFieldId++, original: mode === 'edit' ? field.label : null,
             }));
-            if (mode === 'edit') this.$nextTick(() => this.$refs.testEmail.focus());
+            if (mode === 'edit') this.$nextTick(() => (this.accountEmail ? this.$refs.testEmail : this.$refs.testUsername)?.focus());
         },
 
         addField() {
@@ -729,7 +731,7 @@ document.addEventListener('alpine:init', () => {
         },
 
         scrubGuidance(value) {
-            const credentials = [this.accountEmail, this.accountPassword, ...this.fields.map(field => field.value)].filter(Boolean);
+            const credentials = [this.accountUsername, this.accountEmail, this.accountPassword, ...this.fields.map(field => field.value)].filter(Boolean);
             for (const credential of credentials) {
                 const escaped = credential.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
                 const pattern = credential.length < 4 ? `(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])` : escaped;
@@ -744,7 +746,7 @@ document.addEventListener('alpine:init', () => {
             this.accountSaved = false;
             try {
                 const saved = await this.$wire.saveWebsiteTestAccount(this.accountEmail, this.accountPassword,
-                    this.submittedFields(), this.accountMode === 'edit', this.removePassword);
+                    this.submittedFields(), this.accountMode === 'edit', this.removePassword, this.accountUsername);
                 if (saved) {
                     this.setAccountMode('saved');
                     this.temporaryDraft = null;

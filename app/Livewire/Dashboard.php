@@ -684,19 +684,19 @@ class Dashboard extends Component
         ], now()->addDays(30));
     }
 
-    public function saveWebsiteTestAccount(#[SensitiveParameter] string $email, #[SensitiveParameter] string $password, #[SensitiveParameter] array $fields, bool $editSaved = false, bool $removePassword = false): bool
+    public function saveWebsiteTestAccount(#[SensitiveParameter] string $email, #[SensitiveParameter] string $password, #[SensitiveParameter] array $fields, bool $editSaved = false, bool $removePassword = false, #[SensitiveParameter] string $username = ''): bool
     {
-        DB::transaction(function () use ($email, $password, $fields, $editSaved, $removePassword): void {
+        DB::transaction(function () use ($email, $username, $password, $fields, $editSaved, $removePassword): void {
             $project = $this->projects()->lockForUpdate()->findOrFail($this->selectedProjectId);
             $saved = $editSaved ? ($project->website_test_account ?? []) : [];
-            $account = GuidedRunInput::testAccount($email, $password, $fields, $saved, $removePassword);
+            $account = GuidedRunInput::testAccount($email, $password, $fields, $saved, $removePassword, $username);
             if ($account === null) {
                 throw ValidationException::withMessages(['testEmail' => __('qa-workflow.test_account_empty')]);
             }
             $this->runGuidance = GuidedRunInput::guidance($this->runGuidance, $account);
             $project->forceFill(['website_test_account' => $account])->save();
         });
-        $this->resetValidation(['testEmail', 'testPassword', 'testFields', 'testFields.*', 'allowTestWrites']);
+        $this->resetValidation(['testEmail', 'testUsername', 'testPassword', 'testFields', 'testFields.*', 'allowTestWrites']);
         $this->dispatch('website-test-account-saved');
 
         return true;
@@ -708,12 +708,12 @@ class Dashboard extends Component
         $project->forceFill(['website_test_account' => null])->save();
         $this->allowTestWrites = false;
         $this->persistRunSetup($project->refresh());
-        $this->resetValidation(['testEmail', 'testPassword', 'testFields', 'testFields.*', 'allowTestWrites']);
+        $this->resetValidation(['testEmail', 'testUsername', 'testPassword', 'testFields', 'testFields.*', 'allowTestWrites']);
 
         return true;
     }
 
-    public function startRun(QaRuleCatalog $catalog, #[SensitiveParameter] string $testEmail = '', #[SensitiveParameter] string $testPassword = '', #[SensitiveParameter] array $testFields = [], bool $useSavedAccount = false): void
+    public function startRun(QaRuleCatalog $catalog, #[SensitiveParameter] string $testEmail = '', #[SensitiveParameter] string $testPassword = '', #[SensitiveParameter] array $testFields = [], bool $useSavedAccount = false, #[SensitiveParameter] string $testUsername = ''): void
     {
         $project = $this->selectedProject();
         if ($duplicate = $project->runs()->where('request_id', $this->runRequestId)->first()) {
@@ -737,7 +737,7 @@ class Dashboard extends Component
         ]);
         $credentials = $useSavedAccount
             ? $project->website_test_account
-            : GuidedRunInput::testAccount($testEmail, $testPassword, $testFields);
+            : GuidedRunInput::testAccount($testEmail, $testPassword, $testFields, [], false, $testUsername);
         if ($useSavedAccount && $credentials === null) {
             throw ValidationException::withMessages(['testEmail' => __('qa-workflow.test_account_changed')]);
         }

@@ -81,6 +81,7 @@ return [
                     'items' => [
                         ['term' => 'Use saved account', 'detail' => 'Stores encrypted test credentials on the project so you do not have to re-enter them before every run. Passwords and secret custom fields are never displayed back in plain text.'],
                         ['term' => 'Use temporary account', 'detail' => 'Uses credentials for a single run only and clears password/secret fields from the form immediately after queueing.'],
+                        ['term' => 'Email or username', 'detail' => 'TRACE can sign in with an email address, a username, or both. Leave a field blank when the sign-in form does not use it.'],
                         ['term' => 'Custom sign-in fields', 'detail' => 'Add extra fields (such as Workspace ID, Tenant, or OTP/PIN) marked as Text or Secret. Labels containing password, token, secret, or API key are automatically forced to Secret.'],
                     ],
                 ],

@@ -19,6 +19,9 @@
             </div>
             <div class="account-saved-summary" x-show="accountMode === 'saved'" x-cloak>
                 <dl>
+                    @if ($websiteTestAccount['username'] !== '')
+                        <div><dt>{{ __('qa-workflow.test_username') }}</dt><dd>{{ $websiteTestAccount['username'] }}</dd></div>
+                    @endif
                     @if ($websiteTestAccount['email'] !== '')
                         <div><dt>{{ __('qa-workflow.test_email') }}</dt><dd>{{ $websiteTestAccount['email'] }}</dd></div>
                     @endif
@@ -39,6 +42,10 @@
         <div class="form-stack" x-show="accountMode !== 'saved'" x-cloak>
             <div class="qa-account-columns">
                 <div class="field">
+                    <label for="qa-test-username">{{ __('qa-workflow.test_username') }}</label>
+                    <input id="qa-test-username" x-ref="testUsername" x-model="accountUsername" type="text" maxlength="254" autocomplete="username" @error('testUsername') aria-invalid="true" @enderror>
+                </div>
+                <div class="field">
                     <label for="qa-test-email">{{ __('qa-workflow.test_email') }}</label>
                     <input id="qa-test-email" x-ref="testEmail" x-model="accountEmail" type="email" maxlength="254" autocomplete="off" @error('testEmail') aria-invalid="true" @enderror>
                 </div>
@@ -53,6 +60,7 @@
                         type="password" autocomplete="new-password" maxlength="512" @error('testPassword') aria-invalid="true" @enderror>
                 </div>
             </div>
+            <p class="field-hint">{{ __('qa-workflow.test_identifier_help') }}</p>
 
             <template x-for="field in fields" :key="field.id">
                 <div class="qa-test-field-row">
@@ -90,7 +98,7 @@
             </div>
         </div>
 
-        @foreach (['testEmail', 'testPassword', 'testFields', 'testFields.*', 'allowTestWrites'] as $field)
+        @foreach (['testUsername', 'testEmail', 'testPassword', 'testFields', 'testFields.*', 'allowTestWrites'] as $field)
             @foreach (\Illuminate\Support\Arr::flatten($errors->get($field)) as $error)
                 <p class="field-error" role="alert" x-init="$refs.testAccount.open = true; $el.closest('.run-options').open = true">{{ $error }}</p>
             @endforeach
