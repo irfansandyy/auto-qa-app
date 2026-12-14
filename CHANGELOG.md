@@ -18,6 +18,7 @@ Kategori yang dipakai:
 
 ### Test
 
+- Test baru yang menjaga deklarasi tool agen (`AgentToolDeclarationsTest`), kelengkapan terjemahan English dan Bahasa Indonesia termasuk placeholder (`TranslationParityTest`), serta relasi dan foreign key database (`DatabaseSchemaTest`) tetap sesuai dokumentasi. (HimawanRakha)
 - Seluruh test suite Laravel kini lulus di Windows. Pembuatan kunci RSA di `GitHubAppClientTest` memakai konfigurasi OpenSSL sementara bila PHP tidak memilikinya, dan test yang membutuhkan path POSIX atau izin symlink dilewati dengan alasan yang jelas. (Pr4dh1pt4)
 - Test startup browser worker memakai *junction* di Windows sehingga tidak lagi gagal dengan `EPERM`. (Pr4dh1pt4)
 - Test baru untuk `RepositoryDiff`, `PhpReadabilityReview`, `GuidedRunInput`, dan `WebsiteReview`. (Pr4dh1pt4)
@@ -28,6 +29,9 @@ Kategori yang dipakai:
 
 ### Dokumentasi
 
+- `docs/AGENT_TOOLS.md`: referensi 18 tool agen QA browser dan agen perbaikan, diambil dari deklarasi di kode. (HimawanRakha)
+- `docs/DATABASE.md`: skema database, diagram relasi, dan alur data satu run. (HimawanRakha)
+- `docs/QA_REVIEW.md`: laporan pengujian manual dan review UI website TRACE produksi, Run #1 sampai #8. (HimawanRakha)
 - `docs/ENV_REFERENCE.md`: penjelasan setiap variabel `.env` beserta nilai bawaannya. (Pr4dh1pt4)
 - `docs/LOCAL_SETUP_WINDOWS.md`: panduan menjalankan TRACE di Windows. (Pr4dh1pt4)
 - `docs/TROUBLESHOOTING.md`: pesan error yang sering muncul dan solusinya. (Pr4dh1pt4)

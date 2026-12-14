@@ -118,6 +118,24 @@ if (PHP_OS_FAMILY === 'Windows') {
 }
 ```
 
+### Test yang menjaga dokumentasi
+
+Beberapa test memastikan dokumentasi tidak tertinggal dari kode. Jika salah satunya gagal setelah Anda mengubah kode, perbarui dokumennya di commit yang sama:
+
+| Test | Yang diperiksa | Dokumen yang harus diperbarui |
+|---|---|---|
+| `tests/Unit/AgentToolDeclarationsTest.php` | Nama tool agen, parameter wajib, enum `interact`, dan larangan mengisi field password | [AGENT_TOOLS.md](AGENT_TOOLS.md) |
+| `tests/Feature/DatabaseSchemaTest.php` | Foreign key, aturan *on delete*, dan kolom tabel inti | [DATABASE.md](DATABASE.md) |
+| `tests/Feature/TranslationParityTest.php` | Setiap kunci English punya padanan Bahasa Indonesia dengan placeholder yang sama | `resources/lang/id/*.php` |
+
+Contoh: menambah kolom baru di `qa_runs` membuat `DatabaseSchemaTest` gagal sampai kolom itu ditambahkan ke tabel `qa_runs` di [DATABASE.md](DATABASE.md). Menambah teks baru di `resources/lang/en/ui.php` membuat `TranslationParityTest` gagal sampai terjemahannya ditambahkan ke `resources/lang/id/ui.php`.
+
+Menjalankan ketiganya sekaligus:
+
+```powershell
+php artisan test tests/Unit/AgentToolDeclarationsTest.php tests/Feature/DatabaseSchemaTest.php tests/Feature/TranslationParityTest.php
+```
+
 ### Fixture
 
 [`tests/Fixtures/repair-demo`](../tests/Fixtures/repair-demo) adalah proyek Laravel kecil yang dipakai test alur perbaikan. Ubah dengan hati-hati: test perbaikan bergantung pada isi file-file di sana.
@@ -195,4 +213,6 @@ Setelah pull request di-merge, job **Deploy to Azure** berjalan dan memperbarui 
 - [ ] `vendor\bin\pint --test` lulus untuk file yang Anda ubah.
 - [ ] `npm run build` berhasil, bila Anda mengubah `resources/css` atau `resources/js`.
 - [ ] Perubahan perilaku disertai test baru atau test yang diperbarui.
+- [ ] Teks antarmuka baru punya terjemahan English dan Bahasa Indonesia.
+- [ ] Perubahan tool agen atau migrasi database juga diperbarui di `docs/AGENT_TOOLS.md` atau `docs/DATABASE.md`.
 - [ ] Tidak ada `.env`, API key, atau file kunci `.pem` yang ikut ter-commit.

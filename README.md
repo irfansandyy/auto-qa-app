@@ -223,6 +223,9 @@ Panduan pendukung:
 - [CONTRIBUTING.md](CONTRIBUTING.md): alur branch, format commit, dan pull request.
 - [docs/DEMO.md](docs/DEMO.md): skenario demo dengan website contoh berisi bug yang sudah diketahui.
 - [SECURITY.md](SECURITY.md): cara melaporkan celah keamanan secara privat dan ruang lingkupnya.
+- [docs/AGENT_TOOLS.md](docs/AGENT_TOOLS.md): referensi tool yang dipanggil agen AI (parameter, batasan, contoh hasil, dan format error).
+- [docs/DATABASE.md](docs/DATABASE.md): skema database, diagram relasi, dan arti setiap kolom.
+- [docs/QA_REVIEW.md](docs/QA_REVIEW.md): hasil pengujian manual dan review UI website TRACE produksi.
 
 ### Konfigurasi Model Lokal, Target Lokal, & Repair Runner
 
