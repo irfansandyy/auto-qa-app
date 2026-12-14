@@ -35,6 +35,7 @@ Kategori yang dipakai:
 - `CONTRIBUTING.md`: alur branch, format commit, dan pull request. (Pr4dh1pt4)
 - `docs/DEMO.md`: skenario demo memakai website contoh berisi bug yang sudah diketahui. (Pr4dh1pt4)
 - Template issue (laporan bug dan usulan fitur) dan template pull request di `.github/`. (Pr4dh1pt4)
+- `SECURITY.md`: kebijakan pelaporan celah keamanan, ruang lingkup, dan ringkasan perlindungan yang sudah ada. (Pr4dh1pt4)
 - README menautkan panduan-panduan di atas, dan perintah `queue:work` memakai `--timeout=3600` sesuai batas waktu job QA. (Pr4dh1pt4)
 
 ---
