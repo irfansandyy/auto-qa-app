@@ -26,6 +26,7 @@ const {
 const { classifyLoadError } = require('./error-classifier');
 const { setupDownloadHandling } = require('./downloads');
 const { attachContextMenu } = require('./menu');
+const { createAutoUpdaterController } = require('./updater');
 
 // Reject remote-debugging / Node inspect arguments in packaged production builds:
 // strip disallowed flags and relaunch cleanly so production opens with debugging off.
@@ -68,6 +69,7 @@ let errorView = null;
 let aboutWindow = null;
 let lastErrorState = null;
 let mainNavController = null;
+let updaterController = null;
 
 function createRemoteWebPreferences() {
     return {
@@ -389,7 +391,7 @@ function openAboutWindow() {
 
     aboutWindow = new BrowserWindow({
         width: 480,
-        height: 360,
+        height: 410,
         resizable: false,
         minimizable: false,
         maximizable: false,
@@ -478,6 +480,23 @@ function registerIpcHandlers() {
             win.close();
         }
         return { ok: true };
+    });
+
+    ipcMain.handle('trace:get-update-status', (event) => {
+        if (!isTrustedLocalSender(event, new Set([path.join(RENDERER_DIR, 'about.html')]))) {
+            throw new Error('Unauthorized IPC sender');
+        }
+        return updaterController?.getStatus() || null;
+    });
+
+    ipcMain.handle('trace:check-for-updates', async (event) => {
+        if (!isTrustedLocalSender(event, new Set([path.join(RENDERER_DIR, 'about.html')]))) {
+            throw new Error('Unauthorized IPC sender');
+        }
+        if (!updaterController) {
+            return null;
+        }
+        return updaterController.checkForUpdates({ manual: true });
     });
 }
 
@@ -623,8 +642,23 @@ if (gotSingleInstanceLock) {
             getAutoSaveDirForTest: () => (!app.isPackaged ? process.env.TRACE_TEST_DOWNLOAD_DIR || null : null),
         });
 
+        updaterController = createAutoUpdaterController({
+            isPackaged: app.isPackaged,
+            platform: process.platform,
+            currentVersion: app.getVersion(),
+            loadAutoUpdater: () => require('electron-updater').autoUpdater,
+            dialog,
+            getMainWindow: () => mainWindow,
+            onStatus: (status) => {
+                if (aboutWindow && !aboutWindow.isDestroyed()) {
+                    aboutWindow.webContents.send('trace:update-status', status);
+                }
+            },
+        });
+
         registerIpcHandlers();
         createMainWindow();
+        updaterController.start();
 
         app.on('activate', () => {
             if (BrowserWindow.getAllWindows().length === 0) {
@@ -633,6 +667,10 @@ if (gotSingleInstanceLock) {
         });
     });
 }
+
+app.on('before-quit', () => {
+    updaterController?.stop();
+});
 
 app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
