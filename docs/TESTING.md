@@ -139,7 +139,7 @@ Test memakai test runner bawaan Node (`node --test`) dan tidak membutuhkan Larav
 - `gemini.test.mjs`: giliran model Gemini yang dijalankan worker.
 - `browser.integration.test.mjs`: membuka Chromium sungguhan. Dilewati kecuali `AUTOQA_REAL_BROWSER_TEST` diaktifkan.
 
-> **Catatan Windows:** satu test di `server.test.mjs` membuat symlink folder `node_modules` dan gagal dengan `EPERM` di Windows tanpa Developer Mode atau hak administrator. Aktifkan Developer Mode, atau jalankan test worker di Linux/WSL.
+> **Catatan Windows:** test startup di `server.test.mjs` menautkan folder `node_modules` ke folder sementara. Di Windows tautan itu dibuat sebagai *junction*, sehingga tidak membutuhkan Developer Mode atau hak administrator.
 
 ---
 
