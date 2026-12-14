@@ -221,6 +221,7 @@ Panduan pendukung:
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): pesan error yang sering muncul dan cara mengatasinya.
 - [docs/TESTING.md](docs/TESTING.md): cara menjalankan dan menulis test, serta apa yang dijalankan CI.
 - [CONTRIBUTING.md](CONTRIBUTING.md): alur branch, format commit, dan pull request.
+- [docs/DEMO.md](docs/DEMO.md): skenario demo dengan website contoh berisi bug yang sudah diketahui.
 
 ### Konfigurasi Model Lokal, Target Lokal, & Repair Runner
 

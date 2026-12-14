@@ -1,0 +1,50 @@
+name: Usulan fitur
+description: Usulkan fitur baru atau perbaikan pada fitur yang ada.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Masalah yang ingin diselesaikan
+      description: Ceritakan situasinya dari sudut pandang pengguna. Apa yang sulit atau tidak bisa dilakukan sekarang?
+      placeholder: Saat menjalankan run panjang, saya tidak tahu kira-kira kapan run selesai...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Usulan solusi
+      description: Bagaimana fitur ini sebaiknya bekerja?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatif yang sudah dipertimbangkan
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Bagian yang terdampak
+      multiple: true
+      options:
+        - Dashboard / antarmuka
+        - Run QA (pengecekan)
+        - Perbaikan otomatis dan pull request
+        - Laporan QA
+        - Model AI
+        - GitHub
+        - Browser worker
+        - Aplikasi desktop
+        - Dokumentasi
+        - Lainnya
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Kontribusi
+      options:
+        - label: Saya bersedia mengerjakan fitur ini.

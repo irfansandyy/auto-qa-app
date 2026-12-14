@@ -1,0 +1,99 @@
+name: Laporan bug
+description: Laporkan perilaku TRACE yang tidak sesuai harapan.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Terima kasih sudah melapor. Sebelum mengirim, cek dulu [docs/TROUBLESHOOTING.md](https://github.com/irfansandyy/auto-qa-app/blob/main/docs/TROUBLESHOOTING.md).
+
+        **Jangan menempel API key, token, isi `.env`, kata sandi akun test, atau data pribadi.** Samarkan bagian tersebut di log dan screenshot.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Bagian yang bermasalah
+      options:
+        - Dashboard / antarmuka
+        - Proyek dan pengaturan
+        - Run QA (pengecekan)
+        - Perbaikan otomatis dan pull request
+        - Koneksi model AI
+        - Koneksi GitHub
+        - Browser worker
+        - Website lokal / Cloudflare Tunnel
+        - Aplikasi desktop
+        - Deploy / server production
+        - Lainnya
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Langkah untuk mereproduksi
+      description: Tulis langkah sedetail mungkin agar orang lain bisa mengulanginya.
+      placeholder: |
+        1. Buka proyek "..."
+        2. Pilih mode Checks only
+        3. Klik Start run
+        4. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Hasil yang diharapkan
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Hasil yang terjadi
+      description: Sertakan pesan error persis dan screenshot bila ada.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Lingkungan
+      options:
+        - Lokal (Windows)
+        - Lokal (macOS)
+        - Lokal (Linux / WSL)
+        - Server production
+        - Aplikasi desktop
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Versi atau commit
+      description: Hasil `git rev-parse --short HEAD`, atau versi aplikasi desktop.
+      placeholder: "c621d1e"
+
+  - type: dropdown
+    id: model
+    attributes:
+      label: Penyedia model AI (bila terkait)
+      options:
+        - Tidak terkait
+        - Google AI Studio (managed) / fallback Senopati ITS
+        - Server model
+        - OpenAI
+        - Anthropic Claude
+        - Google Gemini (API key pribadi)
+        - DeepSeek
+        - Other compatible API
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log yang relevan
+      description: Potongan dari `storage/logs/laravel.log` atau terminal worker/queue. Hapus rahasia sebelum menempel.
+      render: text
