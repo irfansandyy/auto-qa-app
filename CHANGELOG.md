@@ -26,6 +26,7 @@ Kategori yang dipakai:
 - Test baru untuk halaman admin pengelolaan role (admin tidak bisa mengubah role sendiri, role tidak dikenal ditolak), redirect URL proyek lama berbasis ID ke URL berbasis slug, dan kontrak JSON schema `QaDecisionSchemas` yang dikirim ke penyedia model. (Pr4dh1pt4)
 - Test baru untuk unduhan laporan Markdown, PDF, dan diagnostik guided run: hanya pemilik proyek yang bisa mengunduh, header `no-store` dan `nosniff`, urutan langkah, serta tidak ada `diagnostic_id` atau kredensial yang bocor. (Pr4dh1pt4)
 - Test baru untuk ringkasan AI laporan (`ReportBrief`): hanya statistik run yang dikirim ke model, jawaban model tidak valid ditolak, batas 800 karakter, cache per bahasa, dan rate limit. Test perhitungan skor, kategori severity, dan perbandingan dengan run sebelumnya di `ReportAnalytics`. (Pr4dh1pt4)
+- Unit test `worker/test/frontend.test.mjs` untuk `summarizeFrontEnd`, `inspectHardening`, dan `measurePerformance`. Berjalan tanpa Chromium, sehingga logika penilaian header keamanan juga teruji di Windows. (Pr4dh1pt4)
 
 ### Dokumentasi
 
