@@ -222,6 +222,7 @@ Panduan pendukung:
 - [docs/TESTING.md](docs/TESTING.md): cara menjalankan dan menulis test, serta apa yang dijalankan CI.
 - [CONTRIBUTING.md](CONTRIBUTING.md): alur branch, format commit, dan pull request.
 - [docs/DEMO.md](docs/DEMO.md): skenario demo dengan website contoh berisi bug yang sudah diketahui.
+- [SECURITY.md](SECURITY.md): cara melaporkan celah keamanan secara privat dan ruang lingkupnya.
 
 ### Konfigurasi Model Lokal, Target Lokal, & Repair Runner
 

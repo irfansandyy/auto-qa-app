@@ -113,6 +113,7 @@ Periksa juga:
 - **Migrasi.** Perubahan struktur database dibuat sebagai migrasi baru. Jangan mengubah migrasi yang sudah ada di `main`, karena server production sudah menjalankannya.
 - **Variabel `.env` baru.** Tambahkan ke `.env.example` (dan `.env.production.example` bila dipakai di server), lalu jelaskan di [docs/ENV_REFERENCE.md](docs/ENV_REFERENCE.md).
 - **Rahasia.** Tidak ada `.env`, API key, token, atau file kunci `.pem` yang ikut ter-commit. CI menolak repositori yang melacak `.env`, `.env.production`, atau `.env.backup`.
+- **Celah keamanan.** Jangan dilaporkan lewat issue publik. Ikuti [SECURITY.md](SECURITY.md).
 
 ### Menambah file di folder `docs/`
 
