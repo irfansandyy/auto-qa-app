@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Panduan pengguna
+    url: https://github.com/irfansandyy/auto-qa-app#buku-panduan-pengguna-user-guide
+    about: Cara memakai TRACE, dari login sampai meninjau hasil run.
+  - name: Pemecahan masalah
+    url: https://github.com/irfansandyy/auto-qa-app/blob/main/docs/TROUBLESHOOTING.md
+    about: Pesan error yang sering muncul saat setup dan menjalankan pengujian.
