@@ -21,6 +21,7 @@ Kategori yang dipakai:
 - Seluruh test suite Laravel kini lulus di Windows. Pembuatan kunci RSA di `GitHubAppClientTest` memakai konfigurasi OpenSSL sementara bila PHP tidak memilikinya, dan test yang membutuhkan path POSIX atau izin symlink dilewati dengan alasan yang jelas. (Pr4dh1pt4)
 - Test startup browser worker memakai *junction* di Windows sehingga tidak lagi gagal dengan `EPERM`. (Pr4dh1pt4)
 - Test baru untuk `RepositoryDiff`, `PhpReadabilityReview`, `GuidedRunInput`, dan `WebsiteReview`. (Pr4dh1pt4)
+- Test baru untuk perintah artisan `user:role`, `autoqa:create-operator` (validasi input), dan `qa:report`, isi serta sanitasi laporan Markdown `RunReport`, dan `RunDiagnostics` (konteks log dan penyimpanan riwayat percobaan model). (Pr4dh1pt4)
 
 ### Dokumentasi
 
@@ -29,6 +30,8 @@ Kategori yang dipakai:
 - `docs/TROUBLESHOOTING.md`: pesan error yang sering muncul dan solusinya. (Pr4dh1pt4)
 - `docs/TESTING.md`: cara menjalankan dan menulis test serta cakupan CI. (Pr4dh1pt4)
 - `CONTRIBUTING.md`: alur branch, format commit, dan pull request. (Pr4dh1pt4)
+- `docs/DEMO.md`: skenario demo memakai website contoh berisi bug yang sudah diketahui. (Pr4dh1pt4)
+- Template issue (laporan bug dan usulan fitur) dan template pull request di `.github/`. (Pr4dh1pt4)
 - README menautkan panduan-panduan di atas, dan perintah `queue:work` memakai `--timeout=3600` sesuai batas waktu job QA. (Pr4dh1pt4)
 
 ---
