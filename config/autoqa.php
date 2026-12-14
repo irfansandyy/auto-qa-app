@@ -49,6 +49,7 @@ return [
     'browser_min_actions' => (int) env('AUTOQA_BROWSER_MIN_ACTIONS', 10),
     'master_planner_enabled' => filter_var(env('AUTOQA_MASTER_PLANNER', true), FILTER_VALIDATE_BOOLEAN),
     'local_targets' => array_values(array_filter(array_map('trim', explode(',', env('AUTOQA_LOCAL_TARGETS', ''))))),
+    'allow_loopback_localhost' => filter_var(env('AUTOQA_ALLOW_LOOPBACK_LOCALHOST', false), FILTER_VALIDATE_BOOLEAN),
     'runner_image' => env('AUTOQA_RUNNER_IMAGE'),
     'preview_origin' => env('AUTOQA_PREVIEW_ORIGIN', 'http://127.0.0.1:8081'),
     'runner_timeout' => (int) env('AUTOQA_RUNNER_TIMEOUT', 240),

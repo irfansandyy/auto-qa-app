@@ -12,7 +12,8 @@ const host = process.env.BROWSER_WORKER_HOST ?? '127.0.0.1';
 if (!['127.0.0.1', '::1'].includes(host)) throw new Error('The private browser worker must listen on a loopback address.');
 const port = Number(process.env.BROWSER_WORKER_PORT ?? 3001);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('BROWSER_WORKER_PORT must be a valid port number.');
-const policy = createTargetPolicy({ localTargets: parseLocalTargets(process.env.AUTOQA_LOCAL_TARGETS ?? '') });
+const allowLoopback = /^(?:1|true|yes|on)$/i.test((process.env.AUTOQA_ALLOW_LOOPBACK_LOCALHOST ?? '').trim());
+const policy = createTargetPolicy({ localTargets: parseLocalTargets(process.env.AUTOQA_LOCAL_TARGETS ?? ''), allowLoopback });
 const maxSessionsRaw = Number(process.env.BROWSER_MAX_SESSIONS ?? 4);
 const maxSessions = Number.isInteger(maxSessionsRaw) ? Math.max(1, Math.min(8, maxSessionsRaw)) : 4;
 const manager = new BrowserManager({

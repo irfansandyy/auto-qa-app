@@ -70,11 +70,21 @@ export function parseLocalTargets(value = '') {
   return origins;
 }
 
-export function createTargetPolicy({ localTargets = new Set(), resolve = lookup } = {}) {
+export function isLoopbackHostname(hostname) {
+  if (typeof hostname !== 'string') return false;
+  const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
+}
+
+export function createTargetPolicy({ localTargets = new Set(), allowLoopback = false, resolve = lookup } = {}) {
   async function check(value, mode = 'public') {
     const url = parseHttpUrl(value);
     if (mode === 'local') {
-      if (!localTargets.has(url.origin)) throw new PolicyError('This local origin is not allowed by AUTOQA_LOCAL_TARGETS.');
+      const allowedByList = localTargets.has(url.origin);
+      const allowedByLoopback = allowLoopback && isLoopbackHostname(url.hostname);
+      if (!allowedByList && !allowedByLoopback) {
+        throw new PolicyError('This local origin is not allowed by AUTOQA_LOCAL_TARGETS.');
+      }
       return url;
     }
     if (mode !== 'public') throw new PolicyError('Target mode must be public or local.');
@@ -93,7 +103,7 @@ export function createTargetPolicy({ localTargets = new Set(), resolve = lookup 
     }
     return url;
   }
-  return { check, localTargets };
+  return { check, localTargets, allowLoopback: Boolean(allowLoopback) };
 }
 
 export function assertSameOrigin(value, origin) {

@@ -26,6 +26,10 @@ class TargetPolicy
                 $allowed[] = $this->origin($entry);
             }
             if (! in_array($this->origin($url), $allowed, true)) {
+                if (app(LocalTargetManager::class)->isAllowedLoopbackOrigin($url)) {
+                    return;
+                }
+
                 throw new InvalidArgumentException(__('messages.local_not_configured'));
             }
 

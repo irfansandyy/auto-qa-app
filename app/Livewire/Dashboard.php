@@ -11,6 +11,7 @@ use App\Services\GitHub\GitHubAccount;
 use App\Services\GitHub\GitHubAppClient;
 use App\Services\GitHub\RepositoryUrl;
 use App\Services\GuidedRunInput;
+use App\Services\LocalTargetManager;
 use App\Services\ModelClient;
 use App\Services\QaRuleCatalog;
 use App\Services\QaSectors;
@@ -79,6 +80,20 @@ class Dashboard extends Component
     public string $websiteUrl = '';
 
     public string $targetMode = 'public';
+
+    public string $localAccessMethod = 'direct';
+
+    public string $localScheme = 'http';
+
+    public string $localHost = 'localhost';
+
+    public string $localPort = '3000';
+
+    public string $localPath = '';
+
+    public string $localTunnelUrl = '';
+
+    public ?array $localProbe = null;
 
     public string $baseBranch = '';
 
@@ -215,7 +230,10 @@ class Dashboard extends Component
 
     public function newProject(): void
     {
-        $this->reset(['name', 'repositoryUrl', 'websiteUrl', 'targetMode', 'baseBranch', 'deployedSha', 'repairPolicy', 'notice', 'connection']);
+        $this->reset([
+            'name', 'repositoryUrl', 'websiteUrl', 'targetMode', 'baseBranch', 'deployedSha', 'repairPolicy', 'notice', 'connection',
+            'localAccessMethod', 'localScheme', 'localHost', 'localPort', 'localPath', 'localTunnelUrl', 'localProbe',
+        ]);
         $this->editingProjectId = null;
         $this->resetValidation();
         $this->panel = 'projects';
@@ -243,6 +261,19 @@ class Dashboard extends Component
         $this->repositoryUrl = $project->repository_url ?? '';
         $this->websiteUrl = $project->website_url;
         $this->targetMode = $project->target_mode;
+        $this->reset(['localAccessMethod', 'localScheme', 'localHost', 'localPort', 'localPath', 'localTunnelUrl', 'localProbe']);
+        $localTargets = app(LocalTargetManager::class);
+        if ($project->target_mode === 'local') {
+            $parsed = $localTargets->parseDirectUrl($project->website_url);
+            if ($parsed !== null) {
+                $this->localScheme = $parsed['scheme'];
+                $this->localHost = $parsed['host'];
+                $this->localPort = $parsed['port'];
+                $this->localPath = $parsed['path'];
+            }
+        } elseif ($localTargets->detectTunnelProvider($project->website_url) !== null) {
+            $this->localTunnelUrl = $project->website_url;
+        }
         $this->baseBranch = $project->base_branch ?? '';
         $this->deployedSha = $project->deployed_sha ?? '';
         $this->repairPolicy = $project->repair_policy === 'report_only' ? 'verified_pr' : $project->repair_policy;
@@ -252,42 +283,194 @@ class Dashboard extends Component
         $this->resetValidation();
     }
 
+    public function selectTargetMode(string $mode, LocalTargetManager $localTargets): void
+    {
+        if (! in_array($mode, ['public', 'local'], true)) {
+            return;
+        }
+
+        $this->targetMode = $mode;
+        $this->localProbe = null;
+        $this->resetErrorBag(['websiteUrl', 'localTunnelUrl', 'targetMode']);
+
+        if ($mode === 'local') {
+            $parsed = $localTargets->parseDirectUrl($this->websiteUrl);
+            if ($parsed !== null) {
+                $this->localAccessMethod = 'direct';
+                $this->localScheme = $parsed['scheme'];
+                $this->localHost = $parsed['host'];
+                $this->localPort = $parsed['port'];
+                $this->localPath = $parsed['path'];
+            } elseif ($localTargets->detectTunnelProvider($this->websiteUrl) !== null) {
+                $this->localAccessMethod = 'tunnel';
+                $this->localTunnelUrl = $this->websiteUrl;
+            } else {
+                $this->localAccessMethod = $localTargets->recommendedMethod();
+                if ($this->localAccessMethod === 'direct' && trim($this->websiteUrl) === '') {
+                    $this->websiteUrl = $localTargets->buildDirectUrl($this->localScheme, $this->localHost, $this->localPort, $this->localPath);
+                }
+            }
+        }
+    }
+
+    public function selectLocalAccessMethod(string $method, LocalTargetManager $localTargets): void
+    {
+        if (! in_array($method, ['direct', 'tunnel'], true)) {
+            return;
+        }
+
+        $this->localAccessMethod = $method;
+        $this->localProbe = null;
+        $this->resetErrorBag(['websiteUrl', 'localTunnelUrl']);
+
+        if ($method === 'direct') {
+            if ($localTargets->parseDirectUrl($this->websiteUrl) === null) {
+                $this->websiteUrl = $localTargets->buildDirectUrl($this->localScheme, $this->localHost, $this->localPort, $this->localPath);
+            }
+        }
+    }
+
+    public function applyLocalPortPreset(string $port, LocalTargetManager $localTargets): void
+    {
+        $this->localPort = $localTargets->sanitizePort($port);
+        $this->localProbe = null;
+
+        if ($this->targetMode === 'local' && $this->localAccessMethod === 'direct') {
+            $this->websiteUrl = $localTargets->buildDirectUrl($this->localScheme, $this->localHost, $this->localPort, $this->localPath);
+        }
+    }
+
+    public function updatedLocalScheme(): void
+    {
+        $this->syncDirectLocalUrl();
+    }
+
+    public function updatedLocalHost(): void
+    {
+        $this->syncDirectLocalUrl();
+    }
+
+    public function updatedLocalPort(): void
+    {
+        $this->syncDirectLocalUrl();
+    }
+
+    public function updatedLocalPath(): void
+    {
+        $this->syncDirectLocalUrl();
+    }
+
+    public function updatedWebsiteUrl(): void
+    {
+        $this->localProbe = null;
+
+        if ($this->targetMode === 'local' && $this->localAccessMethod === 'direct') {
+            $parsed = app(LocalTargetManager::class)->parseDirectUrl($this->websiteUrl);
+            if ($parsed !== null) {
+                $this->localScheme = $parsed['scheme'];
+                $this->localHost = $parsed['host'];
+                $this->localPort = $parsed['port'];
+                $this->localPath = $parsed['path'];
+            }
+        }
+    }
+
+    public function updatedLocalTunnelUrl(): void
+    {
+        $this->localProbe = null;
+    }
+
+    public function probeLocalTarget(LocalTargetManager $localTargets, TargetPolicy $targets): void
+    {
+        $url = $this->localAccessMethod === 'tunnel' ? $this->localTunnelUrl : $this->websiteUrl;
+        $this->localProbe = $localTargets->probe($this->localAccessMethod, $url, $targets);
+    }
+
+    private function syncDirectLocalUrl(): void
+    {
+        $this->localProbe = null;
+        if ($this->targetMode === 'local' && $this->localAccessMethod === 'direct') {
+            $this->websiteUrl = app(LocalTargetManager::class)->buildDirectUrl(
+                $this->localScheme,
+                $this->localHost,
+                $this->localPort,
+                $this->localPath,
+            );
+        }
+    }
+
     public function saveProject(TargetPolicy $targets): void
     {
         $this->repositoryUrl = trim($this->repositoryUrl);
-        $this->validate([
-            'name' => ['required', 'string', 'min:2', 'max:100'],
-            'repositoryUrl' => ['nullable', 'url:https', 'max:500', 'regex:~^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?/?$~'],
-            'websiteUrl' => ['required', 'url:http,https', 'max:2000'],
-            'targetMode' => ['required', Rule::in(['public', 'local'])],
-            'baseBranch' => ['nullable', 'string', 'max:200', 'regex:~^[A-Za-z0-9][A-Za-z0-9._/-]*$~'],
-            'deployedSha' => ['nullable', 'regex:/^[a-fA-F0-9]{40}$/'],
-            'repairPolicy' => ['required', Rule::in(['suggest_only', 'verified_pr'])],
-        ], [
-            'repositoryUrl.regex' => __('messages.repository_url'),
-            'deployedSha.regex' => __('messages.deployed_sha'),
-        ], [
-            'name' => __('messages.attributes.name'),
-            'repositoryUrl' => __('messages.attributes.repositoryUrl'),
-            'websiteUrl' => __('messages.attributes.websiteUrl'),
-            'targetMode' => __('messages.attributes.targetMode'),
-            'baseBranch' => __('messages.attributes.baseBranch'),
-            'deployedSha' => __('messages.attributes.deployedSha'),
-            'repairPolicy' => __('messages.attributes.repairPolicy'),
-        ]);
+        $usingLocalTunnel = $this->targetMode === 'local' && $this->localAccessMethod === 'tunnel';
 
-        try {
-            $targets->assertAllowed($this->websiteUrl, $this->targetMode);
-        } catch (InvalidArgumentException $exception) {
-            throw ValidationException::withMessages(['websiteUrl' => $exception->getMessage()]);
+        if ($usingLocalTunnel) {
+            $this->localTunnelUrl = trim($this->localTunnelUrl);
+            $this->validate([
+                'name' => ['required', 'string', 'min:2', 'max:100'],
+                'repositoryUrl' => ['nullable', 'url:https', 'max:500', 'regex:~^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?/?$~'],
+                'localTunnelUrl' => ['required', 'url:http,https', 'max:2000'],
+                'baseBranch' => ['nullable', 'string', 'max:200', 'regex:~^[A-Za-z0-9][A-Za-z0-9._/-]*$~'],
+                'deployedSha' => ['nullable', 'regex:/^[a-fA-F0-9]{40}$/'],
+                'repairPolicy' => ['required', Rule::in(['suggest_only', 'verified_pr'])],
+            ], [
+                'repositoryUrl.regex' => __('messages.repository_url'),
+                'deployedSha.regex' => __('messages.deployed_sha'),
+            ], [
+                'name' => __('messages.attributes.name'),
+                'repositoryUrl' => __('messages.attributes.repositoryUrl'),
+                'localTunnelUrl' => __('ui.localhost_mode.tunnel_url_label'),
+                'baseBranch' => __('messages.attributes.baseBranch'),
+                'deployedSha' => __('messages.attributes.deployedSha'),
+                'repairPolicy' => __('messages.attributes.repairPolicy'),
+            ]);
+
+            try {
+                $resolved = app(LocalTargetManager::class)->resolveSubmission('tunnel', '', $this->localTunnelUrl, $targets);
+            } catch (InvalidArgumentException $exception) {
+                throw ValidationException::withMessages(['localTunnelUrl' => $exception->getMessage()]);
+            }
+
+            $effectiveWebsiteUrl = $resolved['website_url'];
+            $effectiveTargetMode = $resolved['target_mode'];
+        } else {
+            $this->validate([
+                'name' => ['required', 'string', 'min:2', 'max:100'],
+                'repositoryUrl' => ['nullable', 'url:https', 'max:500', 'regex:~^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?/?$~'],
+                'websiteUrl' => ['required', 'url:http,https', 'max:2000'],
+                'targetMode' => ['required', Rule::in(['public', 'local'])],
+                'baseBranch' => ['nullable', 'string', 'max:200', 'regex:~^[A-Za-z0-9][A-Za-z0-9._/-]*$~'],
+                'deployedSha' => ['nullable', 'regex:/^[a-fA-F0-9]{40}$/'],
+                'repairPolicy' => ['required', Rule::in(['suggest_only', 'verified_pr'])],
+            ], [
+                'repositoryUrl.regex' => __('messages.repository_url'),
+                'deployedSha.regex' => __('messages.deployed_sha'),
+            ], [
+                'name' => __('messages.attributes.name'),
+                'repositoryUrl' => __('messages.attributes.repositoryUrl'),
+                'websiteUrl' => __('messages.attributes.websiteUrl'),
+                'targetMode' => __('messages.attributes.targetMode'),
+                'baseBranch' => __('messages.attributes.baseBranch'),
+                'deployedSha' => __('messages.attributes.deployedSha'),
+                'repairPolicy' => __('messages.attributes.repairPolicy'),
+            ]);
+
+            try {
+                $targets->assertAllowed($this->websiteUrl, $this->targetMode);
+            } catch (InvalidArgumentException $exception) {
+                throw ValidationException::withMessages(['websiteUrl' => $exception->getMessage()]);
+            }
+
+            $effectiveWebsiteUrl = $this->websiteUrl;
+            $effectiveTargetMode = $this->targetMode;
         }
 
         $attributes = [
             'user_id' => auth()->id(),
             'name' => trim($this->name),
             'repository_url' => $this->repositoryUrl !== '' ? rtrim($this->repositoryUrl, '/') : null,
-            'website_url' => $this->websiteUrl,
-            'target_mode' => $this->targetMode,
+            'website_url' => $effectiveWebsiteUrl,
+            'target_mode' => $effectiveTargetMode,
             'base_branch' => $this->repositoryUrl !== '' ? ($this->baseBranch ?: null) : null,
             'deployed_sha' => $this->repositoryUrl !== '' && $this->deployedSha ? strtolower($this->deployedSha) : null,
             'repair_policy' => $this->repositoryUrl !== '' ? $this->repairPolicy : 'report_only',
@@ -356,8 +539,13 @@ class Dashboard extends Component
             return;
         }
 
-        $websiteUrl = $editing ? trim($this->websiteUrl) : (string) ($project?->website_url ?? '');
-        $targetMode = $editing ? $this->targetMode : (string) ($project?->target_mode ?? 'public');
+        $usingLocalTunnel = $editing && $this->targetMode === 'local' && $this->localAccessMethod === 'tunnel';
+        $websiteUrl = $usingLocalTunnel
+            ? trim($this->localTunnelUrl)
+            : ($editing ? trim($this->websiteUrl) : (string) ($project?->website_url ?? ''));
+        $targetMode = $usingLocalTunnel
+            ? 'public'
+            : ($editing ? $this->targetMode : (string) ($project?->target_mode ?? 'public'));
         $repositoryUrl = rtrim($editing ? trim($this->repositoryUrl) : (string) ($project?->repository_url ?? ''), '/');
         $baseBranch = $editing ? trim($this->baseBranch) : (string) ($project?->base_branch ?? '');
         $owner = $project?->user ?? ($user instanceof User ? $user : null);
@@ -1137,10 +1325,23 @@ class Dashboard extends Component
             $this->syncRunPullRequestState($run, $project, $runPullNumber);
         }
 
+        $localTargetMeta = null;
+        if ($this->panel === 'projects' && $this->showingProjectForm && $this->targetMode === 'local') {
+            $localManager = app(LocalTargetManager::class);
+            $localTargetMeta = [
+                'port_presets' => LocalTargetManager::PORT_PRESETS,
+                'tunnel_commands' => $localManager->tunnelCommands($this->localPort, $this->localHost, $this->localScheme),
+                'is_remote' => $localManager->isRemoteDeployment(),
+                'allow_any_loopback' => $localManager->allowAnyLoopback(),
+                'configured_origins' => $localManager->configuredLocalTargets(),
+            ];
+        }
+
         $pageTitle = $this->pageTitle($project, $run);
 
         return view('livewire.dashboard', [
             'pageTitle' => $pageTitle,
+            'localTargetMeta' => $localTargetMeta,
             'projects' => $projects,
             'project' => $project,
             'runs' => $runs,
