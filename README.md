@@ -209,10 +209,16 @@ php artisan serve --host=127.0.0.1 --port=8000
 Jalankan **Queue Worker** di terminal ketiga (pada root proyek):
 
 ```bash
-php artisan queue:work --timeout=1800 --tries=0 --sleep=1
+php artisan queue:work --timeout=3600 --tries=0 --sleep=1
 ```
 
 Buka [http://127.0.0.1:8000](http://127.0.0.1:8000) untuk membuat akun operator pertama.
+
+Panduan pendukung:
+
+- [docs/LOCAL_SETUP_WINDOWS.md](docs/LOCAL_SETUP_WINDOWS.md): langkah lengkap menjalankan TRACE di Windows dengan PowerShell.
+- [docs/ENV_REFERENCE.md](docs/ENV_REFERENCE.md): penjelasan setiap variabel `.env` beserta nilai bawaannya.
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): pesan error yang sering muncul dan cara mengatasinya.
 
 ### Konfigurasi Model Lokal, Target Lokal, & Repair Runner
 
