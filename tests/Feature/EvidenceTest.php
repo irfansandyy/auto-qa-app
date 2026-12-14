@@ -101,7 +101,10 @@ class EvidenceTest extends TestCase
         $run = QaRun::factory()->for(Project::factory()->for($operator))
             ->create(['report' => ['artifacts' => [['filename' => 'browser-linked.png']]]]);
         file_put_contents($this->fixtureStorage.'/outside.png', 'private outside evidence');
-        symlink($this->fixtureStorage.'/outside.png', storage_path('app/private/evidence/browser-linked.png'));
+        if (! @symlink($this->fixtureStorage.'/outside.png', storage_path('app/private/evidence/browser-linked.png'))) {
+            // Windows only allows symbolic links with Developer Mode or administrator rights.
+            $this->markTestSkipped('This environment does not permit creating symbolic links.');
+        }
 
         $response = $this->actingAs($operator)
             ->get(route('runs.evidence', [$run, 'browser-linked.png']));
