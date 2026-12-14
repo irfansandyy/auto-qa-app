@@ -44,7 +44,9 @@ test('worker startup loads the configured browser cache before Playwright resolv
     await mkdir(workerDirectory);
     await Promise.all(['runner.mjs', 'policy.mjs', 'browser.mjs', 'frontend.mjs', 'server.mjs']
       .map((filename) => copyFile(join(sourceDirectory, filename), join(workerDirectory, filename))));
-    await symlink(join(sourceDirectory, 'node_modules'), join(workerDirectory, 'node_modules'), 'dir');
+    // Windows only allows directory symlinks with Developer Mode or administrator rights, but a
+    // junction needs neither. Other platforms ignore the type and create a regular symlink.
+    await symlink(join(sourceDirectory, 'node_modules'), join(workerDirectory, 'node_modules'), 'junction');
     const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', "import { chromium } from 'playwright'; process.stdout.write(chromium.executablePath());"], {
       cwd: workerDirectory, env: { ...environment, PLAYWRIGHT_BROWSERS_PATH: cacheDirectory },
     });
