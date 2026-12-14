@@ -67,11 +67,18 @@ npm start
    ```
 
 Hasil build tersimpan di `desktop/dist/`:
-- `TRACE-Agentic-Setup-1.0.0-x64.exe` (installer NSIS)
-- `TRACE-Agentic-Portable-1.0.0-x64.exe` (aplikasi portable tanpa instalasi)
+- `TRACE-Agentic-Setup-<versi>-x64.exe` (installer NSIS)
+- `TRACE-Agentic-Portable-<versi>-x64.exe` (aplikasi portable tanpa instalasi)
+- `latest.yml` dan `.blockmap` (metadata & unduhan diferensial untuk auto-update)
 - `win-unpacked/` (hasil ekstraksi siap jalan)
 
 > **Catatan macOS dan Linux:** Konfigurasi `mac` (`dmg`, `zip`) dan `linux` (`AppImage`, `deb`) tersedia di `desktop/package.json`, namun **belum diuji** pada perangkat macOS/Linux.
+
+### Merilis Versi Baru
+
+Rilis baru dibuat dengan mendorong tag `v<versi>` (mis. `v1.1.1`) yang sesuai dengan `version` di `desktop/package.json`. Workflow **Desktop Release** (`.github/workflows/desktop-release.yml`) akan membangun installer Windows dan mengunggahnya ke **draft GitHub Release**; draft tersebut harus diperiksa dan dipublikasikan manual agar diterima oleh auto-update.
+
+Panduan lengkap langkah rilis, verifikasi update, rollback, dan troubleshooting ada di **[`RELEASE.md`](./RELEASE.md)**.
 
 ---
 
@@ -92,10 +99,19 @@ Hasil build tersimpan di `desktop/dist/`:
 
 ---
 
+## Pembaruan Otomatis (Auto-Update)
+
+Build **installer NSIS Windows** yang sudah terpasang memeriksa pembaruan ke GitHub Releases secara otomatis ±6 detik setelah aplikasi dibuka dan setiap 4 jam. Pengguna juga dapat memeriksa manual lewat jendela **Tentang → Cek Pembaruan**.
+
+- Pembaruan diunduh di latar belakang, diverifikasi SHA-512 terhadap `latest.yml`, lalu pengguna diminta memilih **Restart sekarang** atau **Nanti** (dipasang saat aplikasi ditutup normal).
+- Kegagalan cek/unduh pembaruan tidak pernah memblokir tampilan web; statusnya hanya ditampilkan di jendela Tentang.
+- Hanya aktif pada build terkemas Windows (`app.isPackaged === true`). Mode pengembangan, build **portable**, macOS, dan Linux tidak memakai auto-update; lihat batasan di bawah.
+- Detail alur rilis dan pengelolaan versi ada di [`RELEASE.md`](./RELEASE.md).
+
 ## Pengujian Otomatis
 
 ```bash
-# Unit test (validasi URL & penguncian produksi, aturan navigasi & OAuth, izin, pemetaan error, penolakan argumen debug)
+# Unit test (validasi URL & penguncian produksi, aturan navigasi & OAuth, izin, pemetaan error, penolakan argumen debug, kebijakan auto-update)
 npm test
 
 # Uji end-to-end Electron menggunakan Playwright + server mock lokal (via TRACE_SERVER_URL pada mode belum dikemas)
@@ -107,6 +123,7 @@ npm run test:e2e
 ## Batasan yang Diketahui
 
 1. **Memerlukan koneksi ke server:** Aplikasi ini adalah *thin client* dan tidak dapat berjalan secara offline penuh; backend Laravel, queue worker, Playwright worker, SQLite, dan sandbox Docker tetap berjalan di sisi server.
-2. **Peringatan SmartScreen di Windows:** Karena installer dan executable belum ditandatangani dengan sertifikat *code signing* komersial, Windows Defender SmartScreen akan menampilkan peringatan pengembang tidak dikenal saat pertama kali dijalankan.
-3. **Passkey & Login Pihak Ketiga GitHub:** Autentikasi GitHub menggunakan kata sandi dan 2FA standar berjalan di dalam webview, namun metode **passkey (WebAuthn)** atau pengalihan login pihak ketiga (*external SSO*) di GitHub mungkin tidak didukung di dalam webview Electron.
-4. **Target macOS & Linux belum diuji:** Hanya target Windows 10/11 x64 yang dibangun dan diverifikasi.
+2. **Peringatan SmartScreen di Windows:** Karena installer dan executable belum ditandatangani dengan sertifikat *code signing* komersial, Windows Defender SmartScreen akan menampilkan peringatan pengembang tidak dikenal saat pertama kali dijalankan (termasuk saat installer pembaruan dijalankan). Auto-update tetap berfungsi tanpa sertifikat; lihat [`RELEASE.md`](./RELEASE.md) untuk langkah menambahkan code signing.
+3. **Auto-update hanya untuk installer NSIS Windows:** Build **portable** tidak mendukung pembaruan otomatis dan harus diperbarui manual. Pengguna versi **v1.0.0** juga perlu memasang installer **v1.1.0 atau lebih baru secara manual satu kali** karena v1.0.0 belum memiliki kode updater.
+4. **Passkey & Login Pihak Ketiga GitHub:** Autentikasi GitHub menggunakan kata sandi dan 2FA standar berjalan di dalam webview, namun metode **passkey (WebAuthn)** atau pengalihan login pihak ketiga (*external SSO*) di GitHub mungkin tidak didukung di dalam webview Electron.
+5. **Target macOS & Linux belum diuji:** Hanya target Windows 10/11 x64 yang dibangun dan diverifikasi.
