@@ -1,0 +1,28 @@
+<?php
+
+return [
+    'title' => 'Laporan QA',
+    'pdf' => 'Unduh PDF',
+    'formula' => 'Skor = lulus ÷ (lulus + gagal) untuk skenario terpandu. Tanda — berarti belum ada hasil yang bisa dihitung.',
+    'counts' => 'Lulus :passed · Gagal :failed · Belum dinilai :skipped',
+    'severity' => 'Temuan menurut tingkat keparahan',
+    'critical' => 'Kritis',
+    'high' => 'Tinggi',
+    'medium' => 'Sedang',
+    'low' => 'Rendah',
+    'other' => 'Lainnya',
+    'compare' => 'Perbandingan run',
+    'points' => 'poin persentase',
+    'scope' => 'Cakupan kedua run bisa berbeda. Periksa skenarionya sebelum menarik kesimpulan.',
+    'first' => 'Belum ada laporan sebelumnya untuk proyek ini.',
+    'findings' => 'Temuan',
+    'expected' => 'Harapan',
+    'actual' => 'Hasil aktual',
+    'brief' => 'Ringkasan eksekutif AI',
+    'action' => 'Rekomendasi',
+    'generate' => 'Buat ringkasan dan rekomendasi AI',
+    'loading' => 'Menyusun ringkasan…',
+    'privacy' => 'Hanya statistik run yang dikirim ke model. Ringkasan disimpan 24 jam dan disertakan dalam PDF.',
+    'limit' => 'Tunggu satu menit lalu coba lagi.',
+    'error' => 'Ringkasan belum tersedia. Periksa pengaturan model atau coba lagi nanti.',
+];

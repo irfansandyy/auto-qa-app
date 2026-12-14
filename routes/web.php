@@ -5,6 +5,7 @@ use App\Http\Controllers\GitHubConnectionController;
 use App\Http\Controllers\ModelSettingsController;
 use App\Http\Controllers\PreferencesController;
 use App\Http\Controllers\ProfilePhotoController;
+use App\Http\Controllers\ReportPdfController;
 use App\Http\Controllers\RunReportController;
 use App\Http\Controllers\UserRoleController;
 use App\Livewire\Dashboard;
@@ -53,6 +54,7 @@ Route::middleware('auth')->group(function () {
         ->where('projectSlug', '[a-z0-9-]+')->where('runId', 'run-[1-9][0-9]{0,18}')->whereIn('section', ['runs', 'rules', 'files', 'changes', 'git', 'pull-requests'])
         ->name('projects.workspace');
     Route::get('/runs/{run}/report.md', RunReportController::class)->name('runs.report');
+    Route::get('/runs/{run}/report.pdf', ReportPdfController::class)->name('runs.report.pdf');
     Route::get('/runs/{run}/activity', [EvidenceController::class, 'liveActivity'])->name('runs.activity');
     Route::get('/runs/{run}/guided-trace', [EvidenceController::class, 'guidedTrace'])->name('runs.guided-trace');
     Route::get('/runs/{run}/evidence/{filename}', EvidenceController::class)
