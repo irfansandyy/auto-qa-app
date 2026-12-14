@@ -6,3 +6,6 @@ contact_links:
   - name: Pemecahan masalah
     url: https://github.com/irfansandyy/auto-qa-app/blob/main/docs/TROUBLESHOOTING.md
     about: Pesan error yang sering muncul saat setup dan menjalankan pengujian.
+  - name: Laporkan celah keamanan
+    url: https://github.com/irfansandyy/auto-qa-app/blob/main/SECURITY.md
+    about: Jangan membuat issue publik untuk celah keamanan. Ikuti panduan pelaporan privat di sini.
