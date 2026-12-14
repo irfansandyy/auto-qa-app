@@ -219,6 +219,8 @@ Panduan pendukung:
 - [docs/LOCAL_SETUP_WINDOWS.md](docs/LOCAL_SETUP_WINDOWS.md): langkah lengkap menjalankan TRACE di Windows dengan PowerShell.
 - [docs/ENV_REFERENCE.md](docs/ENV_REFERENCE.md): penjelasan setiap variabel `.env` beserta nilai bawaannya.
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): pesan error yang sering muncul dan cara mengatasinya.
+- [docs/TESTING.md](docs/TESTING.md): cara menjalankan dan menulis test, serta apa yang dijalankan CI.
+- [CONTRIBUTING.md](CONTRIBUTING.md): alur branch, format commit, dan pull request.
 
 ### Konfigurasi Model Lokal, Target Lokal, & Repair Runner
 
