@@ -22,6 +22,7 @@ Kategori yang dipakai:
 - Test startup browser worker memakai *junction* di Windows sehingga tidak lagi gagal dengan `EPERM`. (Pr4dh1pt4)
 - Test baru untuk `RepositoryDiff`, `PhpReadabilityReview`, `GuidedRunInput`, dan `WebsiteReview`. (Pr4dh1pt4)
 - Test baru untuk perintah artisan `user:role`, `autoqa:create-operator` (validasi input), dan `qa:report`, isi serta sanitasi laporan Markdown `RunReport`, dan `RunDiagnostics` (konteks log dan penyimpanan riwayat percobaan model). (Pr4dh1pt4)
+- Test baru untuk halaman admin pengelolaan role (admin tidak bisa mengubah role sendiri, role tidak dikenal ditolak), redirect URL proyek lama berbasis ID ke URL berbasis slug, dan kontrak JSON schema `QaDecisionSchemas` yang dikirim ke penyedia model. (Pr4dh1pt4)
 
 ### Dokumentasi
 
