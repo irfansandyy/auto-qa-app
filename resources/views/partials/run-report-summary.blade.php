@@ -17,6 +17,11 @@
         heading-id="report-summary-heading"
         class="run-report-summary">
         <a class="text-link" href="{{ route('runs.report', $run) }}">{{ __('report.download') }}</a>
+        <a class="text-link" href="{{ route('runs.report.pdf', $run) }}">{{ __('analytics.pdf') }}</a>
+        @include('partials.report-analytics', ['data' => app(\App\Services\ReportAnalytics::class)->forRun($run)])
+        @if ($run->isFinished())
+            <livewire:report-brief :run-id="$run->id" :key="'brief-'.$run->id" />
+        @endif
         @if (filled($storedSummary) && ($hasGuidedResults || ! ($hasFacts && ($report['message'] ?? null) === 'advanced_complete')))
             @php
                 $renderedSummary = $hasGuidedResults

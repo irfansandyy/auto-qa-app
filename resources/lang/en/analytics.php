@@ -1,0 +1,28 @@
+<?php
+
+return [
+    'title' => 'QA report',
+    'pdf' => 'Download PDF',
+    'formula' => 'Score = passed ÷ (passed + failed) for guided scenarios. A dash means no scored results.',
+    'counts' => 'Passed :passed · Failed :failed · Unscored :skipped',
+    'severity' => 'Findings by severity',
+    'critical' => 'Critical',
+    'high' => 'High',
+    'medium' => 'Medium',
+    'low' => 'Low',
+    'other' => 'Other',
+    'compare' => 'Run comparison',
+    'points' => 'percentage points',
+    'scope' => 'Test scope may differ. Check the scenarios before interpreting changes.',
+    'first' => 'No previous report for this project.',
+    'findings' => 'Findings',
+    'expected' => 'Expected',
+    'actual' => 'Actual',
+    'brief' => 'AI executive summary',
+    'action' => 'Recommendation',
+    'generate' => 'Generate AI summary and recommendation',
+    'loading' => 'Preparing summary…',
+    'privacy' => 'Only run statistics are sent to the model. The brief is cached for 24 hours and included in the PDF.',
+    'limit' => 'Please retry in a minute.',
+    'error' => 'Brief unavailable. Check model settings or retry later.',
+];
