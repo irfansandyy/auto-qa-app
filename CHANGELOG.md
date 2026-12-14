@@ -23,6 +23,7 @@ Kategori yang dipakai:
 - Test baru untuk `RepositoryDiff`, `PhpReadabilityReview`, `GuidedRunInput`, dan `WebsiteReview`. (Pr4dh1pt4)
 - Test baru untuk perintah artisan `user:role`, `autoqa:create-operator` (validasi input), dan `qa:report`, isi serta sanitasi laporan Markdown `RunReport`, dan `RunDiagnostics` (konteks log dan penyimpanan riwayat percobaan model). (Pr4dh1pt4)
 - Test baru untuk halaman admin pengelolaan role (admin tidak bisa mengubah role sendiri, role tidak dikenal ditolak), redirect URL proyek lama berbasis ID ke URL berbasis slug, dan kontrak JSON schema `QaDecisionSchemas` yang dikirim ke penyedia model. (Pr4dh1pt4)
+- Test baru untuk unduhan laporan Markdown, PDF, dan diagnostik guided run: hanya pemilik proyek yang bisa mengunduh, header `no-store` dan `nosniff`, urutan langkah, serta tidak ada `diagnostic_id` atau kredensial yang bocor. (Pr4dh1pt4)
 
 ### Dokumentasi
 
