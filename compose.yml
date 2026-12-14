@@ -104,6 +104,7 @@ services:
       BROWSER_WORKER_TOKEN: ${BROWSER_WORKER_TOKEN:?Set BROWSER_WORKER_TOKEN in the Compose environment}
       BROWSER_MAX_SESSIONS: ${BROWSER_MAX_SESSIONS:-4}
       BROWSER_CHROMIUM_SANDBOX: "true"
+      # Legacy direct-localhost and repair-preview origins. New local websites use a Cloudflare quick tunnel.
       AUTOQA_LOCAL_TARGETS: ${AUTOQA_LOCAL_TARGETS:-}
       AUTOQA_ALLOW_LOOPBACK_LOCALHOST: ${AUTOQA_ALLOW_LOOPBACK_LOCALHOST:-false}
       GEMINI_BASE_URL: ${GEMINI_BASE_URL:-}

@@ -46,19 +46,19 @@ class NativeRepairWorkflowTest extends TestCase
             'autoqa.browser_worker_url' => 'http://127.0.0.1:3001',
             'autoqa.browser_worker_token' => str_repeat('t', 32),
         ]);
+        $project = Project::factory()->for($owner)->local()->publishing()->create([
+            'name' => 'Fixture QA',
+            'website_url' => $url,
+            'repository_url' => $repo,
+            'deployed_sha' => $sha,
+            'base_branch' => 'trunk',
+        ]);
         app(RepositoryAccess::class)->grant($owner, 'fixture/repair');
         Livewire::actingAs($owner)->test(Dashboard::class)
-            ->set('name', 'Fixture QA')
-            ->set('websiteUrl', $url)
-            ->set('targetMode', 'local')
-            ->set('repositoryUrl', $repo)
-            ->set('deployedSha', $sha)
-            ->set('baseBranch', 'trunk')
-            ->call('saveProject')->assertHasNoErrors()
+            ->call('switchProject', $project->id)
             ->set('runMode', QaRun::CHECK_AND_FIX)
             ->set('runSectors', [$sector])
             ->call('startRun')->assertHasNoErrors();
-        $project = Project::query()->where('user_id', $owner->id)->sole();
         Project::factory()->for($other)->create(['name' => $project->name]);
         $run = $project->runs()->sole();
         $this->assertSame('review_first', $run->report['setup']['publication']);

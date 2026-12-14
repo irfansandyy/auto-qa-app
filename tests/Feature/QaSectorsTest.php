@@ -92,9 +92,8 @@ class QaSectorsTest extends TestCase
 
         $component = Livewire::actingAs($operator)->test(Dashboard::class)
             ->set('name', 'Review portal')
-            ->set('websiteUrl', self::SITE)
+            ->set('websiteUrl', 'https://8.8.8.8')
             ->set('repositoryUrl', self::REPOSITORY)
-            ->set('targetMode', 'local')
             ->call('saveProject')->assertHasNoErrors()
             ->set('runMode', QaRun::CHECKS_ONLY)
             ->set('runSectors', ['database', 'ui', 'observability'])
@@ -122,8 +121,7 @@ class QaSectorsTest extends TestCase
 
         Livewire::actingAs($operator)->test(Dashboard::class)
             ->set('name', 'Website')
-            ->set('websiteUrl', self::SITE)
-            ->set('targetMode', 'local')
+            ->set('websiteUrl', 'https://8.8.8.8')
             ->call('saveProject')->assertHasNoErrors()
             ->set('runSectors', ['unsupported'])
             ->call('startRun')->assertHasErrors(['runSectors.0'])

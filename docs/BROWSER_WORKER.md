@@ -19,6 +19,8 @@ BROWSER_WORKER_URL=http://127.0.0.1:3001
 BROWSER_WORKER_TOKEN=use-a-random-secret-with-at-least-24-characters
 BROWSER_WORKER_HOST=127.0.0.1
 BROWSER_WORKER_PORT=3001
+# Legacy direct-localhost projects and isolated repair-preview origins.
+# New local websites are exposed through Cloudflare Tunnel and use public mode.
 AUTOQA_LOCAL_TARGETS=http://127.0.0.1:8080,http://localhost:8080
 ```
 
@@ -30,7 +32,9 @@ Use the same worker token in Laravel and the Node process. Keep it on the server
 
 In **public** mode the worker resolves each requested HTTP/HTTPS destination and rejects any private, loopback, metadata/link-local, multicast, reserved, or mixed public/private DNS answer. Redirect destinations and subresources go through the same checks. Every document navigation, including frames, must stay on the selected target origin. Public static assets can come from other public origins. Downloads, service workers, extra browser windows, and WebSockets are disabled for this version.
 
-In **local** mode only exact origins in the administrator's `AUTOQA_LOCAL_TARGETS` are allowed, including subresources. Scheme, hostname, and port all matter: allowing `http://localhost:8080` does not allow `http://127.0.0.1:8080`, a different port, or HTTPS. A project request cannot extend this allowlist. `localhost` refers to the machine running the worker. A website on the user's computer must run alongside the worker or use an administrator-approved tunnel/origin reachable from that worker.
+**New local websites must use a Cloudflare quick tunnel.** Run `cloudflared tunnel --url http://localhost:PORT` on the machine hosting the website and paste the generated `https://*.trycloudflare.com` URL into TRACE. The project is stored as a public target, so the worker validates it with the public-mode rules above. The direct-localhost UI has been removed, and no `AUTOQA_LOCAL_TARGETS` entry is required for this flow.
+
+In **local** mode only exact origins in the administrator's `AUTOQA_LOCAL_TARGETS` are allowed, including subresources. This mode is retained only for projects created before the Cloudflare Tunnel flow. Scheme, hostname, and port all matter: allowing `http://localhost:8080` does not allow `http://127.0.0.1:8080`, a different port, or HTTPS. A project request cannot extend this allowlist. `localhost` refers to the machine running the worker. A website on the user's computer must run alongside the worker or use a Cloudflare quick tunnel reachable from that worker.
 
 These browser checks are defense in depth, **not a complete network sandbox**. Chromium resolves DNS separately after the application's check; the worker does not pin the checked address to the actual connection, and browser routing cannot cover every browser networking path. Production deployments must also enforce egress at the container/OS boundary, prevent access to the host and cloud metadata, and avoid exposing secrets in the browser environment. Do not claim that these checks alone defeat DNS rebinding. Local target approval intentionally grants access to those origins.
 

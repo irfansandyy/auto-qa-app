@@ -8,8 +8,9 @@ use InvalidArgumentException;
 use Throwable;
 
 /**
- * Dedicated backend logic for the Localhost target setup flow (Hybrid: Direct Localhost + Tunnel).
- * Kept separate from the existing public/hosted TargetPolicy and project flow.
+ * Dedicated backend logic for the Localhost target setup flow.
+ * Local websites are exposed exclusively through a Cloudflare quick tunnel.
+ * Direct localhost support is retained only for projects created before this flow.
  */
 class LocalTargetManager
 {
@@ -28,29 +29,11 @@ class LocalTargetManager
     /** @var array<string, string> */
     private const TUNNEL_PROVIDERS = [
         '.trycloudflare.com' => 'Cloudflare Tunnel',
-        '.ngrok-free.app' => 'ngrok',
-        '.ngrok-free.dev' => 'ngrok',
-        '.ngrok.app' => 'ngrok',
-        '.ngrok.io' => 'ngrok',
-        '.loca.lt' => 'Localtunnel',
-        '.lhr.life' => 'localhost.run',
-        '.serveo.net' => 'Serveo',
-        '.devtunnels.ms' => 'VS Code Dev Tunnels',
-        '.bore.pub' => 'bore',
     ];
 
     public function allowAnyLoopback(): bool
     {
         return (bool) config('autoqa.allow_loopback_localhost', false);
-    }
-
-    /** @return list<string> */
-    public function configuredLocalTargets(): array
-    {
-        return array_values(array_filter(
-            config('autoqa.local_targets', []),
-            fn ($item): bool => is_string($item) && trim($item) !== '',
-        ));
     }
 
     public function isLoopbackHost(string $host): bool
@@ -93,38 +76,6 @@ class LocalTargetManager
         return true;
     }
 
-    /**
-     * Detects whether TRACE itself appears to be running on a remote host (e.g. Azure)
-     * rather than on the user's local loopback machine.
-     */
-    public function isRemoteDeployment(): bool
-    {
-        $appUrl = trim((string) config('app.url', ''));
-        if ($appUrl === '') {
-            return false;
-        }
-
-        if (! str_contains($appUrl, '://')) {
-            $appUrl = 'https://'.$appUrl;
-        }
-
-        $host = parse_url($appUrl, PHP_URL_HOST);
-        if (! is_string($host) || $host === '') {
-            return false;
-        }
-
-        return ! $this->isLoopbackHost($host);
-    }
-
-    public function recommendedMethod(): string
-    {
-        if ($this->isRemoteDeployment() && ! $this->allowAnyLoopback()) {
-            return 'tunnel';
-        }
-
-        return 'direct';
-    }
-
     public function sanitizePort(string $port): string
     {
         $digits = preg_replace('/\D+/', '', trim($port)) ?? '';
@@ -140,29 +91,9 @@ class LocalTargetManager
         return (string) $number;
     }
 
-    public function buildDirectUrl(string $scheme, string $host, string $port, string $path = ''): string
-    {
-        $safeScheme = strtolower(trim($scheme)) === 'https' ? 'https' : 'http';
-        $safeHost = in_array(strtolower(trim($host)), self::ALLOWED_HOSTS, true)
-            ? strtolower(trim($host))
-            : 'localhost';
-        $safePort = $this->sanitizePort($port);
-
-        $cleanPath = trim($path);
-        if ($cleanPath !== '' && ! str_starts_with($cleanPath, '/')) {
-            $cleanPath = '/'.$cleanPath;
-        }
-        if ($cleanPath === '/') {
-            $cleanPath = '';
-        }
-
-        $omitPort = ($safeScheme === 'http' && $safePort === '80') || ($safeScheme === 'https' && $safePort === '443');
-
-        return $safeScheme.'://'.$safeHost.($omitPort ? '' : ':'.$safePort).$cleanPath;
-    }
-
     /**
-     * Parses a loopback URL into builder fields for the Direct Localhost UI.
+     * Parses a loopback URL from a legacy direct-localhost project so the edit
+     * form can prefill the port used by the Cloudflare Tunnel command.
      *
      * @return array{scheme: string, host: string, port: string, path: string}|null
      */
@@ -214,7 +145,30 @@ class LocalTargetManager
     }
 
     /**
-     * Generates copy-pasteable 1-line tunnel commands for exposing a local server to remote TRACE (e.g. Azure).
+     * Quick tunnels created by `cloudflared tunnel --url ...` use
+     * https://<random-name>.trycloudflare.com. Named tunnels and other
+     * providers are intentionally not accepted by this flow.
+     */
+    public function isCloudflareTunnelUrl(string $url): bool
+    {
+        $parts = parse_url(trim($url));
+        if (! is_array($parts)
+            || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
+            || empty($parts['host'])
+            || isset($parts['user'])
+            || isset($parts['pass'])
+            || (isset($parts['port']) && (int) $parts['port'] !== 443)) {
+            return false;
+        }
+
+        $host = strtolower((string) $parts['host']);
+
+        return preg_match('/\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+trycloudflare\.com\z/', $host) === 1;
+    }
+
+    /**
+     * Generates the copy-pasteable Cloudflare quick tunnel command for exposing
+     * a local server to the browser worker.
      *
      * @return list<array{id: string, name: string, note: string, command: string}>
      */
@@ -232,69 +186,49 @@ class LocalTargetManager
                 'note' => __('ui.localhost_mode.tunnel_cloudflared_note'),
                 'command' => "cloudflared tunnel --url {$localOrigin}",
             ],
-            [
-                'id' => 'ngrok',
-                'name' => 'ngrok',
-                'note' => __('ui.localhost_mode.tunnel_ngrok_note'),
-                'command' => $safeScheme === 'https'
-                    ? "ngrok http {$localOrigin}"
-                    : "ngrok http {$safePort}",
-            ],
-            [
-                'id' => 'localtunnel',
-                'name' => 'Localtunnel (npx)',
-                'note' => __('ui.localhost_mode.tunnel_localtunnel_note'),
-                'command' => "npx localtunnel --port {$safePort}",
-            ],
         ];
     }
 
     /**
-     * Validates and resolves a Localhost-mode submission into the canonical project attributes
-     * without altering how existing public/hosted projects are stored or executed.
+     * Validates and resolves a local website submission. Only a Cloudflare quick
+     * tunnel is accepted; the resulting URL is stored as a public target because
+     * the browser worker reaches it over the public internet.
      *
-     * @return array{website_url: string, target_mode: 'local'|'public'}
+     * @return array{website_url: string, target_mode: 'public'}
      */
-    public function resolveSubmission(string $method, string $directUrl, string $tunnelUrl, TargetPolicy $targets): array
+    public function resolveSubmission(string $tunnelUrl, TargetPolicy $targets): array
     {
-        if ($method === 'tunnel') {
-            $url = trim($tunnelUrl);
-            if ($url === '') {
-                throw new InvalidArgumentException(__('ui.localhost_mode.tunnel_url_required'));
-            }
-
-            $host = parse_url($url, PHP_URL_HOST);
-            if (is_string($host) && $this->isLoopbackHost($host)) {
-                throw new InvalidArgumentException(__('ui.localhost_mode.tunnel_url_not_loopback'));
-            }
-
-            $targets->assertAllowed($url, 'public');
-
-            return [
-                'website_url' => $url,
-                'target_mode' => 'public',
-            ];
+        $url = trim($tunnelUrl);
+        if ($url === '') {
+            throw new InvalidArgumentException(__('ui.localhost_mode.tunnel_url_required'));
         }
 
-        $url = trim($directUrl);
-        $targets->assertAllowed($url, 'local');
+        $host = parse_url($url, PHP_URL_HOST);
+        if (is_string($host) && $this->isLoopbackHost($host)) {
+            throw new InvalidArgumentException(__('ui.localhost_mode.tunnel_url_not_loopback'));
+        }
+
+        if (! $this->isCloudflareTunnelUrl($url)) {
+            throw new InvalidArgumentException(__('ui.localhost_mode.tunnel_url_not_cloudflare'));
+        }
+
+        $targets->assertAllowed($url, 'public');
 
         return [
             'website_url' => $url,
-            'target_mode' => 'local',
+            'target_mode' => 'public',
         ];
     }
 
     /**
-     * Safely probes whether the configured local or tunnel URL is currently reachable.
+     * Safely probes whether the configured Cloudflare tunnel URL is currently reachable.
      * Enforces TargetPolicy BEFORE issuing any outbound HTTP call to preserve SSRF defenses.
      *
      * @return array{ok: bool, tone: 'success'|'warning'|'error', status: ?int, latency_ms: ?int, provider: ?string, message: string, hint: ?string}
      */
-    public function probe(string $method, string $url, TargetPolicy $targets): array
+    public function probe(string $url, TargetPolicy $targets): array
     {
         $cleanUrl = trim($url);
-        $policyMode = $method === 'tunnel' ? 'public' : 'local';
 
         if ($cleanUrl === '') {
             return [
@@ -303,47 +237,51 @@ class LocalTargetManager
                 'status' => null,
                 'latency_ms' => null,
                 'provider' => null,
-                'message' => $method === 'tunnel'
-                    ? __('ui.localhost_mode.tunnel_url_required')
-                    : __('ui.localhost_mode.direct_url_required'),
+                'message' => __('ui.localhost_mode.tunnel_url_required'),
                 'hint' => null,
             ];
         }
 
-        if ($method === 'tunnel') {
-            $host = parse_url($cleanUrl, PHP_URL_HOST);
-            if (is_string($host) && $this->isLoopbackHost($host)) {
-                return [
-                    'ok' => false,
-                    'tone' => 'warning',
-                    'status' => null,
-                    'latency_ms' => null,
-                    'provider' => null,
-                    'message' => __('ui.localhost_mode.tunnel_url_not_loopback'),
-                    'hint' => __('ui.localhost_mode.tunnel_paste_hint'),
-                ];
-            }
+        $host = parse_url($cleanUrl, PHP_URL_HOST);
+        if (is_string($host) && $this->isLoopbackHost($host)) {
+            return [
+                'ok' => false,
+                'tone' => 'warning',
+                'status' => null,
+                'latency_ms' => null,
+                'provider' => null,
+                'message' => __('ui.localhost_mode.tunnel_url_not_loopback'),
+                'hint' => __('ui.localhost_mode.tunnel_paste_hint'),
+            ];
+        }
+
+        if (! $this->isCloudflareTunnelUrl($cleanUrl)) {
+            return [
+                'ok' => false,
+                'tone' => 'warning',
+                'status' => null,
+                'latency_ms' => null,
+                'provider' => null,
+                'message' => __('ui.localhost_mode.tunnel_url_not_cloudflare'),
+                'hint' => __('ui.localhost_mode.tunnel_paste_hint'),
+            ];
         }
 
         try {
-            $targets->assertAllowed($cleanUrl, $policyMode);
+            $targets->assertAllowed($cleanUrl, 'public');
         } catch (InvalidArgumentException $exception) {
             return [
                 'ok' => false,
                 'tone' => 'warning',
                 'status' => null,
                 'latency_ms' => null,
-                'provider' => $method === 'tunnel' ? $this->detectTunnelProvider($cleanUrl) : null,
+                'provider' => $this->detectTunnelProvider($cleanUrl),
                 'message' => $exception->getMessage(),
-                'hint' => $method === 'direct'
-                    ? ($this->isRemoteDeployment()
-                        ? __('ui.localhost_mode.remote_switch_tunnel_hint')
-                        : __('ui.localhost_mode.enable_loopback_env_hint', ['origin' => $this->safeOrigin($cleanUrl)]))
-                    : null,
+                'hint' => null,
             ];
         }
 
-        $provider = $method === 'tunnel' ? $this->detectTunnelProvider($cleanUrl) : null;
+        $provider = $this->detectTunnelProvider($cleanUrl);
         $started = microtime(true);
 
         try {
@@ -378,12 +316,8 @@ class LocalTargetManager
                 'status' => null,
                 'latency_ms' => null,
                 'provider' => $provider,
-                'message' => $method === 'tunnel'
-                    ? __('ui.localhost_mode.probe_tunnel_unreachable')
-                    : __('ui.localhost_mode.probe_direct_unreachable'),
-                'hint' => $method === 'direct' && $this->isRemoteDeployment()
-                    ? __('ui.localhost_mode.remote_switch_tunnel_hint')
-                    : __('ui.localhost_mode.probe_start_server_hint'),
+                'message' => __('ui.localhost_mode.probe_tunnel_unreachable'),
+                'hint' => __('ui.localhost_mode.probe_start_server_hint'),
             ];
         } catch (Throwable) {
             return [
@@ -396,16 +330,5 @@ class LocalTargetManager
                 'hint' => null,
             ];
         }
-    }
-
-    private function safeOrigin(string $url): string
-    {
-        $parts = parse_url($url);
-        if (! is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
-            return $url;
-        }
-        $port = isset($parts['port']) ? ':'.$parts['port'] : '';
-
-        return strtolower((string) $parts['scheme']).'://'.strtolower((string) $parts['host']).$port;
     }
 }

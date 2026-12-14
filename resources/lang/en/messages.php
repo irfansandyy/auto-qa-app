@@ -32,7 +32,7 @@ return [
     'target_url' => 'Enter an HTTP or HTTPS website URL without embedded credentials.',
     'local_config' => 'AUTOQA_LOCAL_TARGETS must contain exact HTTP origins without credentials, paths, queries, or fragments.',
     'local_not_configured' => 'This local address is not configured on the browser server. Add its exact origin to AUTOQA_LOCAL_TARGETS, or use a public tunnel URL.',
-    'local_mode' => 'Choose Local website for localhost on the browser server, or provide a tunnel URL for another computer.',
+    'local_mode' => 'Local websites must be exposed through a Cloudflare quick tunnel. Start cloudflared and paste the generated https://*.trycloudflare.com URL.',
     'private_address' => 'Public website mode cannot access private or reserved network addresses.',
     'unresolved_host' => 'The website hostname could not be resolved. Check the address.',
     'private_host' => 'This hostname resolves to a private or reserved address. Use a configured local target instead.',

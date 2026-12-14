@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Livewire\Dashboard;
+use App\Models\Project;
 use App\Models\User;
 use App\Services\LocalTargetManager;
 use App\Services\TargetPolicy;
@@ -28,7 +29,168 @@ class LocalhostTargetModeTest extends TestCase
         ]);
     }
 
-    public function test_open_loopback_flag_allows_any_loopback_port_while_blocking_private_and_metadata_ips(): void
+    public function test_local_website_panel_only_offers_cloudflare_tunnel(): void
+    {
+        $operator = User::factory()->create();
+
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->call('selectTargetMode', 'local')
+            ->assertSet('targetMode', 'local')
+            ->assertSee('cloudflared tunnel --url http://localhost:3000')
+            ->assertDontSee('ngrok')
+            ->assertDontSee('localtunnel')
+            ->assertDontSee('Direct Localhost');
+    }
+
+    public function test_cloudflare_quick_tunnel_is_saved_as_public_target(): void
+    {
+        $operator = User::factory()->create();
+        $tunnelUrl = 'https://bright-fox.trycloudflare.com';
+
+        $this->mock(TargetPolicy::class)
+            ->shouldReceive('assertAllowed')
+            ->once()
+            ->with($tunnelUrl, 'public')
+            ->andReturnTrue();
+
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->call('selectTargetMode', 'local')
+            ->set('name', 'Cloudflare local app')
+            ->set('localTunnelUrl', $tunnelUrl)
+            ->call('saveProject')
+            ->assertHasNoErrors();
+
+        $this->assertDatabaseHas('projects', [
+            'user_id' => $operator->id,
+            'name' => 'Cloudflare local app',
+            'website_url' => $tunnelUrl,
+            'target_mode' => 'public',
+        ]);
+    }
+
+    public function test_local_website_rejects_non_cloudflare_tunnel_urls(): void
+    {
+        $operator = User::factory()->create();
+
+        foreach ([
+            'http://localhost:3000',
+            'https://abc123.ngrok-free.app',
+            'https://my-demo.loca.lt',
+            'https://trycloudflare.com',
+            'https://foo.trycloudflare.com.evil.com',
+            'http://foo.trycloudflare.com',
+            'https://foo.trycloudflare.com:8443',
+            'https://user:password@foo.trycloudflare.com',
+        ] as $url) {
+            Livewire::actingAs($operator)->test(Dashboard::class)
+                ->call('selectTargetMode', 'local')
+                ->set('name', 'Rejected local app')
+                ->set('localTunnelUrl', $url)
+                ->call('saveProject')
+                ->assertHasErrors('localTunnelUrl');
+        }
+
+        $this->assertDatabaseCount('projects', 0);
+    }
+
+    public function test_probe_rejects_non_cloudflare_tunnel_without_http_request(): void
+    {
+        Http::fake();
+        $operator = User::factory()->create();
+
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->call('selectTargetMode', 'local')
+            ->set('localTunnelUrl', 'https://8.8.8.8/app')
+            ->call('probeLocalTarget')
+            ->assertSet('localProbe.ok', false)
+            ->assertSet('localProbe.tone', 'warning');
+
+        Http::assertNothingSent();
+    }
+
+    public function test_probe_accepts_a_cloudflare_tunnel(): void
+    {
+        Http::fake([
+            'https://bright-fox.trycloudflare.com*' => Http::response('<html>OK</html>', 200),
+        ]);
+
+        $this->mock(TargetPolicy::class)
+            ->shouldReceive('assertAllowed')
+            ->once()
+            ->with('https://bright-fox.trycloudflare.com', 'public')
+            ->andReturnTrue();
+
+        $operator = User::factory()->create();
+
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->call('selectTargetMode', 'local')
+            ->set('localTunnelUrl', 'https://bright-fox.trycloudflare.com')
+            ->call('probeLocalTarget')
+            ->assertSet('localProbe.ok', true)
+            ->assertSet('localProbe.status', 200);
+    }
+
+    public function test_legacy_direct_localhost_project_requires_cloudflare_url_when_edited(): void
+    {
+        $operator = User::factory()->create();
+        $project = Project::factory()->for($operator)->local()->create([
+            'website_url' => 'http://127.0.0.1:9000',
+        ]);
+
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->call('editProject', $project->id)
+            ->assertSet('targetMode', 'local')
+            ->assertSet('localPort', '9000')
+            ->assertSee(__('ui.localhost_mode.legacy_direct_warning'))
+            ->set('name', 'Migrated local app')
+            ->call('saveProject')
+            ->assertHasErrors('localTunnelUrl');
+
+        $this->assertSame('http://127.0.0.1:9000', $project->fresh()->website_url);
+        $this->assertSame('local', $project->fresh()->target_mode);
+    }
+
+    public function test_legacy_direct_localhost_project_can_be_migrated_to_cloudflare_tunnel(): void
+    {
+        $operator = User::factory()->create();
+        $project = Project::factory()->for($operator)->local()->create([
+            'website_url' => 'http://127.0.0.1:9000',
+        ]);
+        $tunnelUrl = 'https://bright-fox.trycloudflare.com';
+
+        $this->mock(TargetPolicy::class)
+            ->shouldReceive('assertAllowed')
+            ->once()
+            ->with($tunnelUrl, 'public')
+            ->andReturnTrue();
+
+        Livewire::actingAs($operator)->test(Dashboard::class)
+            ->call('editProject', $project->id)
+            ->set('localTunnelUrl', $tunnelUrl)
+            ->call('saveProject')
+            ->assertHasNoErrors();
+
+        $project->refresh();
+        $this->assertSame($tunnelUrl, $project->website_url);
+        $this->assertSame('public', $project->target_mode);
+    }
+
+    public function test_only_cloudflare_quick_tunnels_are_detected_and_validated(): void
+    {
+        $manager = new LocalTargetManager;
+
+        $this->assertSame('Cloudflare Tunnel', $manager->detectTunnelProvider('https://bright-fox.trycloudflare.com'));
+        $this->assertNull($manager->detectTunnelProvider('https://abc123.ngrok-free.app/login'));
+        $this->assertNull($manager->detectTunnelProvider('https://my-demo.loca.lt'));
+        $this->assertNull($manager->detectTunnelProvider('https://example.com'));
+
+        $this->assertTrue($manager->isCloudflareTunnelUrl('https://bright-fox.trycloudflare.com/login'));
+        $this->assertFalse($manager->isCloudflareTunnelUrl('https://trycloudflare.com'));
+        $this->assertFalse($manager->isCloudflareTunnelUrl('http://bright-fox.trycloudflare.com'));
+        $this->assertFalse($manager->isCloudflareTunnelUrl('https://bright-fox.trycloudflare.com.evil.com'));
+    }
+
+    public function test_open_loopback_flag_allows_legacy_direct_localhost_while_blocking_private_and_metadata_ips(): void
     {
         config()->set('autoqa.local_targets', []);
         config()->set('autoqa.allow_loopback_localhost', true);
@@ -53,135 +215,6 @@ class LocalhostTargetModeTest extends TestCase
                 $this->addToAssertionCount(1);
             }
         }
-    }
-
-    public function test_public_mode_remains_unchanged_even_when_open_loopback_flag_is_enabled(): void
-    {
-        config()->set('autoqa.allow_loopback_localhost', true);
-
-        $this->expectException(InvalidArgumentException::class);
-        (new TargetPolicy)->assertAllowed('http://localhost:3000', 'public');
-    }
-
-    public function test_direct_localhost_ui_builds_url_from_presets_and_saves_local_project(): void
-    {
-        config()->set('app.url', 'http://127.0.0.1:8000');
-        config()->set('autoqa.allow_loopback_localhost', true);
-        $operator = User::factory()->create();
-
-        Livewire::actingAs($operator)->test(Dashboard::class)
-            ->call('selectTargetMode', 'local')
-            ->assertSet('targetMode', 'local')
-            ->assertSet('localAccessMethod', 'direct')
-            ->call('applyLocalPortPreset', '5173')
-            ->assertSet('localPort', '5173')
-            ->assertSet('websiteUrl', 'http://localhost:5173')
-            ->set('localHost', '127.0.0.1')
-            ->set('localPath', '/login')
-            ->assertSet('websiteUrl', 'http://127.0.0.1:5173/login')
-            ->set('name', 'Local Vite App')
-            ->call('saveProject')
-            ->assertHasNoErrors();
-
-        $this->assertDatabaseHas('projects', [
-            'user_id' => $operator->id,
-            'name' => 'Local Vite App',
-            'website_url' => 'http://127.0.0.1:5173/login',
-            'target_mode' => 'local',
-        ]);
-    }
-
-    public function test_remote_deployment_defaults_localhost_mode_to_tunnel_and_generates_commands(): void
-    {
-        config()->set('app.url', 'https://trace-agentic.southeastasia.cloudapp.azure.com');
-        config()->set('autoqa.allow_loopback_localhost', false);
-        $operator = User::factory()->create();
-
-        Livewire::actingAs($operator)->test(Dashboard::class)
-            ->call('selectTargetMode', 'local')
-            ->assertSet('targetMode', 'local')
-            ->assertSet('localAccessMethod', 'tunnel')
-            ->call('applyLocalPortPreset', '8000')
-            ->assertSee('cloudflared tunnel --url http://localhost:8000')
-            ->assertSee('ngrok http 8000')
-            ->assertSee('npx localtunnel --port 8000');
-    }
-
-    public function test_tunnel_mode_rejects_raw_localhost_url_and_saves_valid_public_tunnel_as_public_target(): void
-    {
-        config()->set('app.url', 'https://trace-agentic.southeastasia.cloudapp.azure.com');
-        $operator = User::factory()->create();
-
-        Livewire::actingAs($operator)->test(Dashboard::class)
-            ->call('selectTargetMode', 'local')
-            ->call('selectLocalAccessMethod', 'tunnel')
-            ->set('name', 'Tester Local App')
-            ->set('localTunnelUrl', 'http://localhost:3000')
-            ->call('saveProject')
-            ->assertHasErrors('localTunnelUrl');
-
-        $this->assertDatabaseCount('projects', 0);
-
-        Livewire::actingAs($operator)->test(Dashboard::class)
-            ->call('selectTargetMode', 'local')
-            ->call('selectLocalAccessMethod', 'tunnel')
-            ->set('name', 'Tester Tunnel App')
-            ->set('localTunnelUrl', 'https://8.8.8.8/demo')
-            ->call('saveProject')
-            ->assertHasNoErrors();
-
-        $this->assertDatabaseHas('projects', [
-            'user_id' => $operator->id,
-            'name' => 'Tester Tunnel App',
-            'website_url' => 'https://8.8.8.8/demo',
-            'target_mode' => 'public',
-        ]);
-    }
-
-    public function test_probe_checks_allowed_local_target_and_blocks_disallowed_targets_without_http_requests(): void
-    {
-        Http::fake([
-            'http://127.0.0.1:9000*' => Http::response('<html>OK</html>', 200),
-            'https://8.8.8.8/*' => Http::response('<html>Tunnel OK</html>', 200),
-        ]);
-
-        $operator = User::factory()->create();
-
-        Livewire::actingAs($operator)->test(Dashboard::class)
-            ->call('selectTargetMode', 'local')
-            ->call('selectLocalAccessMethod', 'direct')
-            ->set('websiteUrl', 'http://127.0.0.1:9999')
-            ->call('probeLocalTarget')
-            ->assertSet('localProbe.ok', false)
-            ->assertSet('localProbe.tone', 'warning');
-
-        Http::assertNothingSent();
-
-        Livewire::actingAs($operator)->test(Dashboard::class)
-            ->call('selectTargetMode', 'local')
-            ->call('selectLocalAccessMethod', 'direct')
-            ->set('websiteUrl', 'http://127.0.0.1:9000')
-            ->call('probeLocalTarget')
-            ->assertSet('localProbe.ok', true)
-            ->assertSet('localProbe.status', 200);
-
-        Livewire::actingAs($operator)->test(Dashboard::class)
-            ->call('selectTargetMode', 'local')
-            ->call('selectLocalAccessMethod', 'tunnel')
-            ->set('localTunnelUrl', 'https://8.8.8.8/app')
-            ->call('probeLocalTarget')
-            ->assertSet('localProbe.ok', true)
-            ->assertSet('localProbe.status', 200);
-    }
-
-    public function test_detects_known_tunnel_providers(): void
-    {
-        $manager = new LocalTargetManager;
-
-        $this->assertSame('Cloudflare Tunnel', $manager->detectTunnelProvider('https://bright-fox.trycloudflare.com'));
-        $this->assertSame('ngrok', $manager->detectTunnelProvider('https://abc123.ngrok-free.app/login'));
-        $this->assertSame('Localtunnel', $manager->detectTunnelProvider('https://my-demo.loca.lt'));
-        $this->assertNull($manager->detectTunnelProvider('https://example.com'));
     }
 
     public function test_switching_back_to_hosted_mode_preserves_standard_public_project_flow(): void

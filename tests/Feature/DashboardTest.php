@@ -9,6 +9,7 @@ use App\Models\QaRun;
 use App\Models\User;
 use App\Services\GitHub\GitHubAppClient;
 use App\Services\RepositoryAccess;
+use App\Services\TargetPolicy;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Livewire\Livewire;
@@ -71,12 +72,18 @@ class DashboardTest extends TestCase
     {
         $operator = User::factory()->create();
 
+        $this->mock(TargetPolicy::class)
+            ->shouldReceive('assertAllowed')
+            ->once()
+            ->with('https://student-portal.trycloudflare.com/register', 'public')
+            ->andReturnTrue();
+
         Livewire::actingAs($operator)->test(Dashboard::class)
             ->assertDontSee('What should the agent test?')
             ->assertDontSee('What should happen?')
             ->set('name', 'Student portal')
             ->set('repositoryUrl', 'https://github.com/example/student-portal')
-            ->set('websiteUrl', 'http://127.0.0.1:9000/register')
+            ->set('localTunnelUrl', 'https://student-portal.trycloudflare.com/register')
             ->set('targetMode', 'local')
             ->set('repairPolicy', 'verified_pr')
             ->call('saveProject')->assertHasNoErrors();
@@ -84,8 +91,8 @@ class DashboardTest extends TestCase
         $this->assertDatabaseHas('projects', [
             'user_id' => $operator->id, 'name' => 'Student portal',
             'repository_url' => 'https://github.com/example/student-portal',
-            'website_url' => 'http://127.0.0.1:9000/register',
-            'target_mode' => 'local', 'repair_policy' => 'verified_pr',
+            'website_url' => 'https://student-portal.trycloudflare.com/register',
+            'target_mode' => 'public', 'repair_policy' => 'verified_pr',
         ]);
     }
 
@@ -156,8 +163,7 @@ class DashboardTest extends TestCase
 
         Livewire::actingAs($operator)->test(Dashboard::class)
             ->set('name', 'Website check')
-            ->set('websiteUrl', 'http://127.0.0.1:9000/register')
-            ->set('targetMode', 'local')
+            ->set('websiteUrl', 'https://8.8.8.8/register')
             ->set('baseBranch', 'main')
             ->set('deployedSha', str_repeat('b', 40))
             ->call('saveProject')->assertHasNoErrors()
@@ -197,8 +203,8 @@ class DashboardTest extends TestCase
     public function test_a_website_only_project_can_add_a_repository_and_remove_it_again(): void
     {
         $operator = User::factory()->create();
-        $project = Project::factory()->for($operator)->local()->create([
-            'repository_url' => null, 'website_url' => 'http://127.0.0.1:9000/register',
+        $project = Project::factory()->for($operator)->create([
+            'repository_url' => null, 'website_url' => 'https://8.8.8.8/register',
             'repair_policy' => 'report_only',
         ]);
 
@@ -231,8 +237,7 @@ class DashboardTest extends TestCase
         Livewire::actingAs($operator)->test(Dashboard::class)
             ->set('name', 'Website check')
             ->set('repositoryUrl', 'https://gitlab.com/example/portal')
-            ->set('websiteUrl', 'http://127.0.0.1:9000/register')
-            ->set('targetMode', 'local')
+            ->set('websiteUrl', 'https://8.8.8.8/register')
             ->call('saveProject')->assertHasErrors('repositoryUrl')
             ->assertSee('Enter a GitHub repository URL');
 
@@ -242,8 +247,8 @@ class DashboardTest extends TestCase
     public function test_editing_project_adds_deployed_version_without_creating_duplicate(): void
     {
         $operator = User::factory()->create();
-        $project = Project::factory()->for($operator)->local()->create([
-            'website_url' => 'http://127.0.0.1:9000', 'deployed_sha' => null,
+        $project = Project::factory()->for($operator)->create([
+            'website_url' => 'https://8.8.8.8', 'deployed_sha' => null,
         ]);
 
         Livewire::actingAs($operator)->test(Dashboard::class)
@@ -281,17 +286,17 @@ class DashboardTest extends TestCase
         $this->assertDatabaseHas('projects', ['id' => $project->id, 'goal' => $project->goal]);
     }
 
-    public function test_local_project_rejects_origin_not_allowed_by_administrator(): void
+    public function test_local_project_rejects_a_non_cloudflare_tunnel_url(): void
     {
         $operator = User::factory()->create();
 
         Livewire::actingAs($operator)->test(Dashboard::class)
             ->set('name', 'Portal')
             ->set('repositoryUrl', 'https://github.com/example/portal')
-            ->set('websiteUrl', 'http://127.0.0.1:9999')
             ->set('targetMode', 'local')
-            ->call('saveProject')->assertHasErrors('websiteUrl')
-            ->assertSee('This local address is not configured on the browser server.');
+            ->set('localTunnelUrl', 'https://8.8.8.8/app')
+            ->call('saveProject')->assertHasErrors('localTunnelUrl')
+            ->assertSee('Direct localhost and other tunnel providers are not supported.');
 
         $this->assertDatabaseCount('projects', 0);
     }

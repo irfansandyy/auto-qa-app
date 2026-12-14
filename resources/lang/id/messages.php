@@ -32,7 +32,7 @@ return [
     'target_url' => 'Masukkan URL situs HTTP atau HTTPS tanpa kredensial di dalamnya.',
     'local_config' => 'AUTOQA_LOCAL_TARGETS harus berisi origin HTTP yang tepat, tanpa kredensial, path, kueri, atau fragmen.',
     'local_not_configured' => 'Alamat lokal ini belum dikonfigurasi pada server browser. Tambahkan origin yang tepat ke AUTOQA_LOCAL_TARGETS atau gunakan URL tunnel publik.',
-    'local_mode' => 'Pilih Situs lokal untuk localhost pada server browser atau gunakan URL tunnel untuk komputer lain.',
+    'local_mode' => 'Situs lokal harus diekspos melalui Cloudflare quick tunnel. Jalankan cloudflared dan tempel URL https://*.trycloudflare.com yang dihasilkan.',
     'private_address' => 'Mode situs publik tidak dapat mengakses alamat jaringan privat atau khusus.',
     'unresolved_host' => 'Nama host situs web tidak dapat ditemukan. Periksa alamatnya.',
     'private_host' => 'Nama host ini mengarah ke alamat privat atau khusus. Gunakan target lokal yang sudah dikonfigurasi.',

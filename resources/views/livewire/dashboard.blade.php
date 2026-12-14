@@ -349,7 +349,11 @@
                                 </div>
                             </div>
                             <div class="project-connection-bar">
-                                <span class="project-target">{{ $project->target_mode === 'local' ? __('ui.local_target') : __('ui.public_target') }}</span>
+                                <span class="project-target">
+                                    {{ $project->target_mode === 'local'
+                                        ? __('ui.local_target_legacy')
+                                        : ($cloudflareTunnel ? __('ui.cloudflare_tunnel_target') : __('ui.public_target')) }}
+                                </span>
                                 <span class="badge badge-{{ $repositoryReadiness['tone'] }}" data-connection-state="{{ $repositoryReadiness['state'] }}">
                                     {{ $repositoryReadiness['label'] }}
                                 </span>

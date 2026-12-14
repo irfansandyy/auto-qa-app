@@ -103,7 +103,7 @@ Agar TRACE Agentic dapat membaca kode sumber, membuat *branch* perbaikan (`agent
 2. Isi detail proyek:
    - **Nama proyek**: Nama identifikasi proyek Anda.
    - **URL situs web**: Alamat website yang sudah berjalan dan bisa diakses browser (contoh: `https://staging.aplikasianda.com`).
-     - Untuk pengujian **Situs lokal (`localhost`)**, ubah **Lokasi situs web** ke **Situs web lokal** dan pastikan origin-nya didaftarkan di `AUTOQA_LOCAL_TARGETS` pada server worker.
+     - Untuk pengujian **Situs lokal (`localhost`)**, ubah **Lokasi situs web** ke **Situs web lokal**, jalankan `cloudflared tunnel --url http://localhost:PORT` pada mesin yang menjalankan aplikasi, lalu tempel URL `https://*.trycloudflare.com` yang dihasilkan. Direct localhost dan provider tunnel lain tidak didukung.
    - **Repositori GitHub *(opsional)***: Masukkan URL lengkap repositori (contoh: `https://github.com/username/nama-repo`). *Biarkan kosong jika hanya ingin menguji tampilan website tanpa analisis kode & PR.*
 3. Pilih **Kebijakan perbaikan**:
    - **QA dan perbaikan**: Mengizinkan TRACE membuat perbaikan terverifikasi pada *branch* terpisah dan membuka *Pull Request*.
@@ -170,7 +170,7 @@ Saat pengujian berjalan, Anda dapat memantau aktivitas agen secara *real-time* d
 | Tombol **Pasang di GitHub** tidak muncul | Konfigurasi `GITHUB_APP_SLUG` di server belum diisi oleh operator. |
 | **Akses repositori ditolak** saat *Periksa koneksi* | Pastikan repositori sudah dipilih di instalasi GitHub App, akun GitHub Anda sudah dihubungkan di **Pengaturan**, dan Anda memiliki akses ke repo tersebut. |
 | Hanya bisa membuat laporan / **PR tidak terbuat** | Periksa apakah izin `Contents` dan `Pull requests` sudah **Read and write** dan disetujui oleh pemilik repo, serta pastikan mode proyek diatur ke **QA dan perbaikan**. |
-| Situs `localhost` gagal diakses saat pakai server Azure | Server Azure tidak bisa mengakses `localhost` laptop Anda langsung; gunakan URL *staging* publik atau *tunnel* (misal Cloudflare Tunnel / ngrok), atau jalankan TRACE di lokal. |
+| Situs `localhost` gagal diakses saat pakai server Azure | Server Azure tidak bisa mengakses `localhost` laptop Anda langsung; gunakan Cloudflare quick tunnel (`cloudflared tunnel --url http://localhost:PORT`) lalu tempel URL `https://*.trycloudflare.com`, atau jalankan TRACE secara lokal. |
 | Model AI gagal merespons / *timeout* | Cek koneksi penyedia model di **Pengaturan → Koneksi model** atau ganti ke penyedia cadangan. |
 
 ---
@@ -217,7 +217,7 @@ Buka [http://127.0.0.1:8000](http://127.0.0.1:8000) untuk membuat akun operator 
 ### Konfigurasi Model Lokal, Target Lokal, & Repair Runner
 
 - **Model Lokal (Ollama / Gateway):** Contoh bawaan menggunakan `MODEL_URL=http://127.0.0.1:11434/v1` dan `MODEL_NAME=qwen3:1.7b` (atau endpoint OpenAI-compatible lain seperti Senopati ITS). `MODEL_API_KEY` bersifat opsional untuk server lokal tanpa autentikasi.
-- **Target Website Lokal:** Tambahkan origin persis ke `AUTOQA_LOCAL_TARGETS` (contoh: `http://127.0.0.1:8080,http://127.0.0.1:8081`), lalu restart browser worker dan queue worker. Detail worker: [docs/BROWSER_WORKER.md](docs/BROWSER_WORKER.md).
+- **Target Website Lokal:** Jalankan Cloudflare quick tunnel di mesin yang menjalankan aplikasi (`cloudflared tunnel --url http://localhost:8080`), lalu tempel URL `https://*.trycloudflare.com` pada form proyek. URL yang tersimpan akan diperlakukan sebagai target publik. Variabel `AUTOQA_LOCAL_TARGETS` dipertahankan untuk proyek lama yang masih memakai direct localhost dan untuk origin preview repair. Detail worker: [docs/BROWSER_WORKER.md](docs/BROWSER_WORKER.md).
 - **GitHub App Server:** Panduan lengkap registrasi App dan pemasangan kunci RSA PEM tersedia di [docs/GITHUB_SETUP.md](docs/GITHUB_SETUP.md).
 - **Repair Runner Docker:** Ikuti [docs/REPAIR_RUNNER.md](docs/REPAIR_RUNNER.md) untuk menyiapkan image Docker per-repositori yang tepercaya dan mengisi `AUTOQA_RUNNER_IMAGE`.
 
