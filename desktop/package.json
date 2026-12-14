@@ -1,6 +1,6 @@
 {
   "name": "trace-agentic-desktop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Klien desktop (webview) untuk TRACE Agentic",
   "main": "src/main/main.js",
   "author": "Tim Pengembang TRACE Agentic",
@@ -35,6 +35,14 @@
       "output": "dist",
       "buildResources": "build"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "irfansandyy",
+        "repo": "auto-qa-app",
+        "releaseType": "draft"
+      }
+    ],
     "files": [
       "src/**/*",
       "assets/**/*",
@@ -87,5 +95,8 @@
         "deb"
       ]
     }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }
