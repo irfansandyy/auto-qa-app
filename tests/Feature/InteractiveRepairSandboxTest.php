@@ -128,8 +128,20 @@ class InteractiveRepairSandboxTest extends TestCase
         $this->assertSame('autoqa-project-'.$projectB->id, $lockB1->key);
     }
 
+    /**
+     * sandbox_workspace_root only accepts POSIX absolute paths (production runs on Linux),
+     * so a Windows temp directory such as C:\... is rejected by design.
+     */
+    private function skipWithoutPosixPaths(): void
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            $this->markTestSkipped('sandbox_workspace_root requires a POSIX absolute path.');
+        }
+    }
+
     public function test_concurrent_sandboxes_use_distinct_isolated_directories_and_prune_stale_workspaces(): void
     {
+        $this->skipWithoutPosixPaths();
         $customRoot = sys_get_temp_dir().'/autoqa-sandbox-root-'.substr(md5((string) microtime(true)), 0, 8);
         mkdir($customRoot, 0755, true);
         $staleDir = $customRoot.'/sandbox-999-stale';
@@ -310,6 +322,7 @@ class InteractiveRepairSandboxTest extends TestCase
 
     public function test_github_archive_snapshot_allows_configured_sandbox_workspace_root(): void
     {
+        $this->skipWithoutPosixPaths();
         $customRoot = sys_get_temp_dir().'/autoqa-archive-root-'.substr(md5((string) microtime(true)), 0, 8);
         $runDir = $customRoot.'/sandbox-5-test';
         mkdir($runDir, 0755, true);

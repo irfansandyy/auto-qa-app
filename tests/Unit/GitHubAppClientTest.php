@@ -29,14 +29,41 @@ class GitHubAppClientTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $key = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
-        openssl_pkey_export($key, $pem);
         $this->keyPath = tempnam(sys_get_temp_dir(), 'autoqa-github-key-');
-        file_put_contents($this->keyPath, $pem);
+        file_put_contents($this->keyPath, $this->generateRsaKey());
         config()->set('github.app_id', '12345');
         config()->set('github.private_key_path', $this->keyPath);
         config()->set('github.installation_id', null);
         Http::preventStrayRequests();
+    }
+
+    /**
+     * PHP builds without a usable openssl.cnf (common on Windows) cannot create keys
+     * with the default settings, so retry with a minimal throwaway configuration.
+     */
+    private function generateRsaKey(): string
+    {
+        $options = ['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA];
+        $key = openssl_pkey_new($options);
+        $config = null;
+
+        if ($key === false) {
+            $config = tempnam(sys_get_temp_dir(), 'autoqa-openssl-');
+            file_put_contents($config, "[req]\ndistinguished_name = req_dn\n[req_dn]\n");
+            $options['config'] = $config;
+            $key = openssl_pkey_new($options);
+        }
+
+        try {
+            $this->assertNotFalse($key, 'OpenSSL could not generate a test RSA key.');
+            $this->assertTrue(openssl_pkey_export($key, $pem, null, $config ? ['config' => $config] : []));
+
+            return $pem;
+        } finally {
+            if ($config !== null) {
+                @unlink($config);
+            }
+        }
     }
 
     protected function tearDown(): void
