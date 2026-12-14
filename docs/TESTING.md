@@ -137,6 +137,7 @@ Test memakai test runner bawaan Node (`node --test`) dan tidak membutuhkan Larav
 - `browser.test.mjs`: sesi browser, batas sesi bersamaan, pemblokiran aset privat dan redirect lintas origin, screenshot, dan log.
 - `server.test.mjs`: server HTTP worker dan proses startup.
 - `gemini.test.mjs`: giliran model Gemini yang dijalankan worker.
+- `frontend.test.mjs`: ringkasan temuan UI/UX per viewport, penilaian header keamanan (HSTS, CSP, X-Frame-Options, nosniff), dan ringkasan performa halaman. Tidak membutuhkan browser.
 - `browser.integration.test.mjs`: membuka Chromium sungguhan. Dilewati kecuali `AUTOQA_REAL_BROWSER_TEST` diaktifkan.
 
 > **Catatan Windows:** test startup di `server.test.mjs` menautkan folder `node_modules` ke folder sementara. Di Windows tautan itu dibuat sebagai *junction*, sehingga tidak membutuhkan Developer Mode atau hak administrator.
