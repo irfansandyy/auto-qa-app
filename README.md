@@ -22,9 +22,14 @@ Laporan run dapat diunduh dari halaman run, atau lewat `php artisan qa:report {i
 
 ## Kontribusi anggota
 
-| Nama | NRP | Peran | Kontribusi |
-|---|---|---|---|
-| (isi) | (isi) | (isi) | (isi) |
+| Nama | NRP | Kontribusi |
+|---|---|---|
+| Mochamad Irfan Sandy | 5025241127 | Pengembang utama: Laravel, agen AI, worker, sandbox, GitHub App, deploy |
+| Pradhipta Raja Mahendra | 5025241055 | Logo TRACE pada halaman auth, dashboard, dan docs GitHub App, perbaikan test suite agar lulus di Windows, 121 test PHPUnit dan 23 test browser worker baru, troubleshooting, testing, contributing, changelog, dan SECURITY.md |
+| Himawan Rakha Badra | 5025241028 | Menguji fungsional website TRACE, membuat halaman error HTTP 403–503, favicon, dynamic page title, dan print stylesheet beserta test PHPUnit-nya,dokumentasi skema tool agen dan ERD. Menyusun laporan FP, laporan individu, buku petunjuk HKI, dan presentasi |
+| Mohammad Najib Bahrudin | 5025241230 | Sebagai kakang mbakyu trenggalek juga juara pimnas double winner |
+| Arya Rangga Putra Pratama | 5025241072 | mengembangkan fitur pelaporan lengkap (Markdown/PDF, QA Score, grafik keparahan, perbandingan run, ringkasan AI), manajemen peran pengguna, serta mode awal sandbox Docker |
+| Hisyam Syafa Raditya | 5025241130 | Desktop application, Pengaturan target website lokal agar dapat diuji melalui Cloudflare Tunnel, fitur chatbot (tugas mingguan) |
 
 ---
 
